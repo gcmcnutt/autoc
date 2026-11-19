@@ -66,6 +66,8 @@ python3 specs/045-m2-tracking/nav_span_scan.py --blackbox
 
 *(T033 / T049: article 1; T050: article 2.)*
 
+**2026-11-18 check, article 1 vs the 11-08 flight**: a read-only `dump all` ([capture](bench-20261118/art1_cli_dumpall_20261118.txt)) differs from `xiao/inav-hb1.cfg` in exactly the 13 settings of change-set rows 1–11; INAV firmware `38ff0d29` and the NN (`firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`) unchanged; the xiao firmware differs in ground-side code only ([results](bench-results-20261118.md)).
+
 ## § Builds
 
 | date | task | what | result |

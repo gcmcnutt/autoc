@@ -26,7 +26,7 @@ poses, `cal_verify.py accel`), T036 (C4 gyro zero / gravity; `init_gyro_cal` OFF
 T038 (C6 panel tilts → `align_mag_*`, before T044), T039 (C7 xiao orientation photo).
 
 **[SERVO], motor disconnected — safety "before" record (US7-A)**
-- [~] **T056** *(2026-11-13 done: A7 receiver failsafe; B4 / B5 / H3 xiao reboot while engaged ×2 — hold 1.35–1.43 s incl. full throttle, self re-engage ~9.8 s; S6 path-end hold; RC9 escape; **B6 / H1 10 s TX off while engaged ×2**: DROP disarm, surfaces frozen at the xiao's last command, no automatic re-arm, xiao stays out until RC9 low → high. **B2** RC6 no effect; **B3** POSHOLD with a fix takes over at once and the xiao stops on its misread bit 19. Still to do: B3 RTH + no-fix, B7–B10, H1 0.5 s / 2 s, H2, H4, H6, LAND in RAM, ×3 repeats; stage 1 = 1.19 s at the xiao's full throttle, from the blackbox pulled over MSP with `fc_blackbox_dump.py`)*: bench-checklist B1–B10 and H1–H4, H6, H7, ×3 each, on today's configuration; `failsafe_delay` 10 / 5 / 3 and LAND
+- [x] **T056** *(closed 2026-11-18: A7, B1, B2, B3 POSHOLD, B4 / B5 / H3 ×2, B6 / H1 / H2 ×2 (stage 1 = 1.19 s), B10, S6 measured ([11-13](bench-results-20261113.md), [11-18](bench-results-20261118.md)). Operator decisions 11-18: B3 RTH skipped (not testable on the bench); B8, H4, B9 noted as pathologies, not tested; `failsafe_delay` kept at 10; **DROP stays**; H6 skipped; H5 held)*: bench-checklist B1–B10 and H1–H4, H6, H7, ×3 each, on today's configuration; `failsafe_delay` 10 / 5 / 3 and LAND
   vs DROP in RAM only (never saved), with pilot-action counts and timings. H5 (MSP flood) stays held.
 
 **[PROP], restrained (US4 / US5)**: T040 (D1 mount survey, `mount_survey.py`), T041 (D2 compass vs current + servo sweep, I2C
@@ -96,21 +96,21 @@ to this file.
 
 - [x] **B1 Escape: RC9 off while engaged** *(2026-11-13: every run, override off within one ~40 ms sample, "Servo reset detected")* ⇒ pilot sticks pass through at once (watch the servos). Time the hand-back.
 - [x] **B2 MANUAL (RC6) while engaged** *(2026-11-13: the pilot's RC6 at MANUAL through every engagement, INAV flew ACRO; [results](bench-results-20261113.md))* ⇒ no effect (overridden). Confirms R8 / R16.
-- [~] **B3 RTH / POSHOLD switch (RC8) while engaged, indoors (no GPS fix)** *(2026-11-13, **with** a 3D fix: POSHOLD accepted, nav took throttle + surfaces at once, the xiao stopped on bit 19 = NAV ALTHOLD; RTH not exercised (the pilot's MANUAL blocked it after the hand-back); the no-fix case still open)* ⇒ refused silently; record what the xiao logs (does
+- [x] **B3 RTH / POSHOLD switch (RC8) while engaged, indoors (no GPS fix)** *(RTH: skipped 2026-11-18, not testable on the bench)* *(2026-11-13, **with** a 3D fix: POSHOLD accepted, nav took throttle + surfaces at once, the xiao stopped on bit 19 = NAV ALTHOLD; RTH not exercised (the pilot's MANUAL blocked it after the hand-back); the no-fix case still open)* ⇒ refused silently; record what the xiao logs (does
   bit 19 fire?).
 - [ ] **B4 xiao stops sending** (pull its MSP TX or reset it) ⇒ time the last-command hold (expect ~1.4 s), then the pilot's
   channels including RC6. Watch the throttle channel output in the Configurator Outputs tab (motor disconnected).
 - [ ] **B5 xiao reboot while armed with RC9 high** ⇒ does autoc re-engage by itself (expected today, R16 S4)? Record the delay.
   ⚠️ Motor disconnected.
-- [~] **B6 Transmitter off (LOS) while engaged** *(2026-11-13, DROP ×2 done, [results](bench-results-20261113.md); LAND in RAM still to do)* ⇒ today's DROP: time to disarm, servo behaviour after the disarm, re-arm sequence
+- [x] **B6 Transmitter off (LOS) while engaged** *(2026-11-13, DROP ×2 done, [results](bench-results-20261113.md); LAND not tested: **DROP stays**, operator 2026-11-18)* ⇒ today's DROP: time to disarm, servo behaviour after the disarm, re-arm sequence
   and time after the TX is back on. Then the same with **LAND** as a candidate (R-1), *in RAM only, not saved*: motor output at
   minimum while armed, ANGLE on the surfaces, and control back on stick motion. Note the companion-regains-control caveat.
-- [ ] **B7 `failsafe_delay` candidates** (R-2) in RAM: measure the stage-1 and companion-hold windows at 10 / 5 / 3.
-- [ ] **B8 FC reboot while "flying"** (`reboot` from the CLI, or power-cycle the FC only): time to the first servo response,
+- [—] **B7 `failsafe_delay` candidates** *(2026-11-18 operator: **kept at 10** for now, not measured; [results](bench-results-20261118.md))* (R-2) in RAM: measure the stage-1 and companion-hold windows at 10 / 5 / 3.
+- [—] **B8 FC reboot while "flying"** *(2026-11-18 operator: noted, not tested — a pathology, probably a crash in flight)* (`reboot` from the CLI, or power-cycle the FC only): time to the first servo response,
   servo behaviour during the boot, arming blockers after the boot (`status`), MANUAL passthrough while calibrating, with
   `init_gyro_cal` ON vs OFF.
-- [ ] **B9 Emergency-arming toggle sequence**: verify what it can and can't override (R17), with the motor disconnected.
-- [ ] **B10 MSP traffic from the xiao**: measure its request rate (INAV MSP stats or a UART tap); compare with the R-3 caps.
+- [—] **B9 Emergency-arming toggle sequence** *(2026-11-18 operator: noted, not tested)*: verify what it can and can't override (R17), with the motor disconnected.
+- [x] **B10 MSP traffic from the xiao** *(2026-11-18: 20.0–20.1 Hz; 1 state request per tick + 1 RAW_RC per engaged tick ≈ 40 frames/s; within R-3 except the state poll continues after a disarm; [results](bench-results-20261118.md))*: measure its request rate (INAV MSP stats or a UART tap); compare with the R-3 caps.
 
 ## C. Calibration and alignment — [SERVO] or [USB] with the article level
 
@@ -161,13 +161,13 @@ the Configurator Outputs (motor channel), INAV `status`, the xiao console and bo
 - [ ] **H3 xiao reboot**: (a) reset button / pull its power; (b) a forced watchdog (a test hook, if added); (c) a forced HardFault
   (a test hook). Measure the last-command hold, the hand-back to the pilot's channels, the 8 s delay, and **whether autoc
   re-engages by itself with RC9 left high** (expected today, R18), plus log continuity.
-- [ ] **H4 INAV reboot while armed**: cut the FC's power (the USB hub port power cycle on this host is a backup hard-restart, per
+- [—] **H4 INAV reboot while armed** *(2026-11-18 operator: noted, not tested — probably a crash given the envelope)*: cut the FC's power (the USB hub port power cycle on this host is a backup hard-restart, per
   the operator) or brown it out. Measure the servo behaviour while it boots (limp / centred), boot-to-first-servo time, arming
   blockers after the boot with `init_gyro_cal = OFF`, MANUAL passthrough while disarmed, and what the xiao does on MSP loss and
   when the FC returns disarmed.
 - [ ] **H5 MSP flood** ⛔ *(operator 2026-11-11: hold until a verified hard power-cycle exists — it may wedge the FC; the hub (VIA 2109:2813 on port 3-1) needs `sudo lsusb -v -s 3:12` / `uhubctl` to confirm per-port power switching, else pull the cable)*: drive the FC's MSP port at a high request rate (from the host on USB, or a xiao test hook on the UART):
   INAV cycle time and CPU load (`status`), and the latency of the companion's RAW_RC.
-- [ ] **H6 GPS brownout**: unplug and re-plug the GPS lead while armed: INAV's GPS restart and reconfigure time, the estimate's
+- [—] **H6 GPS brownout** *(skipped, operator 2026-11-13; a pot over the GPS kept the fix)*: unplug and re-plug the GPS lead while armed: INAV's GPS restart and reconfigure time, the estimate's
   validity, and what the xiao's N3 flags show.
 - [ ] **H7 RC9 escape** (= B1) and **stop frames** (after B-1): the hold window is motor-off and zero-rate.
 - [ ] **H8 Repeatability**: each H item ×3, timings recorded in `bench-results-YYYYMMDD.md`.

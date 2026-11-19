@@ -275,7 +275,7 @@ reviewable against the configuration of record.
 
 ### Bench and outdoor, article 1 (operator; the scripts run at the desk and results are recorded)
 
-- [ ] T034 [US4] (operator) [USB] Checklist A7 + A8. Record the SBUS receiver's own failsafe mode: it must be "no pulses" or a
+- [X] T034 [US4] (operator) [USB] Checklist A7 + A8. *(A7 2026-11-13: no pulses on loss; A8 2026-11-18: `firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`, log v6, 50 ms tick — read from the flight-log header, identical to the 11-08 flight; poll rate 20.0–20.1 Hz (B10). [results](bench-results-20261118.md))* Record the SBUS receiver's own failsafe mode: it must be "no pulses" or a
   flagged failsafe, never "hold" (R17). Record the xiao boot banner (build, genome `a5ed3521ea1e70b7`, log format version, MSP poll
   rate) by listening only, without racing the 8 s boot window. Results in `bench-results-YYYYMMDD.md`
 - [ ] T035 [US4] (operator) [USB] C3: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
@@ -395,7 +395,7 @@ blackbox, and the policy keeps flying exactly as before.
 failsafe debate's inputs. Nothing here changes firmware or a saved setting.
 **Independent test**: the "before" record, the timelines and the pilot brief exist and agree with each other.
 
-- [ ] T056 [US7] (operator) The **before** record: run bench-checklist B1–B10 and H1–H4, H6 and H7 on today's firmware and
+- [X] T056 [US7] (operator) *(closed 2026-11-18 with operator decisions: B3 RTH skipped (not testable on the bench); B8, H4, B9 noted as pathologies, not tested; `failsafe_delay` kept at 10; **DROP stays** (LAND not tested); H6 skipped; H5 held. Measured: [11-13](bench-results-20261113.md), [11-18](bench-results-20261118.md))* The **before** record: run bench-checklist B1–B10 and H1–H4, H6 and H7 on today's firmware and
   configuration, ×3 each (H8), motor disconnected. The candidate failsafe settings are measured **in RAM only, never saved**:
   `failsafe_delay` at 10 / 5 / 3 (B7), and LAND vs DROP (B6 / H1), with the pilot actions and time needed to regain control. This is
   also the bench test of **today's** in-flight re-arm paths (B6 after DROP, B9 emergency arming): each one timed, with its pilot

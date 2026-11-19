@@ -1,8 +1,8 @@
 # Pilot brief: today's firmware and configuration (045 re-fly)
 
 Applies to: article 1, INAV fork `38ff0d29` with the 045 change set, the xiao flight firmware with its safety behaviour unchanged
-since 11-08, `failsafe_procedure` DROP, `failsafe_delay` 10. Timings come from the source; the bench-measured values arrive with
-T056. Details: [fault-timelines.md](fault-timelines.md).
+since 11-08, `failsafe_procedure` DROP, `failsafe_delay` 10 (both kept, operator 2026-11-18). Timings are bench-measured (T056,
+[11-13](bench-results-20261113.md), [11-18](bench-results-20261118.md)) unless marked. Details: [fault-timelines.md](fault-timelines.md).
 
 1. **Your escape is RC9 (override) off.** With the TX link up, INAV stops using the xiao's channels within about one receiver
    frame, whatever the xiao is doing (verified in INAV's source, research R8). Your sticks and your RC6 mode switch are live again
@@ -23,8 +23,10 @@ T056. Details: [fault-timelines.md](fault-timelines.md).
    later (about 40 s after a hang), from wherever the aircraft is, in the middle of whatever you are doing. This is the whole
    mitigation for the re-fly: the xiao firmware is left alone.
 
-6. **The DROP re-arm sequence.** If the link is lost for 1.2 s or more, INAV disarms in the air and the motor stops. Until the link
-   returns, the surfaces hold the xiao's last command, so the aircraft may keep rotating. From the first good frame after the link
+6. **The DROP re-arm sequence.** If the link is lost for 1.2 s or more, INAV disarms in the air and the motor stops. For those
+   1.2 s autoc keeps flying at its last throttle (bench: full throttle). Until the link returns, the surfaces hold the xiao's last
+   command (bench: once near full roll and pitch), so the aircraft may keep rotating. INAV never re-arms by itself, and autoc stays
+   out after a re-arm until RC9 goes low then high. From the first good frame after the link
    returns, your sticks steer, motor still off. Then:
    1. RC9 off.
    2. Throttle low.

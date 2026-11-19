@@ -684,6 +684,8 @@ still sending when the link returns, control goes back to the companion. B-5 (th
 | R-6 | **transmitter-side re-arm** (operator's earlier approach: EdgeTX global variable / logical switch that re-asserts arm when motion is detected) | fast re-arm after a TX reboot | transmitter configuration; it interacts with R-1 (with LAND the aircraft stays armed, so less is needed) |
 | R-7 | `reboot_character` / CLI exposure on the companion's UART: the fork skips non-MSP evaluation on that port even when disarmed | belt-and-braces with R-3 | small fork change |
 
+**Operator decisions 2026-11-18** (after the T056 bench record): **DROP stays** — with DROP the surfaces still work and the motor is off, "CFIT is better than powered CFIT" (LAND not bench-tested); **`failsafe_delay` stays 10** for now (stage 1 measured 1.19 s at the xiao's last throttle); FC reboot (B8 / H4) and emergency arming (B9) are noted as pathologies, not tested. Supersedes the 11-11 plan to bench-test 5 and LAND in RAM.
+
 **Operator decisions 2026-11-11** *(staged after the re-fly on 2026-11-12, see R16 note)*: R-4 (FC watchdog) + R-7 **before the re-fly**; `failsafe_delay` bench-tested at **5** (R-2); DROP stays for
 now (R-1 LAND bench-tested in RAM); and **re-enabling after a failsafe must take fewer pilot actions** (today: throttle 0, disarm, arm,
 throttle), which favours LAND (armed throughout, control back on stick motion) and needs a re-arm path designed against an action

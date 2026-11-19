@@ -72,6 +72,10 @@ Download v2 loses notifications above window ~4 (window 8: heavy loss and a disc
 drops incoming HCI traffic (ACKs, completed-packet events) when its 256 B ring is full. Window 2 gives 15.6 kB/s, which is plenty
 (SC-002). A larger ring in a patched ArduinoBLE would allow bigger windows; not needed now.
 
+### [045 T056 / B10, filed 2026-11-18 · xiao, low] A xiao that reboots while the FC is armed writes an unreadable flight log
+
+The 11-13 Test B logs #5 and #7, the only two opened by a xiao that rebooted into an armed FC, fail to decode (`header slot-name table does not hash to its layout signature`): correct for the first 164 / 212 bytes, garbled for ~2–3 kB. The cut-short logs before the reset (#4, #6) decode fine. Suspect: on reboot the logger resumes from the last persisted write address (`METADATA_SAVE_INTERVAL` = one block), which lags the bytes already written, so the new file lands on programmed flash; not proven (the bytes are not a pure AND of old and new). The write / metadata path is unchanged since the 11-08 build, so it likely predates 045. Effect: only after an in-air xiao reboot; the blackbox covers that flight. Reproduce on the bench with a console `RESET` while armed, then `xiao_serial_dump.py` + `flightlog_decode.py`. Evidence: [bench-results-20261118.md](045-m2-tracking/bench-results-20261118.md).
+
 ### [045 T056 B6, filed 2026-11-13 · xiao, low] A disarm while engaged loses the span summary
 
 On a disarm the arm-transition block in `msplink.cpp` closes the flight file (`flashLoggerEndFlight`, line 729) before

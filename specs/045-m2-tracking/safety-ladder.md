@@ -26,7 +26,7 @@ The safety changes, after the re-fly, one per step. Sources: spec § Clarificati
 | **L4** | neutral, motor-off frames for ≥ 3 ticks on every stop, then quiet (B-1) | T089–T090 | throttle to 0 first for every stop the xiao chooses; it changes every disengage, so it comes after the fault-only steps, with the pilot briefed first |
 | **L5** | the companion's MSP traffic (R-3): measure first, guard only a path that can exceed a cap | T091–T092 | the measurement may close it with no code change; a guard is its own step per path |
 | **L6** | control-loop watchdog (B-4, second half) | T093–T094 | a wedge resets in ~1 s instead of 30 s; needs L2 so the reset cannot re-engage |
-| **L7** | INAV failsafe settings, one setting per step, once the debate settles | T095 | configuration, but it changes the loss-of-signal path; waits for the debate below, and LAND waits for L1 |
+| **L7** | INAV failsafe settings, one setting per step, once the debate settles *(2026-11-18 operator: DROP and `failsafe_delay` 10 stay for now)* | T095 | configuration, but it changes the loss-of-signal path; waits for the debate below, and LAND waits for L1 |
 | **L8** | fork: no non-MSP bytes evaluated on the companion's UART (R-7) | T096 | first fork change (a new build surface); removes the bootloader / CLI exposure while disarmed in the air |
 | **L9** | fork: flight-controller watchdog (R-4) | T097–T098 | the worst case (a hang with the motor running), but the largest change: IWDG, blocking-time measurement, three targets |
 
