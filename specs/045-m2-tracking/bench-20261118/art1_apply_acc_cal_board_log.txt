@@ -1,0 +1,109 @@
+get acczero_x
+acczero_x = 52
+Allowed range: -32768 - 32767
+
+
+# 
+set acczero_x = 59
+acczero_x set to 59
+# 
+get acczero_x
+acczero_x = 59
+Allowed range: -32768 - 32767
+
+
+# 
+get acczero_y
+acczero_y = 25
+Allowed range: -32768 - 32767
+
+
+# 
+set acczero_y = 13
+acczero_y set to 13
+# 
+get acczero_y
+acczero_y = 13
+Allowed range: -32768 - 32767
+
+
+# 
+get acczero_z
+acczero_z = -68
+Allowed range: -32768 - 32767
+
+
+# 
+set acczero_z = -125
+acczero_z set to -125
+# 
+get acczero_z
+acczero_z = -125
+Allowed range: -32768 - 32767
+
+
+# 
+get accgain_y
+accgain_y = 4071
+Allowed range: 1 - 8192
+
+
+# 
+set accgain_y = 4065
+accgain_y set to 4065
+# 
+get accgain_y
+accgain_y = 4065
+Allowed range: 1 - 8192
+
+
+# 
+get accgain_z
+accgain_z = 4050
+Allowed range: 1 - 8192
+
+
+# 
+set accgain_z = 4052
+accgain_z set to 4052
+# 
+get accgain_z
+accgain_z = 4052
+Allowed range: 1 - 8192
+
+
+# 
+get align_board_roll
+align_board_roll = 1736
+Allowed range: -1800 - 3600
+
+
+# 
+set align_board_roll = 1749
+align_board_roll set to 1749
+# 
+get align_board_roll
+align_board_roll = 1749
+Allowed range: -1800 - 3600
+
+
+# 
+get align_board_pitch
+align_board_pitch = 7
+Allowed range: -1800 - 3600
+
+
+# 
+set align_board_pitch = 3
+align_board_pitch set to 3
+# 
+get align_board_pitch
+align_board_pitch = 3
+Allowed range: -1800 - 3600
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting

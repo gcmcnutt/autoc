@@ -4,8 +4,11 @@ poses logged over MSP (imu_msp_log.py). For when INAV's own 6-point calibration 
 not the craft frame, and on this mount (IMU flipped + ~174° board roll) following the craft pictures fails. Read-only: prints a
 proposed change set and its predicted effect; apply it separately with inav_cli_apply.py, then re-check with imu_msp_log.py.
 
-    python3 specs/045-m2-tracking/acc_cal_fit.py --poses poses.csv --level level.csv \\
-        --zero 52,25,-68 --gain 4106,4071,4050 --board 1736,7,0
+    python3 specs/045-m2-tracking/acc_cal_fit.py --poses poses.csv --level level.csv --from-dump art1_cli_dumpall.txt
+
+⚠️ Take the settings in force from a CLI capture (`--from-dump`, inav_cli_capture.py ... "dump all"), not from memory: on
+2026-11-18 a hand-typed board yaw of 0 (article 1 has `align_board_yaw = 900`) swapped x / y in the fit and sent two wrong
+board solves to the FC. --zero / --gain / --board remain for a capture-less run and must then include the yaw.
 
 Model (INAV 8.0, sensors/acceleration.c accUpdate + sensors/boardalignment.c): raw counts (acc_1G = 2048, MPU6000) →
 s = (raw − zero) · gain / 4096 (sensor frame) → IMU alignment (MATEKF722MINI: CW180_DEG_FLIP ⇒ x, −y, −z) → board rotation
@@ -95,13 +98,27 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--poses", required=True, help="imu_msp_log.py CSV through >= 9 still poses (faces + diagonals)")
     ap.add_argument("--level", required=True, help="imu_msp_log.py CSV on the level reference (wing bottom level)")
-    ap.add_argument("--zero", required=True, help="acczero_x,y,z in force when both CSVs were logged")
-    ap.add_argument("--gain", required=True, help="accgain_x,y,z in force")
-    ap.add_argument("--board", required=True, help="align_board_roll,pitch,yaw (decidegrees) in force")
+    ap.add_argument("--from-dump", help="CLI capture (dump all / diff all) holding the acczero / accgain / align_board settings in force")
+    ap.add_argument("--zero", help="acczero_x,y,z in force when both CSVs were logged (instead of --from-dump)")
+    ap.add_argument("--gain", help="accgain_x,y,z in force")
+    ap.add_argument("--board", help="align_board_roll,pitch,yaw (decidegrees) in force — all three")
     ap.add_argument("--imu-align", default="CW180_DEG_FLIP", choices=sorted(IMU_ALIGN))
     ap.add_argument("--static-gyro", type=float, default=4.0); ap.add_argument("--static-acc", type=float, default=0.015)
     ap.add_argument("--min-pose", type=float, default=4.0)
     a = ap.parse_args()
+    if a.from_dump:
+        kv = {}
+        for line in open(a.from_dump, errors="replace"):
+            parts = line.strip().split()
+            if len(parts) == 4 and parts[0] == "set" and parts[2] == "=":
+                kv[parts[1]] = parts[3]
+        try:
+            a.zero = ",".join(kv[f"acczero_{x}"] for x in "xyz"); a.gain = ",".join(kv[f"accgain_{x}"] for x in "xyz")
+            a.board = ",".join(kv[f"align_board_{n}"] for n in ("roll", "pitch", "yaw"))
+        except KeyError as e:
+            sys.exit(f"acc_cal_fit: {a.from_dump} lacks {e} (use a 'dump all' capture)")
+    if not (a.zero and a.gain and a.board) or len(a.board.split(",")) != 3:
+        sys.exit("acc_cal_fit: give --from-dump, or all of --zero, --gain and --board roll,pitch,yaw")
     zero0 = np.array([float(v) for v in a.zero.split(",")]); gain0 = np.array([float(v) for v in a.gain.split(",")])
     brd = [float(v) for v in a.board.split(",")]
     D = np.array(IMU_ALIGN[a.imu_align], float); M0 = board_matrix(*brd)

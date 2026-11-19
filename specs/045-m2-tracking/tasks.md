@@ -278,7 +278,7 @@ reviewable against the configuration of record.
 - [X] T034 [US4] (operator) [USB] Checklist A7 + A8. *(A7 2026-11-13: no pulses on loss; A8 2026-11-18: `firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`, log v6, 50 ms tick — read from the flight-log header, identical to the 11-08 flight; poll rate 20.0–20.1 Hz (B10). [results](bench-results-20261118.md))* Record the SBUS receiver's own failsafe mode: it must be "no pulses" or a
   flagged failsafe, never "hold" (R17). Record the xiao boot banner (build, genome `a5ed3521ea1e70b7`, log format version, MSP poll
   rate) by listening only, without racing the 8 s boot window. Results in `bench-results-YYYYMMDD.md`
-- [ ] T035 [US4] (operator) [USB] C3: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
+- [X] T035 [US4] (operator) [USB] C3 *(2026-11-18: INAV's 6-point failed (IMU-frame positions) ⇒ fitted from 17 poses through the frame chain (`acc_cal_fit.py`); after: 12 poses worst 1.2 mg, offsets < 0.4 mg; board re-solved 1740 / 20; `ins_gravity_cmss` re-record goes with T036; [results](bench-results-20261118.md))*: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
   10 s each) through `cal_verify.py`. Pass: |f| = 1.000 ± 0.005 g; cross-axis < 1 % (else record it). Then re-record
   `ins_gravity_cmss` level and still (bench-results 11-12 read |a| 0.986 g). Rows in `config-changeset-art1.md`
 - [ ] T036 [US4] (operator) [USB] C4 + FR-007a. Record the gyro zero and gravity level and still, with `init_gyro_cal = ON` for one

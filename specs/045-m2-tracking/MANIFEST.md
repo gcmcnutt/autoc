@@ -68,6 +68,8 @@ python3 specs/045-m2-tracking/nav_span_scan.py --blackbox
 
 **2026-11-18 check, article 1 vs the 11-08 flight**: a read-only `dump all` ([capture](bench-20261118/art1_cli_dumpall_20261118.txt)) differs from `xiao/inav-hb1.cfg` in exactly the 13 settings of change-set rows 1–11; INAV firmware `38ff0d29` and the NN (`firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`) unchanged; the xiao firmware differs in ground-side code only ([results](bench-results-20261118.md)).
 
+**2026-11-18, T035**: accel calibration 52 / 25 / −68, 4106 / 4071 / 4050 → 56 / 26 / −126, 4100 / 4071 / 4052 and board alignment 1736 / 7 → 1740 / 20 (yaw 900) applied and read back; after-check worst 1.2 mg, level −0.01 / −0.02° ([results](bench-results-20261118.md)). Not yet in `xiao/inav-hb1.cfg` (T049).
+
 ## § Builds
 
 | date | task | what | result |

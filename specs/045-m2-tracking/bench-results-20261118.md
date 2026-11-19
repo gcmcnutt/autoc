@@ -78,3 +78,44 @@ The decoder fails loud. Filed in [BACKLOG](../BACKLOG.md) § 045 deferrals.
 | B10 xiao MSP rate | **done** (above) | — |
 | H6 GPS brownout | skipped (11-13) | — |
 | H5 MSP flood | held | no verified hard power cycle |
+
+## T035 — accelerometer calibration and board alignment (group 2, step 1–3)
+
+USB only, article on the bench. Tools: [`imu_msp_log.py`](imu_msp_log.py) (calibrated accel / attitude over MSP, no arming),
+[`cal_verify.py`](cal_verify.py), [`acc_cal_fit.py`](acc_cal_fit.py) (new: fits `acczero` / `accgain` and the board roll / pitch
+through INAV's frame chain), [`inav_cli_apply.py`](inav_cli_apply.py).
+
+**Before** ([poses](bench-20261118/accel_poses_before.csv), 17 hand-held still poses = 6 faces + diagonals): level |f| **0.972 g**
+(0.999 on 11-11, 0.986 on 11-12, same stored calibration ⇒ the offset drifts); worst |1 − |f|| **28.3 mg** (FAIL); ellipsoid fit
+offsets (+4, −2, **−28**) mg, scale ≤ 0.15 %, cross-axis < 0.11 %, residual 0.2 mg ⇒ a single z-offset error.
+
+**INAV Configurator 6-point calibration: failed.** Its positions are in the IMU frame, not the craft frame; on this mount (IMU
+`CW180_DEG_FLIP`, board roll ~174°, **yaw 90°**) following the pictures gave the wrong axes. It had **reset the calibration to the
+defaults** (zero 0, gain 4096); the 11-08 values were restored and read back ([log](bench-20261118/art1_restore_acc_cal_log.txt)).
+
+**Fit through the frame chain.** INAV applies zero / gain in the sensor frame (`sensors/acceleration.c accUpdate`), then the IMU
+alignment, then the board rotation (`boardalignment.c`, `b = Mᵀ a`). Each pose's body-frame mean was mapped back to raw counts and
+the zero / gain re-fitted so |f| = 1 g everywhere; the board roll / pitch were solved so the level reference reads f ∥ +z.
+⚠️ **Operator-visible mistake, corrected**: the first fit was run with a hand-typed board **yaw of 0** (article 1 has
+`align_board_yaw = 900`). x / y were swapped in the fit, and three board values went to the FC in turn (1749 / 3, 1765 / 16,
+1768 / −13), each reading worse than predicted. The readings themselves showed the swap (board pitch moved attitude roll); with
+yaw 900 the source-exact model reproduces all four level readings to 0.6 mg, and showed the aircraft had not moved. The tool now
+takes the settings from a CLI capture (`--from-dump`) instead of typed values.
+
+**Applied** (read back, saved; [log](bench-20261118/art1_apply_acc_board_yaw900_log.txt)):
+
+| setting | 11-08 / 11-12 | 11-18 |
+|---|---|---|
+| `acczero_x / y / z` | 52 / 25 / −68 | **56 / 26 / −126** |
+| `accgain_x / y / z` | 4106 / 4071 / 4050 | **4100 / 4071 / 4052** |
+| `align_board_roll / pitch / yaw` | 1736 / 7 / 900 | **1740 / 20 / 900** |
+
+**After** ([poses](bench-20261118/accel_poses_after.csv), [verify](bench-20261118/cal_verify_accel_after.txt)): level |f| **1.0004 g**,
+attitude **−0.01 / −0.02°**; 12 poses all PASS, worst **1.2 mg**; ellipsoid offsets (+0.2, +0.4, −0.2) mg, scale ≤ 0.03 %,
+cross-axis < 0.11 %, residual 0.2 mg; a re-fit proposes no further change ([fit](bench-20261118/acc_cal_fit_after.txt)).
+
+**Board alignment vs 11-12**: 1740 / 20 against 1736 / 7 (0.4° roll, 1.3° pitch). The FC is soft-mounted, so a degree between
+sessions is plausible; board alignment should be re-checked on the level reference each session before a flight.
+
+⏳ **Drift**: the z offset moved ~27 mg between 11-11 and 11-18. Re-read level |f| from a cold boot next session. If it moves more
+than ~5 mg, fixed `ins_gravity_cmss` with the acc-bias learner off (change-set rows 6 and 7) needs rethinking before the re-fly.
