@@ -27,6 +27,6 @@ for c in CMDS:
 s.write(b"exit\r\n"); time.sleep(0.5)
 s.close()
 open(OUT, "w").write("\n".join(out))
-if sum(len(o) for o in out) < 200 * len(CMDS):
+if sum(len(o) for o in out) < 40 * len(CMDS):
     sys.exit(f"inav_cli_capture: the FC answered almost nothing ({OUT}); still booting, or Configurator holds the port?")
 print("wrote", OUT)

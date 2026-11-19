@@ -1,0 +1,27 @@
+===== get gyro_zero
+get gyro_zero
+gyro_zero_x = -31
+Allowed range: -32768 - 32767
+
+gyro_zero_y = 31
+Allowed range: -32768 - 32767
+
+gyro_zero_z = 8
+Allowed range: -32768 - 32767
+
+
+# 
+===== get ins_gravity
+get ins_gravity
+ins_gravity_cmss =  980.621
+Allowed range: 0 - 2000
+
+
+# 
+===== get init_gyro_cal
+get init_gyro_cal
+init_gyro_cal = ON
+Allowed values: OFF, ON
+
+
+# 

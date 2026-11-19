@@ -1,0 +1,66 @@
+===== get gyro_zero
+get gyro_zero
+gyro_zero_x = -31
+Allowed range: -32768 - 32767
+
+gyro_zero_y = 31
+Allowed range: -32768 - 32767
+
+gyro_zero_z = 8
+Allowed range: -32768 - 32767
+
+
+# 
+===== get ins_gravity
+get ins_gravity
+ins_gravity_cmss =  980.621
+Allowed range: 0 - 2000
+
+
+# 
+===== get init_gyro_cal
+get init_gyro_cal
+init_gyro_cal = OFF
+Allowed values: OFF, ON
+
+
+# 
+===== get acczero
+get acczero
+acczero_x = 56
+Allowed range: -32768 - 32767
+
+acczero_y = 26
+Allowed range: -32768 - 32767
+
+acczero_z = -126
+Allowed range: -32768 - 32767
+
+
+# 
+===== get accgain
+get accgain
+accgain_x = 4100
+Allowed range: 1 - 8192
+
+accgain_y = 4071
+Allowed range: 1 - 8192
+
+accgain_z = 4052
+Allowed range: 1 - 8192
+
+
+# 
+===== get align_board
+get align_board
+align_board_roll = 1740
+Allowed range: -1800 - 3600
+
+align_board_pitch = 20
+Allowed range: -1800 - 3600
+
+align_board_yaw = 900
+Allowed range: -1800 - 3600
+
+
+# 

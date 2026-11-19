@@ -119,3 +119,21 @@ sessions is plausible; board alignment should be re-checked on the level referen
 
 ⏳ **Drift**: the z offset moved ~27 mg between 11-11 and 11-18. Re-read level |f| from a cold boot next session. If it moves more
 than ~5 mg, fixed `ins_gravity_cmss` with the acc-bias learner off (change-set rows 6 and 7) needs rethinking before the re-fly.
+
+## T036 — gyro zero and gravity (group 2, step 4)
+
+Aircraft level (same reference as T035) and untouched. `init_gyro_cal = ON` → save → reboot ⇒ INAV's still-boot calibration;
+read back; then `init_gyro_cal = OFF` with the recorded values pinned ([on](bench-20261118/art1_t036_gyrocal_on_log.txt),
+[boot read](bench-20261118/art1_t036_after_bootcal.txt), [pin](bench-20261118/art1_t036_pin_log.txt),
+[final read-back](bench-20261118/art1_t036_readback.txt)).
+
+| | 11-11 | 11-18 boot 1 | 11-18 boot 2 | saved |
+|---|---|---|---|---|
+| `gyro_zero_x / y / z` | −35 / 32 / 9 | −31 / 31 / 8 | −31 / 31 / 8 | **−31 / 31 / 8** |
+| `ins_gravity_cmss` | 979.700 (MSP, old calibration) | 980.621 | 980.552 | **980.621** |
+| `init_gyro_cal` | OFF | ON | ON | **OFF** |
+
+The two boots agree exactly on the gyro zeros and within 0.07 mg on gravity, and gravity matches the MSP 12-pose mean |f| with the
+new calibration (980.7). The gyro zeros moved +4 / −1 / −1 LSB since 11-11, under the 10 LSB per-session threshold.
+Tool fixes on the way: `inav_cli_apply.py` read-back now matches INAV's float echo (`name =  980.621`); `inav_cli_capture.py`'s
+empty-capture guard no longer trips on short `get` replies.

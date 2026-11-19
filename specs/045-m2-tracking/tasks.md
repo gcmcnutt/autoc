@@ -281,7 +281,7 @@ reviewable against the configuration of record.
 - [X] T035 [US4] (operator) [USB] C3 *(2026-11-18: INAV's 6-point failed (IMU-frame positions) ⇒ fitted from 17 poses through the frame chain (`acc_cal_fit.py`); after: 12 poses worst 1.2 mg, offsets < 0.4 mg; board re-solved 1740 / 20; `ins_gravity_cmss` re-record goes with T036; [results](bench-results-20261118.md))*: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
   10 s each) through `cal_verify.py`. Pass: |f| = 1.000 ± 0.005 g; cross-axis < 1 % (else record it). Then re-record
   `ins_gravity_cmss` level and still (bench-results 11-12 read |a| 0.986 g). Rows in `config-changeset-art1.md`
-- [ ] T036 [US4] (operator) [USB] C4 + FR-007a. Record the gyro zero and gravity level and still, with `init_gyro_cal = ON` for one
+- [X] T036 [US4] (operator) [USB] C4 + FR-007a. *(2026-11-18: two still, level boots: gyro zero −31 / 31 / 8 both times, gravity 980.62 / 980.55; pinned −31 / 31 / 8, 980.621, `init_gyro_cal` OFF; 943.52 explained in R5; [results](bench-results-20261118.md))* Record the gyro zero and gravity level and still, with `init_gyro_cal = ON` for one
   boot. Then set them with `inav_cli_apply.py`, with `init_gyro_cal = OFF` and `inav_w_acc_bias = 0` (both already on the FC), and
   read them back. Write the explanation of the stored 943.52 cm/s² into research.md R5 and `config-changeset-art1.md`: a boot
   calibration taken off level (909 / 943 / 979 on successive boots, bench-results 11-11). Repeat the read next session; a move of

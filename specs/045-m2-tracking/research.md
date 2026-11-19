@@ -301,7 +301,7 @@ Facts below are read in `~/inav/src/main` (spot-checked where noted ✔); infere
   reached the cfg. *(inf.)* 943.5 vs 980.7 cm/s² is 3.8 % low; accgain is within ±1 % of nominal, so the likely cause is a boot
   gravity calibration taken ~16° off level. The 1 g reference is in the earth frame, so an attitude error at boot reads as a gain
   error. With `init_gyro_cal = ON` it is recomputed every boot anyway, so **every boot inherits whatever attitude the aircraft sat
-  at**.
+  at**. ✔ **2026-11-18 (T036)**: with the accelerometer re-calibrated (T035), two still, level boots with `init_gyro_cal = ON` gave **980.62 / 980.55** cm/s² and identical gyro zeros (−31 / 31 / 8), matching the MSP 12-pose mean |f| (980.7). So the boot measurement is sound when the aircraft is level and still and the accel is calibrated; 909 / 943 / 979 on 11-11 came from boots off level or moving, on a calibration that already carried a −28 mg z offset. Pinned at 980.621 with `init_gyro_cal = OFF`.
 - 6-point accel calibration: offsets plus per-axis scale from a sphere fit, no cross-axis term. ⚠️ Its result validation can never
   reject (`isnan && isinf` in `sensorCalibrationValidateResult`), so check the result by hand.
 - Compass calibration: offsets from a sphere fit, a crude per-axis "gain", **no soft-iron matrix**, samples only after ~8° steps.

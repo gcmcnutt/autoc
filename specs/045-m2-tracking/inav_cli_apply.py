@@ -3,7 +3,7 @@
 setting; `save` (reboots) only if every value reads back, otherwise `exit` without saving. Everything is logged.
 Close INAV Configurator first. Usage: python3 inav_cli_apply.py /dev/ttyACM0 log.txt name=value [name=value ...]
 Used for the 2026-11-11 GPS / calibration change set and the 2026-11-12 alignment change set (bench-results-20261111.md)."""
-import sys, time
+import re, sys, time
 import serial
 
 FORBIDDEN = {"defaults", "dfu", "bl", "flash_erase", "load", "reboot", "save", "set", "exit"}
@@ -31,8 +31,14 @@ def main():
     log = []
     for k, v in changes:
         log += [cmd(s, f"get {k}"), cmd(s, f"set {k} = {v}"), cmd(s, f"get {k}")]
-    text = "".join(log).lower().replace("\r", "")
-    ok = all(f"{k} = {v}".lower() in text for k, v in changes)
+    text = re.sub(r"[ \t]+", " ", "".join(log).lower().replace("\r", ""))   # INAV prints floats as "name =  980.621"
+
+    def shown(v):  # how INAV echoes the value: floats with 3 decimals
+        try:
+            return v if re.fullmatch(r"-?\d+", v) else f"{float(v):.3f}"
+        except ValueError:
+            return v
+    ok = all(f"{k} = {shown(v)}".lower() in text for k, v in changes)
     log.append(f"### read-back check: {'PASS' if ok else 'FAIL'}")
     log.append(cmd(s, "save" if ok else "exit", wait=4))
     s.close()

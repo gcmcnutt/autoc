@@ -1,0 +1,79 @@
+get init_gyro_cal
+init_gyro_cal = ON
+Allowed values: OFF, ON
+
+
+# 
+set init_gyro_cal = OFF
+init_gyro_cal set to OFF
+# 
+get init_gyro_cal
+init_gyro_cal = OFF
+Allowed values: OFF, ON
+
+
+# 
+get gyro_zero_x
+gyro_zero_x = -31
+Allowed range: -32768 - 32767
+
+
+# 
+set gyro_zero_x = -31
+gyro_zero_x set to -31
+# 
+get gyro_zero_x
+gyro_zero_x = -31
+Allowed range: -32768 - 32767
+
+
+# 
+get gyro_zero_y
+gyro_zero_y = 31
+Allowed range: -32768 - 32767
+
+
+# 
+set gyro_zero_y = 31
+gyro_zero_y set to 31
+# 
+get gyro_zero_y
+gyro_zero_y = 31
+Allowed range: -32768 - 32767
+
+
+# 
+get gyro_zero_z
+gyro_zero_z = 8
+Allowed range: -32768 - 32767
+
+
+# 
+set gyro_zero_z = 8
+gyro_zero_z set to 8
+# 
+get gyro_zero_z
+gyro_zero_z = 8
+Allowed range: -32768 - 32767
+
+
+# 
+get ins_gravity_cmss
+ins_gravity_cmss =  980.552
+Allowed range: 0 - 2000
+
+
+# 
+set ins_gravity_cmss = 980.621
+ins_gravity_cmss set to  980.621
+# 
+get ins_gravity_cmss
+ins_gravity_cmss =  980.621
+Allowed range: 0 - 2000
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting

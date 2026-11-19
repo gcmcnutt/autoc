@@ -1,0 +1,19 @@
+get init_gyro_cal
+init_gyro_cal = OFF
+Allowed values: OFF, ON
+
+
+# 
+set init_gyro_cal = ON
+init_gyro_cal set to ON
+# 
+get init_gyro_cal
+init_gyro_cal = ON
+Allowed values: OFF, ON
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting
