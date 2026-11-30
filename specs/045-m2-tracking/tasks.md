@@ -480,7 +480,7 @@ all-attitude flight with dead-reckoning errors present, or whose faults are flag
   - the change set it flew (FR-027)
 - [ ] T067 [P] [US7] If article 2 flew: `specs/045-m2-tracking/flight-analysis-YYYYMMDD-art2.md`, reported separately with its own
   configuration of record (FR-019, AS3)
-- [ ] T068 [US7] The G2 verdict, in the analysis doc and MANIFEST § Gates. Update the active-feature block in `CLAUDE.md` and the
+- [ ] T068 [US7] The G2 verdict, in the analysis doc and MANIFEST § Gates. Update the active-feature block in `AGENTS.md` and the
   memory pointer `project_045_state.md`. **End of the first implementation pass.** Next: the post-G2 `/speckit.plan` revision
   (phases 2–4), then `/speckit.tasks` again. The safety ladder (Phase 10) starts at its own pace
 
