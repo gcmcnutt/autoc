@@ -12,7 +12,7 @@ Keep this current when a toolchain, host, or invocation path changes.
   (no SSH). `/mnt/c` is the Windows C: drive, writable from WSL. **Trap:** Windows tools reject
   `\\wsl.localhost\…` (UNC) working directories — keep any Windows-tool build sandbox on `/mnt/c`, source
   in the repo, and copy/sync between them.
-- **Training box**: `promaxgb10-4331` via Tailscale — see auto-memory `reference_training_box_ssh`. Used for
+- **Training box**: `promaxgb10-4331` via Tailscale (`ssh -i ~/.ssh/tailscale promaxgb10-4331`, user `gmcnutt`; Windows key copy at `/mnt/c/Users/gcmcn/.ssh/tailscale`). Used for
   evolution runs / heavy compute, not local builds.
 
 ## Toolchains
