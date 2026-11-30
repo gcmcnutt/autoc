@@ -1,9 +1,10 @@
 {
-  "ai": "claude",
+  "ai": "agy",
   "ai_commands_dir": null,
-  "ai_skills": false,
+  "ai_skills": true,
   "here": true,
+  "integration": "agy",
   "preset": null,
   "script": "sh",
-  "speckit_version": "0.3.0"
+  "speckit_version": "1.4.5"
 }

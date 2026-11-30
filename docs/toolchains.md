@@ -1,7 +1,7 @@
 # autoc Toolchains & Build Environment
 
 Durable map of *where code builds and how to drive each toolchain*. Referenced from
-[`CLAUDE.md`](../CLAUDE.md) so a session can fetch it on demand instead of carrying it in every context.
+[`AGENTS.md`](../AGENTS.md) so a session can fetch it on demand instead of carrying it in every context.
 Keep this current when a toolchain, host, or invocation path changes.
 
 ## Host topology

@@ -1,4 +1,4 @@
 [submodule "crrcsim"]
 	path = crrcsim
 	url = https://github.com/gcmcnutt/CRRCsim.git
-	branch = 031-beacon-camera
+	branch = 045-m2-tracking
