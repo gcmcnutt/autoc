@@ -13,6 +13,7 @@ PROG=${REPO_DIR}/build/crrcsim/crrcsim
 CRRCSIM_LOGDIR=/tmp/crrcsim
 CRRCSIM_LOG=${CRRCSIM_LOGDIR}/autoc_crrcsim-${BASE}.${INSTANCE}.$$.log
 export AUTOC_WORKER_INDEX=${INSTANCE}
+export SDL_VIDEO_ALLOW_SCREENSAVER=1
 
 mkdir -p "${CRRCSIM_LOGDIR}"
 
