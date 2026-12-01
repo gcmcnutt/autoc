@@ -84,11 +84,20 @@ if [ -z "${PID}" ]; then
   exit 0
 fi
 
+if [ -z "${AUTOC_DMP_CACHE+x}" ]; then
+  DMP_CACHE_DESC="/tmp/autoc-dmp-cache (default)"
+else
+  case "${AUTOC_DMP_CACHE,,}" in
+    ""|0|off|false|none) DMP_CACHE_DESC="disabled (AUTOC_DMP_CACHE=${AUTOC_DMP_CACHE:-<empty>})" ;;
+    *)                   DMP_CACHE_DESC="${AUTOC_DMP_CACHE}" ;;
+  esac
+fi
+
 echo "autoc training launched:"
 echo "  pid        : ${PID}"
 echo "  ini        : ${INI}"
 echo "  log        : ${LOG}"
-echo "  dmp cache  : ${AUTOC_DMP_CACHE:-disabled (AUTOC_DMP_CACHE unset)}"
+echo "  dmp cache  : ${DMP_CACHE_DESC}"
 echo "  ownership  : $(ps -o ppid=,pgid=,sid=,tty=,stat= -p "${PID}" | tr -s ' ')  (PPID should be systemd --user)"
 echo "  core limit : $(grep -i 'core' /proc/${PID}/limits | awk '{print $5}') (soft)"
 echo "  tail ${LOG}:"

@@ -30,6 +30,7 @@ BLECharacteristic dataCharacteristic("F1706002-1234-5678-9ABC-DEF012345678", BLE
 // Status Characteristic - read/notify status (IDLE, READY2, STAT, DONE2, ERR)
 BLEStringCharacteristic statusCharacteristic("F1706003-1234-5678-9ABC-DEF012345678", BLERead | BLENotify, 64);
 
+static bool bluetoothAvailable = false;
 static bool bluetoothEnabled = true;
 
 // v2 transfer state
@@ -181,12 +182,12 @@ void blueToothSetup()
   // begin initialization
   if (!BLE.begin())
   {
-    logPrint(ERROR, "starting Bluetooth® Low Energy module failed!");
-
-    // TODO don't hang here
-    while (1)
-      ;
+    logPrint(ERROR, "starting Bluetooth® Low Energy module failed — BLE disabled, continuing boot");
+    bluetoothAvailable = false;
+    bluetoothEnabled = false;
+    return;
   }
+  bluetoothAvailable = true;
 
   // set advertised local name and service UUID:
   BLE.setLocalName("XIAO-GP");
@@ -224,6 +225,9 @@ void blueToothSetup()
 
 void blueToothSetEnabled(bool enabled)
 {
+  if (!bluetoothAvailable) {
+    return;
+  }
   if (enabled == bluetoothEnabled) {
     return;
   }
@@ -305,6 +309,9 @@ static void processLoggerCommand(const char* cmd) {
 // Non-blocking polling loop for BT work
 void blueToothLoop()
 {
+  if (!bluetoothAvailable) {
+    return;
+  }
   static BLEDevice lastCentral;
   static bool wasConnected = false;
 
@@ -439,6 +446,15 @@ void serialConsoleLoop() {
     } else if (strcmp(line, "QPROF") == 0) {
       if (state.isArmed()) { Serial.println("QPROF_ERR:armed"); }
       else { char out[480]; flashLoggerProfileRead(out, sizeof(out)); Serial.println(out); }
+#ifdef BENCH_STALL_HOOK
+    } else if (strcmp(line, "STALL") == 0) {
+      // 045 L6 bench-only hook: stall main loop so 1 s control-loop watchdog resets Xiao.
+      Serial.println("STALLING_MAIN_LOOP");
+      Serial.flush();
+      for (;;) {
+        // Intentional stall for bench L6 verification
+      }
+#endif
     } else if (line[0] != '\0') {
       Serial.print("CONSOLE_ERR:unknown command: "); Serial.println(line);
     }

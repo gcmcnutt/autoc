@@ -257,14 +257,36 @@ struct msp_attitude_t {
   int16_t yaw;
 } __attribute__ ((packed));
 
-// MSP2_AUTOC_STATE reply (consolidated nav + status + rc + gyro)
+// 045 F-01: Semantic status flags carried in msp_autoc_state_t::status_flags
+// (replaces the broken 32-bit truncated packBoxModeFlags where BOXFAILSAFE sat
+// at bit 33 and was silently truncated off the wire). Must match ~/inav
+// src/main/fc/fc_msp.c and xiao/include/flight_log_format.h.
+#define MSP_AUTOC_STATE_VERSION           2
+#define AUTOC_STATUS_ARMED                (1UL << 0)
+#define AUTOC_STATUS_FAILSAFE_ACTIVE      (1UL << 1)
+#define AUTOC_STATUS_ANGLE_MODE           (1UL << 2)
+#define AUTOC_STATUS_MSPRCOVERRIDE        (1UL << 3)
+#define AUTOC_STATUS_RX_LINK_OK           (1UL << 4)
+#define AUTOC_STATUS_NAV_POS_XY_VALID     (1UL << 5)
+#define AUTOC_STATUS_NAV_POS_Z_VALID      (1UL << 6)
+#define AUTOC_STATUS_GPS_XY_VALID         (1UL << 7)
+#define AUTOC_STATUS_GPS_Z_VALID          (1UL << 8)
+#define AUTOC_STATUS_MANUAL_MODE          (1UL << 9)
+#define AUTOC_STATUS_NAV_RTH              (1UL << 10)
+#define AUTOC_STATUS_NAV_POSHOLD          (1UL << 11)
+#define AUTOC_STATUS_NAV_ALTHOLD          (1UL << 12)
+#define AUTOC_STATUS_FAILSAFE_PHASE_SHIFT 16U
+#define AUTOC_STATUS_FAILSAFE_PHASE_MASK  (0x0FUL << AUTOC_STATUS_FAILSAFE_PHASE_SHIFT)
+#define AUTOC_STATUS_IWDG_RESET           (1UL << 24)  // reserved (0 while INAV IWDG / L9 is deferred)
+
+// MSP2_AUTOC_STATE reply (consolidated nav + status + rc + gyro + accel, v2 = 68 B)
 struct msp_autoc_state_t {
   uint32_t timestamp_us; // microseconds since boot (for blackbox correlation)
   int32_t pos[3]; // cm in NEU frame
   int32_t vel[3]; // cm/s in NEU frame
-  float q[4];     // quaternion (w,x,y,z) body->NEU
-  uint32_t flightModeFlags; // packed box mode bits (ARM, FAILSAFE, etc.)
-  uint16_t rcChannel8;      // arm switch
+  float q[4];     // quaternion (w,x,y,z) q_{NWU<-FLU} (INAV native)
+  uint32_t status_flags;    // 045 F-01: deterministic semantic AUTOC_STATUS_* bitmask
+  uint16_t rcChannel8;      // arm / autoc enable switch
   uint16_t rcChannel9;      // path selector
   int16_t gyro[3]; // deci-deg/s, filtered (post-LPF). INAV sign convention:
                    // [0]=roll (right wing down = +), [1]=pitch (nose DOWN = +),
@@ -277,7 +299,13 @@ struct msp_autoc_state_t {
                     // FRD = (+x, -y, -z). Bench-proven 2026-08-22 on
                     // MAMBAF722_2022A, three static attitudes — see
                     // COORDINATE_CONVENTIONS.md "MEASURED ON THE WIRE".
+  // 045 F-01 v2 trailer (+4 B → 68 B total, 4-byte aligned): grows payload past
+  // v1's 64 B so an un-upgraded INAV build fails loud on payload length + version.
+  uint8_t layout_version;   // must equal MSP_AUTOC_STATE_VERSION (2)
+  uint8_t gps_numsat;       // GPS satellite count (diagnostic)
+  uint16_t reserved;        // 0
 } __attribute__ ((packed));
+static_assert(sizeof(msp_autoc_state_t) == 68, "msp_autoc_state_t wire size must be 68 B");
 
 // MSP_ALTITUDE reply
 struct msp_altitude_t {

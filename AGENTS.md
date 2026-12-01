@@ -1,6 +1,6 @@
 # autoc Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-11-11
+Auto-generated from all feature plans. Last updated: 2026-11-30
 
 ## Toolchains & Build Environment
 
@@ -77,18 +77,19 @@ tests/
 
 C++17: Follow standard conventions
 
-## Active feature — 045 M2 tracking (spec + plan done 2026-11-11; implementation not started)
+## Active feature — 045 M1 platform cleanup, sim-real parity, safety & fresh M1 baseline (rescoped 2026-11-30; M2 split → 046)
 
-**045 start here**: [`specs/045-m2-tracking/spec.md`](specs/045-m2-tracking/spec.md) § Execution order governs (Phase 0 front/pre-tasks → G1 → re-fly g800 = G2, end of the first implementation pass → camera → perfect-signal M2 sim → sim-only M2 run); then [`plan.md`](specs/045-m2-tracking/plan.md) and [`research.md`](specs/045-m2-tracking/research.md). ⛔ Pilot escape during autoc is the **RC9 override switch**, not MANUAL (MANUAL sits on overridden RC6; research R8).
+**045 start here**: [`specs/045-m2-tracking/spec.md`](specs/045-m2-tracking/spec.md) § Execution order governs (Phase 0 completed front/pre-tasks → remaining Article 1 hardware cal incl. **F-02** external compass alignment → Phase 0c 2026-11-30 M1 parity, config, safety & doc sweep → Mars Climate Orbiter ctest & bench gates → fresh M1 800-gen baseline bake & Article 1 acceptance flight); see also [`coordinate-audit.md`](specs/045-m2-tracking/coordinate-audit.md), [`plan.md`](specs/045-m2-tracking/plan.md), [`tasks.md`](specs/045-m2-tracking/tasks.md), and [`docs/COORDINATE_CONVENTIONS.md`](docs/COORDINATE_CONVENTIONS.md).
+- **M2 tracking moved to [046](specs/046-m2-tracking/README.md)** (former 045 US8–US11: camera model, `TrackerSignalMode=PERFECT`, sim-only M2 bake on the fresh 045 M1 baseline, realistic signal, plus F-13a, FR-022 input audit, 041 predictor E1–E2, `tracker_dmp_inspect` warts, occlusion & `SignalAmbientKnee`).
+- ⛔ **Pilot escape during autoc** is the **RC9 override switch**, not MANUAL (MANUAL sits on overridden RC6; research R8).
+- ⛔ **Mars Climate Orbiter rule (2026-11-30):** Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test (proving BOTH sign and physical magnitude), and every hardware-facing tweak MUST pass an explicit bench verification check before flight.
 
 ### Background (2026-11-08)
 
 **044 is CLOSED** (2026-11-08, [`outcome.md`](specs/044-m1-craft-history/outcome.md), **partly met**): the honest roll plant cut 3–5 Hz
 roll 60 % in the air and tracking improved, but pitch moved into 2–3 Hz (+35 %) and SC-002 missed; the flight's airframe fit changed
 vs 10-18 with nothing configured differently (wing bands suspected), so the miss is unattributed — carried in
-[`specs/BACKLOG.md`](specs/BACKLOG.md) § 044 close. **Next: [045](specs/045-m2-tracking/README.md) M2** — operator: work the gates from
-the M2 side. Inherits the 53/74-input layout v4 (craft history in the shared block), the honest pitch + roll plant, flight log v6, NN01
-v2. Flight baseline of record: **044-t1 g800** (`a5ed3521ea1e70b7`, flown 11-08). `nn2cpp` emits unrolled by default (`-p` for analytics).
+[`specs/BACKLOG.md`](specs/BACKLOG.md) § 044 close. Inherits the 53/74-input layout v4 (craft history in the shared block), the honest pitch + roll plant, flight log v6 → **v7** (`timestamp_us` + semantic `status_flags`), NN01 v2. Prior flight baseline of record: **044-t1 g800** (`a5ed3521ea1e70b7`, flown 11-08), to be succeeded by the fresh **045 M1 800-gen baseline**. `nn2cpp` emits unrolled by default (`-p` for analytics).
 
 ## 043 background (the notes below remain true of the architecture; 044 added the roll plant and craft history)
 
@@ -109,8 +110,8 @@ Four things a fresh context must know before touching anything:
   aircraft lacks (FR-019a).
 - ⭐ **INAV's fw loop is NOT a PID.** A stable planform does not need one the way an unstable quad does, so
   the loop is **feed-forward dominant** (`kFF` 1.61 roll / 2.26 pitch vs `kP` 0.484) with P and D
-  **attenuated by a Gaussian in the setpoint** (σ 61.2 °/s roll, 20.4 °/s pitch). Loop gain is *highest at
-  zero commanded rate*. See research.md R1.
+  **attenuated by a Gaussian in the setpoint** (σ 61.15 °/s roll at 360 °/s, **40.77 °/s pitch** at `pitch_rate = 24` / 240 °/s; matched in `hb1_streamer.xml` and `xiao/inav-hb1.cfg`). Loop gain is *highest at
+  zero commanded rate*. See research.md R1 and `specs/045-m2-tracking/coordinate-audit.md` §5.1.
 - ⛔ **Plan Phase 1 (FR-057) must precede any `ScenarioMetadata` change.** The new IMU craft axes break the
   wire format and orphan the `retain=keep` 041-t7 baseline — extract from it first or it is lost
   permanently. Same failure mode as 041's T011a.
@@ -127,7 +128,7 @@ Constitution IV, operator-driven.
 best M1 in project history, flown. Its t7 run is 043's baseline of record.
 
 ## Recent Changes
-- 045-m2-tracking: Added C++17 (autoc, crrcsim, tools), C (INAV 8.0 fork, branch `autoc`), C++ / Arduino-mbed (xiao, PlatformIO), + Eigen, cereal, inih, GoogleTest, AWS SDK C++ (S3), CRRCSim LaRCSim FDM; ArduinoBLE 2.1.0 over mbed Cordio;
+- 045-m2-tracking (rescoped 2026-11-30 → M1 cleanup/parity/safety/fresh M1 baseline; M2 split → `046-m2-tracking`): Added C++17 (autoc, crrcsim, tools), C (INAV 8.0 fork, branch `autoc` — 3 tiny files only: F-01 semantic status flags in `fc_msp.c` with bit 24 reserved, L8 simplified 1-file `msp_serial.c` skipping non-MSP on `USART1..8` without PG/CLI changes, C1 `mspOverrideInit` comment-only note preserving ~700 ms recovery window per `c412bfd76` / T057; L9 INAV IWDG reverted/deferred due to false-reboot hazards, watchdog on Xiao L6 only), C++ / Arduino-mbed (xiao, PlatformIO: F-01, L2/L3/L4/L6, log v7 `inav_timestamp_us` + `status_flags`), CRRCSim ACRO/throttle/elevon/IMU/entry/thermal parity fixes, `inih` hardening, `docs/COORDINATE_CONVENTIONS.md` rewrite, local dmp cache (`AUTOC_DMP_CACHE`), ArduinoBLE 2.1.0 v2 downloader;
 - 044-m1-craft-history (CLOSED 2026-11-08): Added C++17 (autoc, crrcsim, xiao firmware), Python 3.11 (analytics) + Eigen, cereal, inih, GoogleTest, CRRCSim LaRCSim FDM, INAV MSP (unchanged), PlatformIO (xiao)
 - 043-acro-dual-loop: Added C++17 (autoc, crrcsim), C (INAV fork), C++ (xiao / PlatformIO arduino-mbed), Python 3.11 (analysis) + Eigen (vec3/quat), cereal (NN + `EvalResults` + dmp), inih (ini), GoogleTest, CRRCSim LaRCSim FDM, INAV MSP
 

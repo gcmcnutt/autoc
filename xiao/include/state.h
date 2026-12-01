@@ -22,9 +22,22 @@ public:
     this->asOfMsec = asOfMsec;
   }
 
-  // Convenience accessors for consolidated autoc_state fields
-  bool isArmed() const { return autoc_state_valid && autoc_state.flightModeFlags & (1UL << MSP_MODE_ARM); }
-  bool isFailsafe() const { return autoc_state_valid && autoc_state.flightModeFlags & (1UL << MSP_MODE_FAILSAFE); }
+  // Convenience accessors for consolidated autoc_state fields (045 F-01 semantic flags)
+  bool isArmed() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_ARMED) != 0; }
+  bool isFailsafe() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_FAILSAFE_ACTIVE) != 0; }
+  bool isAngleMode() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_ANGLE_MODE) != 0; }
+  bool isMspOverride() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_MSPRCOVERRIDE) != 0; }
+  bool isRxLinkOk() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_RX_LINK_OK) != 0; }
+  bool isNavPosXyValid() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_NAV_POS_XY_VALID) != 0; }
+  bool isNavPosZValid() const { return autoc_state_valid && (autoc_state.status_flags & AUTOC_STATUS_NAV_POS_Z_VALID) != 0; }
+  bool isNavPosValid() const { return isNavPosXyValid() && isNavPosZValid(); }
+  uint8_t failsafePhase() const {
+    return autoc_state_valid
+               ? static_cast<uint8_t>((autoc_state.status_flags & AUTOC_STATUS_FAILSAFE_PHASE_MASK) >>
+                                      AUTOC_STATUS_FAILSAFE_PHASE_SHIFT)
+               : 0u;
+  }
+  uint32_t statusFlags() const { return autoc_state_valid ? autoc_state.status_flags : 0u; }
   uint16_t rcChannel(int ch) const { return ch == 8 ? autoc_state.rcChannel8 : autoc_state.rcChannel9; }
 
   unsigned long asOfMsec;

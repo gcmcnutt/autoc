@@ -103,12 +103,14 @@ TEST(InavFwRate, NoAttitudeTermNoSelfLevelling) {
 }
 
 // T031 — attenuation curve matches exp(−r²/2σ²) at r ∈ {0, σ, 2σ}, with
-// σ = 61.2 °/s roll and 20.4 °/s pitch (contract test 4).
+// σ = 61.15 °/s roll (360 °/s) and 40.77 °/s pitch (240 °/s, matched with
+// xiao/inav-hb1.cfg pitch_rate = 24 and hb1_streamer.xml).
 TEST(InavFwRate, AttenuationCurveMatchesGaussian) {
-    InavFwRateGains roll;                    // maxRate 360
-    InavFwRateGains pitch = pitchGainsDefault();  // maxRate 120
-    EXPECT_NEAR(inavFwRateSigma(roll), 61.2, 0.2);
-    EXPECT_NEAR(inavFwRateSigma(pitch), 20.4, 0.2);
+    InavFwRateGains roll;                         // maxRate 360 -> sigma 61.15
+    InavFwRateGains pitch = pitchGainsDefault();  // maxRate 240 -> sigma 40.77
+    EXPECT_DOUBLE_EQ(pitch.maxRate, 240.0);
+    EXPECT_NEAR(inavFwRateSigma(roll), 61.15, 0.2);
+    EXPECT_NEAR(inavFwRateSigma(pitch), 40.77, 0.2);
 
     for (const auto& g : {roll, pitch}) {
         const double sigma = inavFwRateSigma(g);
@@ -255,4 +257,130 @@ TEST(InavFwRate, CascadeRatiosMatchContract) {
     EXPECT_GT(gg, 0.0);
     EXPECT_LT(gg, 1.0);
     EXPECT_NEAR(gg, innerDt / (innerDt + 1.0 / (2.0 * M_PI * g.gyroLpfHz)), 1e-12);
+}
+
+// ============================================================================
+// 045 F-10 — Upstream 25 Hz gyro PT1 (before P, I, D); setpoint NOT filtered.
+// ============================================================================
+
+TEST(InavFwRate, SetpointStepNotLowPassFilteredOnP_F10) {
+    InavFwRateGains g;
+    g.kI = 0.0;
+    g.kD = 0.0;
+    g.kFF = 0.0;
+    g.gyroLpfHz = 25.0;
+
+    InavFwRateState s;
+    EXPECT_DOUBLE_EQ(inavFwRateStep(g, s, kInnerDt, 0.0, 0.0), 0.0);
+
+    // Step command to 0.05 (rateTarget = +18 deg/s) while gyro stays 0:
+    // P must respond immediately without PT1 attenuation.
+    const double cmd = 0.05;
+    const double rateTarget = cmd * g.maxRate;
+    const double aP = inavFwRateDamping(g, rateTarget);
+    const double expectedP = rateTarget * g.kP * aP;
+    const double out = inavFwRateStep(g, s, kInnerDt, cmd, 0.0);
+    EXPECT_NEAR(out, expectedP, 1e-9)
+        << "Setpoint step must NOT be attenuated by gyro_main_lpf_hz";
+}
+
+TEST(InavFwRate, GyroStepFilteredUpstreamOfPID_F10) {
+    const double gg = autoc::control::pt1Gain(kInnerDt, 25.0);
+    ASSERT_GT(gg, 0.40);
+    ASSERT_LT(gg, 0.50);
+    const double stepGyro = 100.0;  // +100 deg/s step
+    const double expectedFiltered = stepGyro * gg;
+
+    // P-only: rateError = 0 - filteredGyro -> negative P opposing +gyro
+    {
+        InavFwRateGains g;
+        g.kI = 0.0; g.kD = 0.0; g.kFF = 0.0; g.gyroLpfHz = 25.0;
+        InavFwRateState s;
+        inavFwRateStep(g, s, kInnerDt, 0.0, 0.0);
+        const double out = inavFwRateStep(g, s, kInnerDt, 0.0, stepGyro);
+        EXPECT_NEAR(s.gyroPt1, expectedFiltered, 1e-9);
+        EXPECT_NEAR(out, -expectedFiltered * g.kP, 1e-9);
+    }
+
+    // I-only: accumulates rateError = 0 - filteredGyro
+    {
+        InavFwRateGains g;
+        g.kP = 0.0; g.kD = 0.0; g.kFF = 0.0; g.gyroLpfHz = 25.0;
+        g.engageThresholdPct = 100.0;  // keep I unlocked
+        InavFwRateState s;
+        inavFwRateStep(g, s, kInnerDt, 0.0, 0.0);
+        inavFwRateStep(g, s, kInnerDt, 0.0, stepGyro);
+        EXPECT_NEAR(s.integrator, -expectedFiltered * g.kI * kInnerDt, 1e-9);
+    }
+
+    // D-only (dterm PT2 bypassed via dtermLpfHz=0): sees filtered gyro delta,
+    // attenuated by gg relative to raw gyro step.
+    {
+        InavFwRateGains g;
+        g.kP = 0.0; g.kI = 0.0; g.kFF = 0.0;
+        g.gyroLpfHz = 25.0; g.dtermLpfHz = 0.0;
+        InavFwRateState s;
+        inavFwRateStep(g, s, kInnerDt, 0.0, 0.0);
+        const double out = inavFwRateStep(g, s, kInnerDt, 0.0, stepGyro);
+        const double expectedD = (0.0 - expectedFiltered) * g.kD / kInnerDt;
+        EXPECT_NEAR(out, expectedD, 1e-9);
+        EXPECT_NEAR(out / (-stepGyro * g.kD / kInnerDt), gg, 1e-9);
+    }
+
+    // Low-frequency ramp group delay on upstream gyroPt1 == 1/(2*pi*25) ~ 6.37 ms
+    {
+        InavFwRateGains g;
+        g.gyroLpfHz = 25.0;
+        InavFwRateState s;
+        double t = 0.0;
+        for (int i = 0; i < 4000; ++i) {
+            t = i * kInnerDt;
+            inavFwRateStep(g, s, kInnerDt, 0.0, 1.0 * t);
+        }
+        const double lagMs = (t - s.gyroPt1) * 1000.0;
+        EXPECT_NEAR(lagMs, 1000.0 / (2.0 * M_PI * 25.0), 0.2);
+    }
+}
+
+// ============================================================================
+// 045 F-09 — Elevon mixer saturation (smix ±100 weights, ±0.5 surface clamp).
+// ============================================================================
+
+TEST(InavFwRate, ElevonMixSaturationMatchesSmix100_F09) {
+    double e = 0.0, a = 0.0;
+
+    // Pure pitch and pure roll pass through unchanged
+    autoc::control::mixElevonSurfaces(0.4, 0.0, e, a);
+    EXPECT_DOUBLE_EQ(e, 0.4);
+    EXPECT_DOUBLE_EQ(a, 0.0);
+
+    autoc::control::mixElevonSurfaces(0.0, -0.4, e, a);
+    EXPECT_DOUBLE_EQ(e, 0.0);
+    EXPECT_DOUBLE_EQ(a, -0.4);
+
+    // Combined within the |elev| + |ail| <= 0.5 diamond: no clipping
+    autoc::control::mixElevonSurfaces(0.2, 0.25, e, a);
+    EXPECT_NEAR(e, 0.2, 1e-12);
+    EXPECT_NEAR(a, 0.25, 1e-12);
+
+    // Partial saturation: left = clamp(0.7, -0.5, 0.5) = 0.5, right = 0.1
+    // -> effective elev = 0.3, ail = 0.2 (sum = 0.5)
+    autoc::control::mixElevonSurfaces(0.4, 0.3, e, a);
+    EXPECT_NEAR(e, 0.3, 1e-12);
+    EXPECT_NEAR(a, 0.2, 1e-12);
+
+    // Full combined roll + pitch: each drops to half (0.25, 0.25)
+    autoc::control::mixElevonSurfaces(0.5, 0.5, e, a);
+    EXPECT_NEAR(e, 0.25, 1e-12);
+    EXPECT_NEAR(a, 0.25, 1e-12);
+
+    // All four sign quadrants preserve polarity and respect |e| + |a| <= 0.5
+    for (double se : {-1.0, 1.0}) {
+        for (double sa : {-1.0, 1.0}) {
+            autoc::control::mixElevonSurfaces(se * 0.4, sa * 0.3, e, a);
+            EXPECT_NEAR(e, se * 0.3, 1e-12);
+            EXPECT_NEAR(a, sa * 0.2, 1e-12);
+            EXPECT_LE(std::abs(e) + std::abs(a), 0.5 + 1e-12);
+        }
+    }
 }

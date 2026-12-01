@@ -14,6 +14,7 @@
 namespace {
 
 constexpr uint32_t kFaultMagic = 0xFA173CA9u;
+constexpr uint32_t kStallIpsrMarker = 0x57445431u;  // "WDT1" — L6 1 s control-loop stall watchdog
 
 struct FaultRecord {
   uint32_t magic;
@@ -117,13 +118,21 @@ void faultGuardInstall() {
 
 void faultGuardReport() {
   if (s_prevFaultValid) {
-    logPrint(ERROR,
-             "*** PREVIOUS RUN CRASHED: ipsr=%lu pc=%08lx lr=%08lx cfsr=%08lx "
-             "hfsr=%08lx bfar=%08lx sp=%08lx ***",
-             (unsigned long)s_prevFault.ipsr, (unsigned long)s_prevFault.pc,
-             (unsigned long)s_prevFault.lr, (unsigned long)s_prevFault.cfsr,
-             (unsigned long)s_prevFault.hfsr, (unsigned long)s_prevFault.bfar,
-             (unsigned long)s_prevFault.sp);
+    if (s_prevFault.ipsr == kStallIpsrMarker) {
+      logPrint(ERROR,
+               "*** PREVIOUS RUN RESET BY L6 CONTROL-LOOP STALL WATCHDOG: "
+               "lastTick=%lums stallAt=%lums (dt=%lums) ***",
+               (unsigned long)s_prevFault.pc, (unsigned long)s_prevFault.lr,
+               (unsigned long)(s_prevFault.lr - s_prevFault.pc));
+    } else {
+      logPrint(ERROR,
+               "*** PREVIOUS RUN CRASHED: ipsr=%lu pc=%08lx lr=%08lx cfsr=%08lx "
+               "hfsr=%08lx bfar=%08lx sp=%08lx ***",
+               (unsigned long)s_prevFault.ipsr, (unsigned long)s_prevFault.pc,
+               (unsigned long)s_prevFault.lr, (unsigned long)s_prevFault.cfsr,
+               (unsigned long)s_prevFault.hfsr, (unsigned long)s_prevFault.bfar,
+               (unsigned long)s_prevFault.sp);
+    }
   }
   if (s_resetReas & POWER_RESETREAS_DOG_Msk) {
     logPrint(ERROR, "*** WATCHDOG REBOOT (previous run wedged) resetreas=%08lx ***",
@@ -132,6 +141,27 @@ void faultGuardReport() {
     logPrint(INFO, "Reset reason: %08lx", (unsigned long)s_resetReas);
   }
   logPrint(INFO, "Fault guard: WDT %lus arms at end of setup", (unsigned long)kWdtTimeoutS);
+}
+
+uint32_t faultGuardResetReason() {
+  return s_resetReas;
+}
+
+void faultGuardTriggerStallReset(uint32_t last_tick_ms, uint32_t now_ms) {
+  __disable_irq();
+  s_faultRec.magic = kFaultMagic;
+  s_faultRec.pc = last_tick_ms;
+  s_faultRec.lr = now_ms;
+  s_faultRec.xpsr = 0;
+  s_faultRec.cfsr = 0;
+  s_faultRec.hfsr = 0;
+  s_faultRec.bfar = 0;
+  s_faultRec.mmfar = 0;
+  s_faultRec.ipsr = kStallIpsrMarker;
+  s_faultRec.sp = 0;
+  s_faultRec.check = ~recordSum(s_faultRec);
+  __DSB();
+  NVIC_SystemReset();
 }
 
 void faultGuardArmWatchdog() {

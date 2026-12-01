@@ -255,6 +255,10 @@ void printUsage(const char* prog) {
     "                 body-frame specific force sfx_g,sfy_g,sfz_g and load factor\n"
     "                 nz_g. Works on EXISTING dmps — this is a reader, not a\n"
     "                 recording change. Empty fields where no physics row matches.\n"
+    "  --allow-s3-fetch\n"
+    "                 Allow AWS S3 GET on local dmp cache miss (or set env\n"
+    "                 AUTOC_ALLOW_S3_FETCH=1). Default: fail fast on cache miss\n"
+    "                 so readers never silently incur S3 egress.\n"
     "  -h, --help     this message\n"
     "\n"
     "CSV columns (pathgen): scenario,tick,px,py,pz,qw,qx,qy,qz,vx,vy,vz,\n"
@@ -419,6 +423,8 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
       std::istringstream iss(b, std::ios::binary);
       cereal::BinaryInputArchive ia(iss);
       ia(r);
+    } catch (const autoc::DmpCacheMissError&) {
+      throw;  // fail fast — never skip every gen on cache-miss guard
     } catch (const std::exception& e) {
       std::cerr << "  gen " << gen << " skipped: " << e.what() << std::endl;
       continue;
@@ -448,6 +454,7 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
 }  // namespace
 
 int main(int argc, char** argv) {
+  enum { kOptAllowS3Fetch = 1000 };
   static struct option long_options[] = {
     {"gen", required_argument, 0, 'g'},
     {"meta-only", no_argument, 0, 'm'},
@@ -458,6 +465,7 @@ int main(int argc, char** argv) {
     {"config", required_argument, 0, 'i'},
     {"obstruction-report", no_argument, 0, 'O'},
     {"physics", no_argument, 0, 'P'},          // 041 T010
+    {"allow-s3-fetch", no_argument, 0, kOptAllowS3Fetch},
     {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
   };
@@ -480,6 +488,7 @@ int main(int argc, char** argv) {
       case 'i': configFile = optarg; break;
       case 'O': obstructionReport = true; break;
       case 'P': physics = true; break;         // 041 T010
+      case kOptAllowS3Fetch: autoc::setDmpCacheAllowS3Fetch(true); break;
       case 'h': printUsage(argv[0]); return 0;
       default: printUsage(argv[0]); return 1;
     }

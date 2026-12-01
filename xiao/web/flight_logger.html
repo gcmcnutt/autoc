@@ -556,23 +556,26 @@
     }
 
     // ------------------------------------------------------------------
-    // 039 US3 — in-browser decoder for the binary flight log (v5 / v6). Same
+    // 039 US3 — in-browser decoder for the binary flight log (v5 / v6 / v7). Same
     // wire format as xiao/include/flight_log_format.h; loud-fail on version/CRC.
     // ------------------------------------------------------------------
     // v6 (044 FR-016): the header carries the INPUT LAYOUT — counts, layout
     // version, layout signature and the ordered slot-name table — so every
     // offset below is computed from the FILE (flLayout), never from a compiled-
     // in width or name list. v5 (the 043 flights) is read from the frozen
-    // description FL_V5_INPUT_NAMES. Columns are the lowercased slot (enum)
-    // names, identical to src/analytics/flightlog_decode.py.
-    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6], FL_SLOT_NAME_LEN = 24;
+    // description FL_V5_INPUT_NAMES. v7 (045 M1 cleanup) appends per-tick
+    // inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord.
+    // Columns are the lowercased slot (enum) names, identical to
+    // src/analytics/flightlog_decode.py.
+    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7], FL_SLOT_NAME_LEN = 24;
     const FL_EVENTS = { 1: 'ARM', 2: 'DISARM', 3: 'ENGAGE', 4: 'DISENGAGE',
                         5: 'FETCH_TIMEOUT', 6: 'LOG_DROP', 7: 'FLASH_FULL',
                         8: 'DISENGAGE_REASON', 9: 'FAILSAFE', 10: 'SERVO_SWITCH',
-                        11: 'INAV_CLOCK' };
+                        11: 'INAV_CLOCK', 12: 'REBOOT_BLOCKED' };
     const FL_REASONS = { 0: 'unknown', 1: 'servo switch', 2: 'failsafe', 3: 'disarmed',
                          4: 'timeout', 5: 'path complete', 6: 'MSP state failure',
-                         7: 'missing local state', 8: 'autoc cancelled' };
+                         7: 'missing local state', 8: 'autoc cancelled',
+                         9: 'NN output invalid', 10: 'MSP stale' };
     // FROZEN v5 format description (043 flights, input layout v3). v5 files
     // carry no name table, so this list IS the v5 contract; it never changes.
     const FL_HIST = ['tm5', 'tm4', 'tm3', 'tm2', 'tm1', 'now'];
@@ -601,7 +604,9 @@
       L.tickTelem = L.tickOut + 2 * nOut;    // pos/vel/rabbit
       L.tickTail = L.tickTelem + 18;         // reset, path, rc[3], valid
       L.tickStep = L.tickTail + 9;           // v5: step_score
-      L.tickSize = L.tickTail + 1 + 1 + 6 + 1 + 2;
+      L.tickInavTs = L.tickStep + 2;         // v7: inav_timestamp_us (u32)
+      L.tickStatusFlags = L.tickStep + 6;    // v7: semantic status_flags (u32)
+      L.tickSize = L.tickTail + 1 + 1 + 6 + 1 + 2 + (version >= 7 ? 8 : 0);
       L.hdrFw = prefix; L.hdrWt = prefix + 8; L.hdrProg = prefix + 16;
       L.hdrTick = prefix + 112; L.hdrCone = prefix + 114; L.hdrScales = prefix + 138;
       L.hdrSize = L.hdrScales + 4 * nScaled + 4;
@@ -639,8 +644,8 @@
         names.push(new TextDecoder().decode(end < 0 ? nb : nb.subarray(0, end)));
       }
       if (flLayoutSignature(names, lver) !== sig)
-        throw new Error('v6 slot-name table does not hash to its layout signature — header corrupt');
-      return flLayout(6, names, nOut, lver, sig);
+        throw new Error(`v${version} slot-name table does not hash to its layout signature — header corrupt`);
+      return flLayout(version, names, nOut, lver, sig);
     }
 
     function decodeFlightLog(bytes) {
@@ -718,6 +723,10 @@
           // re-derived: the segment tangent is not in the log and approximating
           // it flips the in-streak call on ~1% of ticks.
           row.step_score = dv.getInt16(pos + L.tickStep, true) / scales[L.scaleStep];
+          if (L.version >= 7) {
+            row.inav_timestamp_us = dv.getUint32(pos + L.tickInavTs, true);
+            row.status_flags = dv.getUint32(pos + L.tickStatusFlags, true);
+          }
           if (cur) cur.ticks.push(row);
         } else if (t === 4) {                            // EventRecord
           const code = dv.getUint8(pos + 5);
@@ -783,7 +792,8 @@
       const cols = ['span_id', 'timestamp_ms', 'tick_counter']
         .concat(d.columns, FL_OUTPUT_NAMES, FL_TELEM_NAMES,
                 ['recurrent_reset', 'path_index', 'rc_roll', 'rc_pitch', 'rc_throttle',
-                 'state_valid', 'step_score']);
+                 'state_valid', 'step_score'],
+                d.header.version >= 7 ? ['inav_timestamp_us', 'status_flags'] : []);
       const lines = [cols.join(',')];
       for (const s of d.spans)
         for (const row of s.ticks)

@@ -431,6 +431,15 @@ bool Renderer::updateGenerationDisplay(int newGen) {
   std::string retrievedData;
   try {
     retrievedData = autoc::s3GetDmpBlob(*getS3Client(), s3Bucket, keyName);
+  } catch (const autoc::DmpCacheMissError& zstMiss) {
+    keyName = keyBase + ".dmp";  // check if legacy uncompressed is cached locally
+    try {
+      retrievedData = autoc::s3GetDmpBlob(*getS3Client(), s3Bucket, keyName);
+    } catch (const std::exception&) {
+      std::cerr << "Error retrieving object " << keyBase
+                << ".dmp[.zst]: " << zstMiss.what() << std::endl;
+      return false;
+    }
   } catch (const std::exception&) {
     keyName = keyBase + ".dmp";  // legacy uncompressed
     try {
@@ -536,8 +545,7 @@ bool Renderer::updateGenerationDisplay(int newGen) {
         std::cerr << "[RENDERER] tracker-mode dmp loaded: "
                   << camsByScenario.size() << " scenarios, "
                   << "first scenario " << camsByScenario[0].size()
-                  << " ticks (per-tick cameraView + targetSample populated). "
-                  << "M9b target-craft + beacons render path: TODO."
+                  << " ticks (per-tick cameraView + targetSample populated)."
                   << std::endl;
       } else {
         std::cerr << "[RENDERER] pathgen-mode dmp loaded: "
@@ -1986,10 +1994,12 @@ int extractGenNumber(const std::string& input) {
 // main method
 int main(int argc, char** argv) {
   // Parse command line arguments
+  enum { kOptAllowS3Fetch = 1000 };
   static struct option long_options[] = {
     {"keyname", required_argument, 0, 'k'},
     {"xiaofile", required_argument, 0, 'x'},
     {"config", required_argument, 0, 'i'},
+    {"allow-s3-fetch", no_argument, 0, kOptAllowS3Fetch},
     {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
   };
@@ -2008,6 +2018,9 @@ int main(int argc, char** argv) {
         break;
       case 'i':
         configFile = optarg;
+        break;
+      case kOptAllowS3Fetch:
+        autoc::setDmpCacheAllowS3Fetch(true);
         break;
       case 'h':
         printUsage(argv[0]);
@@ -2487,8 +2500,15 @@ bool parseXiaoData(const std::string& xiaoLogPath) {
         parseFloatList(matches[9].str(), gpqr, 3);
         nn.common.gyro_p = gpqr[0]; nn.common.gyro_q = gpqr[1]; nn.common.gyro_r = gpqr[2];
 
-        scalar relVel = std::abs(nn.closing_rate);  // m/s, + = approaching
-        timestampRelVelMap[inavMs] = relVel;
+        // 045 F-14: NN slots carry post-scale NN units (AIRSPEED = m/s / kCruiseSpeed_mps,
+        // DIST = m / kTargetDistScale_m, CLOSING_RATE = m/s / kClosingRateScale_mps).
+        // Populate dRelVel from AIRSPEED * kCruiseSpeed_mps rather than |closing_rate|.
+        const scalar airspeedMps = xiaoAirspeedToMps(nn.common.airspeed);
+        const scalar closingRateMps = xiaoClosingRateToMps(nn.closing_rate);
+        (void)closingRateMps;
+        if (airspeedMps > static_cast<scalar>(0.01f)) {
+          timestampRelVelMap[inavMs] = airspeedMps;
+        }
 
         // First-principles reconstruction, matching src/nn/evaluator.cc:
         //   craftToTarget_world = rabbit_world - aircraft_world           (NED, metres)
@@ -2504,7 +2524,7 @@ bool parseXiaoData(const std::string& xiaoLogPath) {
         scalar tx   = nn.target_x[NOW];
         scalar ty   = nn.target_y[NOW];
         scalar tz   = nn.target_z[NOW];
-        scalar dist = nn.dist[NOW];
+        scalar dist = xiaoDistToMeters(nn.dist[NOW]);
         scalar qw = nn.common.quat_w, qx = nn.common.quat_x,
                qy = nn.common.quat_y, qz = nn.common.quat_z;
 
@@ -2644,16 +2664,11 @@ bool parseXiaoData(const std::string& xiaoLogPath) {
 
         if (timestampRCMap.find(inavMs) != timestampRCMap.end()) {
           const RCCommand& rc = timestampRCMap[inavMs];
-          // Convert from microseconds (1000-2000) to normalized (-1 to +1)
-          // Center is 1500us, range is ±500us
-          rollCmd = (rc.roll - 1500.0f) / 500.0f;
-          pitchCmd = (rc.pitch - 1500.0f) / 500.0f;
-          throttleCmd = (rc.throttle - 1500.0f) / 500.0f;
-
-          // Clamp to valid range
-          rollCmd = std::max(-1.0f, std::min(1.0f, rollCmd));
-          pitchCmd = std::max(-1.0f, std::min(1.0f, pitchCmd));
-          throttleCmd = std::max(-1.0f, std::min(1.0f, throttleCmd));
+          // 045 F-14: Convert from microseconds (1000-2000) to normalized (-1 to +1).
+          // Xiao encodes pitch inverted (1500 - pitch*500), so pitch is negated on decode.
+          rollCmd = xiaoRcToRollCmd(rc.roll);
+          pitchCmd = xiaoRcToPitchCmd(rc.pitch);
+          throttleCmd = xiaoRcToThrottleCmd(rc.throttle);
         }
 
         // Create AircraftState with absolute timestamp and RC commands
@@ -2762,20 +2777,24 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
     switch (v.type) {
       case kFileHeader: {
         header = v.as<FileHeader>();
-        // Loud-fail per contract: wrong version / corrupted scale table is a
-        // hard error, never a best-effort render.
-        switch (validateFileHeader(*header)) {
+        // Loud-fail per contract: wrong version / corrupted scale table / layout
+        // mismatch is a hard error, never a best-effort render. Supports v6 & v7.
+        switch (validateFileHeader(*header, /*allow_v6=*/true)) {
           case ValidateResult::kOk: break;
           case ValidateResult::kBadMagic:
             std::cerr << "flight log: bad magic — not a flight log" << std::endl;
             return false;
           case ValidateResult::kBadVersion:
             std::cerr << "flight log: format_version "
-                      << (int)header->format_version << " unsupported (renderer is v"
-                      << (int)kFormatVersion << ")" << std::endl;
+                      << (int)header->format_version << " unsupported (renderer reads v"
+                      << (int)kMinSupportedVersion << "-v" << (int)kFormatVersion << ")"
+                      << std::endl;
             return false;
           case ValidateResult::kBadScaleCrc:
             std::cerr << "flight log: scale_table_crc mismatch — refusing to decode" << std::endl;
+            return false;
+          case ValidateResult::kBadLayout:
+            std::cerr << "flight log: input layout mismatch — refusing to decode" << std::endl;
             return false;
         }
         break;
@@ -2799,14 +2818,37 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           std::cerr << "flight log: tick before FileHeader — corrupt stream" << std::endl;
           return false;
         }
-        const TickRecord* tr = v.as<TickRecord>();
         tickCount++;
 
         float in[kNumInputs], out[kNumOutputs], posv[3], velv[3], rabbitv[3];
-        decodeTick(*tr, header->scales, in, out, posv, velv, rabbitv);
+        uint32_t tickTimestampMs = 0;
+        uint16_t rcSent[3] = {1500, 1500, 1500};
+        if (header->format_version == 6) {
+          const TickRecordV6* tr6 = v.as<TickRecordV6>();
+          if (!tr6) {
+            std::cerr << "flight log: v6 TickRecord size mismatch" << std::endl;
+            return false;
+          }
+          decodeTick(*tr6, header->scales, in, out, posv, velv, rabbitv);
+          tickTimestampMs = tr6->timestamp_ms;
+          rcSent[0] = tr6->rc_sent[0];
+          rcSent[1] = tr6->rc_sent[1];
+          rcSent[2] = tr6->rc_sent[2];
+        } else {
+          const TickRecord* tr = v.as<TickRecord>();
+          if (!tr) {
+            std::cerr << "flight log: v7 TickRecord size mismatch" << std::endl;
+            return false;
+          }
+          decodeTick(*tr, header->scales, in, out, posv, velv, rabbitv);
+          tickTimestampMs = tr->timestamp_ms;
+          rcSent[0] = tr->rc_sent[0];
+          rcSent[1] = tr->rc_sent[1];
+          rcSent[2] = tr->rc_sent[2];
+        }
 
         if (!flightStartSet) {
-          flightStartTimeMs = tr->timestamp_ms;
+          flightStartTimeMs = tickTimestampMs;
           flightStartSet = true;
         }
 
@@ -2826,25 +2868,21 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           // ⚠️ 041 P2-8 — THE LOG STORES POST-SCALE NN UNITS, NOT PHYSICAL UNITS.
           // Every slot the gather divides by a k*Scale constant must have that
           // constant multiplied back in before it is used as metres or m/s.
-          // dist[] was raw metres until P2-8 made it m / kTargetDistScale_m, and
-          // this reconstruction kept treating it as metres — shrinking every
-          // chase vector by 26x so the bars collapsed onto the craft. The
-          // direction cosines are unit vectors and are NOT scaled.
           scalar tx = in[static_cast<int>(PathgenInput::TARGET_X_NOW)];
           scalar ty = in[static_cast<int>(PathgenInput::TARGET_Y_NOW)];
           scalar tz = in[static_cast<int>(PathgenInput::TARGET_Z_NOW)];
-          scalar dist = in[static_cast<int>(PathgenInput::DIST_NOW)] * kTargetDistScale_m;
+          scalar dist = xiaoDistToMeters(in[static_cast<int>(PathgenInput::DIST_NOW)]);
           if (dist > 0.01f) {
             vec3 body(tx * dist, ty * dist, tz * dist);
-            vec3 world = earthToBody * body;  // body→world (q_EB)
+            vec3 world = earthToBody * body;  // body→world (q_BE)
             vec3 rabbitPos = virtualPosition + world;
             rabbitPos[2] = rabbitPos[2] + SIM_INITIAL_ALTITUDE;
             currentSpanData.rabbitPoints.push_back(rabbitPos);
             currentSpanData.rabbitTimesMs.push_back(
-                static_cast<unsigned long>(tr->timestamp_ms - spanStartTimeMs));
+                static_cast<unsigned long>(tickTimestampMs - spanStartTimeMs));
 
             TimestampedVec tv(world,
-                              (unsigned long)(tr->timestamp_ms - spanStartTimeMs) * 1000UL);
+                              (unsigned long)(tickTimestampMs - spanStartTimeMs) * 1000UL);
             currentSpanData.vecs.push_back(tv);
             allVecPoints.push_back(tv);
           }
@@ -2862,20 +2900,18 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           blackboxPoints.push_back(position);
           xiaoVirtualPositions.push_back(virtualPosition);
 
-          // Same P2-8 hazard: closing_rate is m/s / kClosingRateScale_mps.
-          // (Using closing rate as "speed" is pre-existing and semantically odd
-          // -- it is dDist/dt, not airspeed -- but the units at least now match
-          // the fallback it is compared against.)
-          scalar speed = std::abs(in[static_cast<int>(PathgenInput::CLOSING_RATE)])
-                         * kClosingRateScale_mps;
+          // 045 F-14: populate dRelVel from AIRSPEED * kCruiseSpeed_mps
+          // (not |closing_rate|), falling back to |velocity_vector| if zero.
+          scalar speed = xiaoAirspeedToMps(in[static_cast<int>(PathgenInput::AIRSPEED)]);
           if (speed < 0.01f) speed = velocity_vector.norm();
 
-          scalar rollCmd = CLAMP_DEF((tr->rc_sent[0] - 1500.0f) / 500.0f, -1.0f, 1.0f);
-          scalar pitchCmd = CLAMP_DEF((tr->rc_sent[1] - 1500.0f) / 500.0f, -1.0f, 1.0f);
-          scalar throttleCmd = CLAMP_DEF((tr->rc_sent[2] - 1500.0f) / 500.0f, -1.0f, 1.0f);
+          // 045 F-14: Xiao writes inverted pitch PWM (1500 - pitch*500); negate on decode.
+          scalar rollCmd = xiaoRcToRollCmd(rcSent[0]);
+          scalar pitchCmd = xiaoRcToPitchCmd(rcSent[1]);
+          scalar throttleCmd = xiaoRcToThrottleCmd(rcSent[2]);
 
           unsigned long absoluteTimeUs =
-              (unsigned long)(tr->timestamp_ms - flightStartTimeMs) * 1000UL;
+              (unsigned long)(tickTimestampMs - flightStartTimeMs) * 1000UL;
 
           AircraftState state(
               static_cast<int>(blackboxAircraftStates.size()),
@@ -6660,6 +6696,8 @@ void printUsage(const char* progName) {
   std::cout << "                           flash logger; legacy text logs still parse). Alone,\n";
   std::cout << "                           it selects xiao-only playback -- no sim/S3 needed.\n";
   std::cout << "  -i, --config FILE        Use specified config file (default: autoc.ini)\n";
+  std::cout << "  --allow-s3-fetch         Allow AWS S3 GET on local dmp cache miss (or set\n";
+  std::cout << "                           AUTOC_ALLOW_S3_FETCH=1). Default: fail fast.\n";
   std::cout << "  -h, --help               Show this help message\n";
   std::cout << "\n";
   std::cout << "Examples:\n";

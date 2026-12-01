@@ -27,8 +27,8 @@ The safety changes, after the re-fly, one per step. Sources: spec § Clarificati
 | **L5** | the companion's MSP traffic (R-3): measure first, guard only a path that can exceed a cap | T091–T092 | the measurement may close it with no code change; a guard is its own step per path |
 | **L6** | control-loop watchdog (B-4, second half) | T093–T094 | a wedge resets in ~1 s instead of 30 s; needs L2 so the reset cannot re-engage |
 | **L7** | INAV failsafe settings, one setting per step, once the debate settles *(2026-11-18 operator: DROP and `failsafe_delay` 10 stay for now)* | T095 | configuration, but it changes the loss-of-signal path; waits for the debate below, and LAND waits for L1 |
-| **L8** | fork: no non-MSP bytes evaluated on the companion's UART (R-7) | T096 | first fork change (a new build surface); removes the bootloader / CLI exposure while disarmed in the air |
-| **L9** | fork: flight-controller watchdog (R-4) | T097–T098 | the worst case (a hang with the motor running), but the largest change: IWDG, blocking-time measurement, three targets |
+| **L8** | fork: simplified 1-file `msp_serial.c` — unconditionally ignore non-MSP bytes (`#`, `reboot_character`) on `USART1..USART8` (no `PG_SERIAL_CONFIG`/CLI change; USB VCP & softserial unaffected; aligns with INAV 9 removing `reboot_character`) (R-7) | T096 | tiny 1-file fork change; removes bootloader / CLI exposure while disarmed in the air |
+| **L9** | *(reverted / deferred 2026-11-30)* fork: flight-controller IWDG watchdog (R-4) | T097–T098 | **reverted/deferred** due to false-reboot hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro recal); upstream INAV 8/9/10 intentionally omits IWDG; watchdog lives on Xiao (L6) only |
 
 Then T099 closes the ladder: fault-timelines.md gets the after column for every step flown, pilot-brief.md matches the firmware and
 configuration of record, and MANIFEST § Safety ladder lists each step with its flight.
@@ -46,8 +46,8 @@ One row per step, filled as it goes. The before record is T056 for every step.
 | L5 | | | B10 | | | | |
 | L6 | | | forced stall | | | | |
 | L7 | | | H1, H2 (per setting) | | | | |
-| L8 | | | stray `R` disarmed; USB CLI | | | | |
-| L9 | | | H4 (forced hang) | | | | |
+| L8 | `msp_serial.c` (1-file, no PG/CLI) | | stray `R` disarmed; USB CLI | | | | |
+| L9 | *reverted/deferred 2026-11-30* | — | — | — | — | — | deferred (false-reboot hazards; upstream INAV 8/9/10 omits IWDG; Xiao L6 only) |
 
 **Pairings** (operator's call, with reason): none.
 

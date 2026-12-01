@@ -24,11 +24,16 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
+#include <string>
 
 #include <cereal/archives/binary.hpp>
 
+#include "autoc/control/inav_fw_rate.h"
 #include "autoc/eval/aircraft_state.h"  // pulled in via autoc.h transitive — keep explicit to match the convention in tracker_dmp_roundtrip_tests
+#include "autoc/eval/arena.h"
 #include "autoc/eval/craft_variation.h"
 #include "autoc/eval/scenario_meta_apply.h"
 #include "autoc/rpc/protocol.h"  // brings in scenario_metadata.h + the cereal save/load specializations for gp_vec3 (needed for ScenarioMetadata.originOffset round-trip)
@@ -581,4 +586,355 @@ TEST(CraftVariationImu, PreBreakDmpFailsLoudOnLoad) {
     // silently succeed with dst.craftCmQ default-initialized.
     EXPECT_THROW({ cereal::BinaryInputArchive ia(shortBuf); ia(dst); },
                  std::exception);
+}
+
+// ============================================================================
+// 045 M1 Parity & Coordinate Audit Tests (F-03, F-05, F-06, F-07, F-08, F-11, F-13c)
+// ============================================================================
+
+namespace {
+
+std::string readRepoFile(const std::string& relPath) {
+    const auto repoRoot = std::filesystem::path(__FILE__).parent_path().parent_path();
+    std::ifstream in(repoRoot / relPath);
+    if (!in.good()) return {};
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+std::string stripLineComments(const std::string& src) {
+    std::string out;
+    out.reserve(src.size());
+    size_t pos = 0;
+    while (pos < src.size()) {
+        const size_t eol = src.find('\n', pos);
+        const size_t lineEnd = (eol == std::string::npos) ? src.size() : eol;
+        const size_t cmt = src.find("//", pos);
+        const size_t codeEnd = (cmt != std::string::npos && cmt < lineEnd) ? cmt : lineEnd;
+        out.append(src, pos, codeEnd - pos);
+        if (eol != std::string::npos) out.push_back('\n');
+        pos = (eol == std::string::npos) ? src.size() : eol + 1;
+    }
+    return out;
+}
+
+}  // namespace
+
+// F-03: All 12 IMU imperfection parameters (misalign roll/pitch/yaw, gyro/accel
+// scale, accel bias) produce exact physical sign & magnitude shifts on gyro,
+// accel, quaternion board alignment, and ACRO rate-loop output.
+TEST(SimParity_045, ImuImperfectionsMisalignScaleBiasAndAcro_F03) {
+    using autoc::control::ImuImperfections;
+    using autoc::control::applyImuGyroImperfections;
+    using autoc::control::applyImuAccelImperfections;
+    using autoc::control::imuMisalignQuatWxyz;
+    using autoc::control::rotateBodyToImu;
+    using autoc::control::InavFwRateGains;
+    using autoc::control::InavFwRateState;
+    using autoc::control::inavFwRateStep;
+
+    // 1) Nominal (0 misalign, 1 scale, 0 bias) is bit-exact identity
+    {
+        ImuImperfections nom;
+        double gx, gy, gz, ax, ay, az;
+        applyImuGyroImperfections(nom, 1.2, -0.5, 0.3, gx, gy, gz);
+        applyImuAccelImperfections(nom, 0.1, -0.2, -1.0, ax, ay, az);
+        EXPECT_DOUBLE_EQ(gx, 1.2);
+        EXPECT_DOUBLE_EQ(gy, -0.5);
+        EXPECT_DOUBLE_EQ(gz, 0.3);
+        EXPECT_DOUBLE_EQ(ax, 0.1);
+        EXPECT_DOUBLE_EQ(ay, -0.2);
+        EXPECT_DOUBLE_EQ(az, -1.0);
+        double qw, qx, qy, qz;
+        imuMisalignQuatWxyz(0.0, 0.0, 0.0, qw, qx, qy, qz);
+        EXPECT_DOUBLE_EQ(qw, 1.0);
+        EXPECT_DOUBLE_EQ(qx, 0.0);
+        EXPECT_DOUBLE_EQ(qy, 0.0);
+        EXPECT_DOUBLE_EQ(qz, 0.0);
+    }
+
+    // 2) Single-axis misalignment sign & magnitude proofs
+    const double s5 = std::sin(5.0 * M_PI / 180.0);
+    const double c5 = std::cos(5.0 * M_PI / 180.0);
+
+    // +5 deg nose-up board pitch on level specific force (0, 0, -1) g:
+    // IMU +x tilts upward toward -z_body -> senses +sin(5 deg) forward g.
+    {
+        double ax, ay, az;
+        rotateBodyToImu(0.0, 5.0, 0.0, 0.0, 0.0, -1.0, ax, ay, az);
+        EXPECT_NEAR(ax, +s5, 1e-12);
+        EXPECT_NEAR(ay, 0.0, 1e-12);
+        EXPECT_NEAR(az, -c5, 1e-12);
+    }
+
+    // +5 deg right-wing-down board roll on level specific force (0, 0, -1) g:
+    // IMU +y tilts downward toward +z_body -> senses -sin(5 deg) lateral g.
+    {
+        double ax, ay, az;
+        rotateBodyToImu(5.0, 0.0, 0.0, 0.0, 0.0, -1.0, ax, ay, az);
+        EXPECT_NEAR(ax, 0.0, 1e-12);
+        EXPECT_NEAR(ay, -s5, 1e-12);
+        EXPECT_NEAR(az, -c5, 1e-12);
+    }
+
+    // +5 deg nose-right board yaw on pure body roll rate (+1, 0, 0) rad/s:
+    // body +X sits to the left (-y_imu) of board +x_imu -> negative pitch rate.
+    {
+        double gx, gy, gz;
+        rotateBodyToImu(0.0, 0.0, 5.0, 1.0, 0.0, 0.0, gx, gy, gz);
+        EXPECT_NEAR(gx, +c5, 1e-12);
+        EXPECT_NEAR(gy, -s5, 1e-12);
+        EXPECT_NEAR(gz, 0.0, 1e-12);
+    }
+
+    // 3) 3-axis orthogonality + exact quaternion consistency:
+    // q_{body<-imu}^{-1} * v_body == rotateBodyToImu(r, p, y, v_body)
+    {
+        const double r = -3.6, p = 3.7, y = 4.2;
+        const Eigen::Vector3d vBody(0.8, -0.4, -1.1);
+        double rx, ry, rz;
+        rotateBodyToImu(r, p, y, vBody.x(), vBody.y(), vBody.z(), rx, ry, rz);
+        const Eigen::Vector3d vRot(rx, ry, rz);
+        EXPECT_NEAR(vRot.norm(), vBody.norm(), 1e-12);
+
+        double qw, qx, qy, qz;
+        imuMisalignQuatWxyz(r, p, y, qw, qx, qy, qz);
+        const Eigen::Quaterniond qBodyFromImu(qw, qx, qy, qz);
+        EXPECT_NEAR(qBodyFromImu.norm(), 1.0, 1e-12);
+        const Eigen::Vector3d vViaQuat = qBodyFromImu.inverse() * vBody;
+        EXPECT_NEAR(vViaQuat.x(), vRot.x(), 1e-12);
+        EXPECT_NEAR(vViaQuat.y(), vRot.y(), 1e-12);
+        EXPECT_NEAR(vViaQuat.z(), vRot.z(), 1e-12);
+    }
+
+    // 4) Per-axis gyro/accel scale & accel bias + ACRO inner-loop cross-coupling
+    {
+        ImuImperfections imp;
+        imp.misalignYawDeg = 5.0;
+        imp.gyroScaleX = 1.05;
+        imp.gyroScaleY = 0.95;
+        imp.gyroScaleZ = 1.02;
+        imp.accelScaleX = 0.98;
+        imp.accelScaleY = 1.03;
+        imp.accelScaleZ = 0.96;
+        imp.accelBiasX = +0.05;
+        imp.accelBiasY = -0.04;
+        imp.accelBiasZ = +0.08;
+
+        double gx, gy, gz;
+        applyImuGyroImperfections(imp, 100.0, 0.0, 0.0, gx, gy, gz);
+        EXPECT_NEAR(gx, 100.0 * c5 * 1.05, 1e-9);
+        EXPECT_NEAR(gy, -100.0 * s5 * 0.95, 1e-9);
+        EXPECT_NEAR(gz, 0.0, 1e-12);
+
+        double ax, ay, az;
+        applyImuAccelImperfections(imp, 0.0, 0.0, -1.0, ax, ay, az);
+        EXPECT_NEAR(ax, +0.05, 1e-12);
+        EXPECT_NEAR(ay, -0.04, 1e-12);
+        EXPECT_NEAR(az, -1.0 * 0.96 + 0.08, 1e-12);
+
+        // ACRO inner loop fed the misaligned gyro sees roll->pitch coupling:
+        // zero pitch command + negative sensed pitch rate -> positive pitch PID output.
+        InavFwRateGains gp = autoc::control::pitchGainsDefault();
+        gp.kI = 0.0; gp.kD = 0.0; gp.kFF = 0.0; gp.gyroLpfHz = 0.0;
+        InavFwRateState spNom, spMis;
+        const double pitchOutNom = inavFwRateStep(gp, spNom, 0.005, 0.0, 0.0);
+        const double pitchOutMis = inavFwRateStep(gp, spMis, 0.005, 0.0, gy);
+        EXPECT_DOUBLE_EQ(pitchOutNom, 0.0);
+        EXPECT_NEAR(pitchOutMis, -gy * gp.kP, 1e-9);
+        EXPECT_GT(pitchOutMis, 0.0);
+    }
+}
+
+// F-05: Entry NED offsets (+North, +East, +Down) preserve sign and magnitude
+// end-to-end through CRRCSim's runway init (feet) back to virtual NED meters.
+TEST(SimParity_045, EntryPositionNedOffsetsEndToEnd_F05) {
+    constexpr double kFtToM = 0.3048;
+    const double nomAltFt = -static_cast<double>(SIM_INITIAL_ALTITUDE) / kFtToM;  // 55 m -> 180.446 ft
+
+    // Asymmetric NED offset: +10 m North, +5 m East, +8 m Down (47 m AGL)
+    const double northM = 10.0, eastM = 5.0, altDownM = 8.0;
+    double posX_ft = 0.0, posY_ft = 0.0, alt_ft = nomAltFt;
+    autoc::control::applyEntryOffsetsNedFeet(
+        posX_ft, posY_ft, alt_ft,
+        northM / kFtToM, eastM / kFtToM, altDownM / kFtToM);
+
+    // EOM01 stores (X=posX, Y=posY, Z=-Altitude) in NED feet; inputdev_autoc
+    // converts to meters and subtracts pathOriginOffset = (0, 0, SIM_INITIAL_ALTITUDE).
+    const double virtNorth = posX_ft * kFtToM;
+    const double virtEast  = posY_ft * kFtToM;
+    const double virtDown  = (-alt_ft * kFtToM) - static_cast<double>(SIM_INITIAL_ALTITUDE);
+    EXPECT_NEAR(virtNorth, northM, 1e-9);
+    EXPECT_NEAR(virtEast,  eastM, 1e-9);
+    EXPECT_NEAR(virtDown,  altDownM, 1e-9);
+    EXPECT_NEAR(alt_ft * kFtToM, 47.0, 1e-9);  // +8 m Down lowered AGL from 55 to 47 m
+
+    // Upward offset (-12 m NED Down) raises AGL from 55 to 67 m
+    posX_ft = 0.0; posY_ft = 0.0; alt_ft = nomAltFt;
+    autoc::control::applyEntryOffsetsNedFeet(posX_ft, posY_ft, alt_ft, 0.0, 0.0, -12.0 / kFtToM);
+    EXPECT_NEAR(alt_ft * kFtToM, 67.0, 1e-9);
+    EXPECT_NEAR((-alt_ft * kFtToM) - static_cast<double>(SIM_INITIAL_ALTITUDE), -12.0, 1e-9);
+
+    // Source wiring guards: crrc_main calls applyEntryOffsetsNedFeet (not inverted
+    // -Global::entryNorthOffset) and inputdev_autoc has no compensating negation.
+    const std::string crrcMain = readRepoFile("crrcsim/src/crrc_main.cpp");
+    ASSERT_FALSE(crrcMain.empty());
+    EXPECT_NE(crrcMain.find("applyEntryOffsetsNedFeet"), std::string::npos);
+    EXPECT_EQ(crrcMain.find("posX += -Global::entryNorthOffset"), std::string::npos);
+
+    const std::string inputDev = readRepoFile("crrcsim/src/mod_inputdev/inputdev_autoc/inputdev_autoc.cpp");
+    ASSERT_FALSE(inputDev.empty());
+    EXPECT_EQ(inputDev.find("-static_cast<gp_scalar>(1.5) * init_.trailDistance"), std::string::npos);
+}
+
+// F-06: Arena thermal wind drift operates in ft/s directly (no duplicate M_TO_FT).
+TEST(SimParity_045, ThermalDriftFtpsNoDoubleConversion_F06) {
+    double dx = 0.0, dy = 0.0;
+
+    // 12 ft/s wind FROM North (0 deg) -> drifts South (-12 ft/s in X, 0 in Y)
+    autoc::control::computeThermalDriftFtps(12.0, 0.0, dx, dy);
+    EXPECT_NEAR(dx, -12.0, 1e-12);
+    EXPECT_NEAR(dy,   0.0, 1e-12);
+
+    // 12 ft/s wind FROM East (90 deg) -> drifts West (0 in X, -12 ft/s in Y)
+    autoc::control::computeThermalDriftFtps(12.0, 90.0, dx, dy);
+    EXPECT_NEAR(dx,   0.0, 1e-12);
+    EXPECT_NEAR(dy, -12.0, 1e-12);
+
+    // 12 ft/s Baylands NW wind (330 deg) -> drifts SE at exactly 12.0 ft/s (NOT 39.37 ft/s)
+    autoc::control::computeThermalDriftFtps(12.0, 330.0, dx, dy);
+    EXPECT_NEAR(dx, -12.0 * std::cos(330.0 * M_PI / 180.0), 1e-12);
+    EXPECT_NEAR(dy, -12.0 * std::sin(330.0 * M_PI / 180.0), 1e-12);
+    EXPECT_NEAR(std::hypot(dx, dy), 12.0, 1e-12);
+
+    // Source guard: ArenaThermalField::update must not multiply wind_vel by M_TO_FT
+    const std::string thermalSrc = readRepoFile("crrcsim/src/mod_windfield/arena_thermal.cpp");
+    ASSERT_FALSE(thermalSrc.empty());
+    const size_t fnPos = thermalSrc.find("ArenaThermalField::update(");
+    ASSERT_NE(fnPos, std::string::npos);
+    const size_t fnEnd = thermalSrc.find("ArenaThermalField::calculateThermalWind(", fnPos);
+    ASSERT_NE(fnEnd, std::string::npos);
+    const std::string fnBody = stripLineComments(thermalSrc.substr(fnPos, fnEnd - fnPos));
+    EXPECT_NE(fnBody.find("computeThermalDriftFtps"), std::string::npos);
+    EXPECT_EQ(fnBody.find("M_TO_FT"), std::string::npos);
+}
+
+// F-07: Entry safe radius & altitude clamps derive from FlightArena relative to
+// SIM_INITIAL_ALTITUDE, keeping every clamped spawn safely inside the arena.
+TEST(SimParity_045, EntrySafeAltitudeClampsDerivedFromArena_F07) {
+    using autoc::eval::ArenaEgressKind;
+    using autoc::eval::EntrySafeBounds;
+    using autoc::eval::FlightArena;
+    using autoc::eval::checkArenaBounds;
+    using autoc::eval::computeEntrySafeBounds;
+
+    // Default [25, 105] m AGL arena, radius 70 m, arm at 55 m AGL
+    const FlightArena arena;
+    const EntrySafeBounds b = computeEntrySafeBounds(arena);
+    EXPECT_DOUBLE_EQ(b.maxRadius_m, 55.0);   // 70 - 15 m margin
+    EXPECT_DOUBLE_EQ(b.minAltNed_m, -40.0);  // 95 m AGL (10 m below 105 m ceiling)
+    EXPECT_DOUBLE_EQ(b.maxAltNed_m, +20.0);  // 35 m AGL (10 m above 25 m floor)
+
+    // Extreme upward offset (-100 m NED) clamps to -40 m (95 m AGL, inside arena)
+    ScenarioMetadata mUp;
+    mUp.entryAltOffset = static_cast<gp_scalar>(-100.0);
+    applyVariationScale(mUp, static_cast<gp_scalar>(1.0), arena);
+    EXPECT_FLOAT_EQ(mUp.entryAltOffset, static_cast<gp_scalar>(-40.0));
+    AircraftState sUp{0, 15.0f, gp_vec3(15.0f, 0, 0), gp_quat::Identity(),
+                      gp_vec3(0, 0, mUp.entryAltOffset), 0, 0, 0, 0};
+    EXPECT_EQ(checkArenaBounds(sUp, arena), ArenaEgressKind::NONE);
+
+    // Extreme downward offset (+50 m NED) clamps to +20 m (35 m AGL, NOT stale +3 m)
+    ScenarioMetadata mDown;
+    mDown.entryAltOffset = static_cast<gp_scalar>(50.0);
+    applyVariationScale(mDown, static_cast<gp_scalar>(1.0), arena);
+    EXPECT_FLOAT_EQ(mDown.entryAltOffset, static_cast<gp_scalar>(20.0));
+    AircraftState sDown{0, 15.0f, gp_vec3(15.0f, 0, 0), gp_quat::Identity(),
+                        gp_vec3(0, 0, mDown.entryAltOffset), 0, 0, 0, 0};
+    EXPECT_EQ(checkArenaBounds(sDown, arena), ArenaEgressKind::NONE);
+
+    // Extreme horizontal offset (80, 60) -> norm 100 clamps to 55 preserving bearing
+    ScenarioMetadata mHoriz;
+    mHoriz.entryNorthOffset = static_cast<gp_scalar>(80.0);
+    mHoriz.entryEastOffset  = static_cast<gp_scalar>(60.0);
+    applyVariationScale(mHoriz, static_cast<gp_scalar>(1.0), arena);
+    EXPECT_NEAR(mHoriz.entryNorthOffset, 44.0, 1e-4);
+    EXPECT_NEAR(mHoriz.entryEastOffset,  33.0, 1e-4);
+
+    // Custom arena {100, 15, 125} -> {85, -60, +30}
+    const FlightArena custom{100.0f, 15.0f, 125.0f};
+    const EntrySafeBounds cb = computeEntrySafeBounds(custom);
+    EXPECT_DOUBLE_EQ(cb.maxRadius_m, 85.0);
+    EXPECT_DOUBLE_EQ(cb.minAltNed_m, -60.0);
+    EXPECT_DOUBLE_EQ(cb.maxAltNed_m, +30.0);
+}
+
+// F-08: INAV throttle curve (min_check=1100 deadzone, 5% idle jump, compressed
+// slope) + first-order thrust lag (craftThrustTau active at nominal thrustScale=1.0).
+TEST(SimParity_045, ThrottleCurveAndFirstOrderThrustLag_F08) {
+    using autoc::control::inavThrottleCurve;
+    using autoc::control::stepFirstOrderLag;
+
+    // Deadzone [-1.0, -0.80) -> motor OFF (0.0)
+    EXPECT_DOUBLE_EQ(inavThrottleCurve(-1.0), 0.0);
+    EXPECT_DOUBLE_EQ(inavThrottleCurve(-0.90), 0.0);
+    EXPECT_DOUBLE_EQ(inavThrottleCurve(-0.8001), 0.0);
+
+    // Idle step jump at -0.80 (1100 us -> 1050 us = 5%)
+    EXPECT_NEAR(inavThrottleCurve(-0.80), 0.05, 1e-12);
+
+    // Midpoint thr=0.0 -> 0.05 + 0.95 * 0.80 / 1.80 = 0.472222... (1472.2 us)
+    EXPECT_NEAR(inavThrottleCurve(0.0), 0.05 + 0.95 * 0.80 / 1.80, 1e-12);
+
+    // Full throttle +1.0 -> 1.0 (2000 us)
+    EXPECT_NEAR(inavThrottleCurve(1.0), 1.0, 1e-12);
+
+    // First-order thrust lag: tau=0 is instant; tau=0.150 s at dt=0.005 s reaches
+    // 1 - 1/e after 30 steps (t == tau), independently of craftThrustScale == 1.0.
+    EXPECT_DOUBLE_EQ(stepFirstOrderLag(0.0, 1.0, 0.005, 0.0), 1.0);
+    EXPECT_DOUBLE_EQ(stepFirstOrderLag(0.4, 1.0, 0.0, 0.150), 0.4);
+
+    double state = 0.0;
+    for (int i = 0; i < 30; ++i) {
+        state = stepFirstOrderLag(state, 1.0, 0.005, 0.150);
+    }
+    EXPECT_NEAR(state, 1.0 - std::exp(-1.0), 1e-9);
+
+    // Spindown 1.0 -> 0.0 decays to 1/e at t == tau
+    state = 1.0;
+    for (int i = 0; i < 30; ++i) {
+        state = stepFirstOrderLag(state, 0.0, 0.005, 0.150);
+    }
+    EXPECT_NEAR(state, std::exp(-1.0), 1e-9);
+}
+
+// F-11 & F-13c: CD_stall="0.10" survives scenario reset (not overwritten to 0.05
+// in initAirplaneState) and autoc_sensor_substep runs AFTER ls_accel() so
+// a_world and q share the same substep timestamp.
+TEST(SimParity_045, CdStallSurvivesResetAndSubstepOrder_F11_F13c) {
+    const std::string xml = readRepoFile("crrcsim/models/hb1_streamer.xml");
+    ASSERT_FALSE(xml.empty());
+    EXPECT_NE(xml.find("CD_stall=\"0.10\""), std::string::npos);
+
+    const std::string fdm = readRepoFile("crrcsim/src/mod_fdm/fdm_larcsim/fdm_larcsim.cpp");
+    ASSERT_FALSE(fdm.empty());
+
+    // F-11: initAirplaneState must not assign CD_stall = ...
+    const size_t initStart = fdm.find("CRRC_AirplaneSim_Larcsim::initAirplaneState(");
+    const size_t initEnd   = fdm.find("CRRC_AirplaneSim_Larcsim::update(", initStart);
+    ASSERT_NE(initStart, std::string::npos);
+    ASSERT_NE(initEnd, std::string::npos);
+    const std::string initBody = stripLineComments(fdm.substr(initStart, initEnd - initStart));
+    EXPECT_EQ(initBody.find("CD_stall"), std::string::npos);
+
+    // F-13c: inside update(), autoc_sensor_substep(dt) must appear strictly AFTER ls_accel(
+    const size_t updEnd = fdm.find("CRRC_AirplaneSim_Larcsim::CRRC_AirplaneSim_Larcsim(", initEnd);
+    ASSERT_NE(updEnd, std::string::npos);
+    const std::string updBody = stripLineComments(fdm.substr(initEnd, updEnd - initEnd));
+    const size_t accelPos  = updBody.find("ls_accel(");
+    const size_t sensorPos = updBody.find("autoc_sensor_substep(");
+    ASSERT_NE(accelPos, std::string::npos);
+    ASSERT_NE(sensorPos, std::string::npos);
+    EXPECT_GT(sensorPos, accelPos)
+        << "autoc_sensor_substep(dt) must run AFTER ls_accel() to avoid 5 ms a_world/q skew";
 }

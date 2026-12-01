@@ -24,12 +24,14 @@
 // - Custom Eigen serialization (gp_vec3, gp_quat) uses element-wise saves (portable)
 // - Current implementation: deterministic within same architecture
 
+#include <algorithm>
 #include <cmath>
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 
 #include "autoc/util/socket_wrapper.h"
 #include "autoc/eval/aircraft_state.h"
+#include "autoc/nn/nn_inputs.h"         // 045 F-14 — kTargetDistScale_m, kClosingRateScale_mps, kCruiseSpeed_mps
 #include "autoc/eval/wind_variation.h"  // 043 t4 -- wind envelope (RPC-only)
 #include "autoc/eval/arena.h"               // FlightArena (030 M7a)
 #include "autoc/eval/beacon_config.h"
@@ -600,6 +602,62 @@ struct ScenarioTicks {
   }
 };
 
+// 045 F-15 — Direct aerospace ZYX Tait-Bryan extraction returning [roll, pitch, yaw]
+// in radians (roll, yaw in (-pi, pi], pitch in [-pi/2, +pi/2]). Avoids Eigen's
+// eulerAngles(2,1,0) which returns [yaw, pitch, roll] and forces yaw into [0, pi],
+// flipping pitch/roll by pi whenever yaw < 0.
+inline gp_vec3 quatToTaitBryanRPY(const gp_quat& qIn) {
+  gp_quat q = qIn;
+  const gp_scalar n = q.norm();
+  if (!std::isnan(n) && n > static_cast<gp_scalar>(0) &&
+      std::abs(n - static_cast<gp_scalar>(1)) > static_cast<gp_scalar>(1e-6)) {
+    q.normalize();
+  }
+  const double qw = q.w(), qx = q.x(), qy = q.y(), qz = q.z();
+  const double sinr = 2.0 * (qw * qx + qy * qz);
+  const double cosr = 1.0 - 2.0 * (qx * qx + qy * qy);
+  const double roll = std::atan2(sinr, cosr);
+
+  const double sinp = std::clamp(2.0 * (qw * qy - qz * qx), -1.0, 1.0);
+  const double pitch = std::asin(sinp);
+
+  const double siny = 2.0 * (qw * qz + qx * qy);
+  const double cosy = 1.0 - 2.0 * (qy * qy + qz * qz);
+  const double yaw = std::atan2(siny, cosy);
+
+  return gp_vec3(static_cast<gp_scalar>(roll),
+                 static_cast<gp_scalar>(pitch),
+                 static_cast<gp_scalar>(yaw));
+}
+
+// 045 F-14 — Xiao playback RC & NN-unit unscaling helpers (single source of
+// truth shared by tools/renderer.cc text/binary loaders and unit tests).
+// Xiao encodes MSP PWM as (xiao/src/msplink.cpp:1205-1219):
+//   rc[0] roll     = 1500 + cmd * 500   (+1 = RWD)
+//   rc[1] pitch    = 1500 - cmd * 500   (+1 = nose UP -> inverted PWM!)
+//   rc[2] throttle = 1500 + cmd * 500   (+1 = full)
+inline gp_scalar xiaoRcToRollCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>((rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoRcToPitchCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>(-(rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoRcToThrottleCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>((rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoDistToMeters(float nn_dist) {
+  return static_cast<gp_scalar>(nn_dist * kTargetDistScale_m);
+}
+inline gp_scalar xiaoClosingRateToMps(float nn_closing_rate) {
+  return static_cast<gp_scalar>(nn_closing_rate * kClosingRateScale_mps);
+}
+inline gp_scalar xiaoAirspeedToMps(float nn_airspeed) {
+  return static_cast<gp_scalar>(nn_airspeed * kCruiseSpeed_mps);
+}
+
 struct EvalResults {
   std::vector<char> gp;
   uint64_t gpHash = 0;  // FNV-1a hash of gp buffer for verification
@@ -783,18 +841,16 @@ struct EvalResults {
           orientQuatF.normalize();
         }
 
-        Eigen::Matrix<gp_scalar, 3, 1> euler = orientQuatF.toRotationMatrix().eulerAngles(2, 1, 0);
-        gp_vec3 eulerWrapped;
-        for (int axis = 0; axis < 3; ++axis) {
-          eulerWrapped[axis] = std::atan2(std::sin(euler[axis]), std::cos(euler[axis]));
-        }
+        // 045 F-15: direct Tait-Bryan ZYX extraction in [roll, pitch, yaw] order
+        // (avoids Eigen eulerAngles(2,1,0) YPR order & yaw<0 branch flip).
+        const gp_vec3 rpy = quatToTaitBryanRPY(orientQuatF);
         snprintf(buf, sizeof(buf),
           "  Path %3zu:%3zu: Time %5ld Index %3d: pos[%8.2f %8.2f %8.2f] orientRPY[%8.2f %8.2f %8.2f] quat[%+7.4f %+7.4f %+7.4f %+7.4f] vel[%8.2f] pitch[%5.2f] roll[%5.2f] throttle[%5.2f]\n",
           i, j,
           aircraftState.getSimTimeMsec(),
           aircraftState.getThisPathIndex(),
           aircraftState.getPosition()[0], aircraftState.getPosition()[1], aircraftState.getPosition()[2],
-          eulerWrapped.x(), eulerWrapped.y(), eulerWrapped.z(),
+          rpy.x(), rpy.y(), rpy.z(),
           orientQuatF.w(), orientQuatF.x(), orientQuatF.y(), orientQuatF.z(),
           aircraftState.getRelVel(),
           aircraftState.getPitchCommand(),

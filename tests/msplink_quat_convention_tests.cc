@@ -15,21 +15,27 @@
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <sstream>
+#include <string>
 
 #include "autoc/imu/inav_quat_convention.h"
+#include "autoc/rpc/protocol.h"
 #include "autoc/types.h"
 
 namespace {
 
 constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
-// Return the rotation matrix element that projects world-Z (gravity vector
-// in NED (0,0,+1)) into body-frame Z component. If attitude is mostly level
-// upright, this should be close to +1 (belly points down).
-float bodyGravityZFromQuat(const gp_quat& q_EB) {
+// Return the body-frame FRD vector corresponding to world NED gravity (0,0,+1).
+// In autoc/Eigen, q rotates body -> world (v_world = q * v_body), so
+// world -> body is q.inverse() * v_world.
+gp_vec3 bodyGravityFromQuat(const gp_quat& q_body_to_world) {
   const gp_vec3 world_gravity(0.0f, 0.0f, 1.0f);  // NED: Z down
-  const gp_vec3 body_g = q_EB * world_gravity;  // q_EB rotates world -> body (Hamilton via Eigen)
-  return body_g.z();
+  return q_body_to_world.inverse() * world_gravity;
+}
+
+float bodyGravityZFromQuat(const gp_quat& q_body_to_world) {
+  return bodyGravityFromQuat(q_body_to_world).z();
 }
 
 // Extract aerospace pitch (nose-up positive) from q_EB.
@@ -176,4 +182,101 @@ TEST(InavQuatConvention, OutputIsUnitNormalized) {
   const float q_raw[4] = {10.0f, 0.0f, 0.0f, 0.0f};
   gp_quat q_eb = autoc::imu::inavQuatToAerospaceEB(q_raw);
   EXPECT_NEAR(q_eb.norm(), 1.0f, 1e-5f);
+}
+
+TEST(InavQuatConvention, BodyGravityProjectionMatchesWorldToBodyInverse) {
+  // Level: gravity (0,0,+1) NED projects to body (0,0,+1).
+  EXPECT_NEAR(bodyGravityZFromQuat(gp_quat::Identity()), +1.0f, 1e-5f);
+
+  // Nose up +30° around +Y: body +x tilts upward (-Z world), so gravity (+Z world)
+  // has NEGATIVE body-x component (-sin(30°) = -0.5) and +cos(30°) body-z.
+  const gp_quat q_pitch_up(Eigen::AngleAxis<gp_scalar>(30.0f * kDegToRad, gp_vec3::UnitY()));
+  const gp_vec3 g_body_pitch = bodyGravityFromQuat(q_pitch_up);
+  EXPECT_NEAR(g_body_pitch.x(), -0.5f, 1e-5f);
+  EXPECT_NEAR(g_body_pitch.y(),  0.0f, 1e-5f);
+  EXPECT_NEAR(g_body_pitch.z(),  std::cos(30.0f * kDegToRad), 1e-5f);
+
+  // Right wing down +30° around +X: body +y tilts downward (+Z world), so gravity
+  // has POSITIVE body-y component (+sin(30°) = +0.5).
+  const gp_quat q_rwd(Eigen::AngleAxis<gp_scalar>(30.0f * kDegToRad, gp_vec3::UnitX()));
+  const gp_vec3 g_body_roll = bodyGravityFromQuat(q_rwd);
+  EXPECT_NEAR(g_body_roll.x(),  0.0f, 1e-5f);
+  EXPECT_NEAR(g_body_roll.y(), +0.5f, 1e-5f);
+  EXPECT_NEAR(g_body_roll.z(),  std::cos(30.0f * kDegToRad), 1e-5f);
+}
+
+// ----------------------------------------------------------------------------
+// 045 F-15 — Direct Tait-Bryan RPY extraction (order & negative-yaw stability)
+// ----------------------------------------------------------------------------
+
+TEST(EvalResultsDumpRPY, TaitBryanOrderAndNegativeYawNoBranchFlip) {
+  // Construct q = Rz(yaw) * Ry(pitch) * Rx(roll) with NEGATIVE yaw (-120°),
+  // positive pitch (+25°), positive roll (+15°). Eigen's eulerAngles(2,1,0)
+  // forces yaw into [0, pi] and flips pitch/roll by pi — quatToTaitBryanRPY
+  // must recover the exact [roll, pitch, yaw] without any branch flip or swap.
+  const float roll_rad  =  15.0f * kDegToRad;
+  const float pitch_rad =  25.0f * kDegToRad;
+  const float yaw_rad   = -120.0f * kDegToRad;
+
+  const gp_quat q =
+      gp_quat(Eigen::AngleAxis<gp_scalar>(yaw_rad,   gp_vec3::UnitZ())) *
+      gp_quat(Eigen::AngleAxis<gp_scalar>(pitch_rad, gp_vec3::UnitY())) *
+      gp_quat(Eigen::AngleAxis<gp_scalar>(roll_rad,  gp_vec3::UnitX()));
+
+  const gp_vec3 rpy = quatToTaitBryanRPY(q);
+  EXPECT_NEAR(rpy.x(), roll_rad,  1e-5f) << "element 0 must be roll";
+  EXPECT_NEAR(rpy.y(), pitch_rad, 1e-5f) << "element 1 must be pitch (no pi flip at yaw < 0)";
+  EXPECT_NEAR(rpy.z(), yaw_rad,   1e-5f) << "element 2 must be yaw (negative yaw preserved)";
+
+  // Also verify EvalResults::dump() prints orientRPY in [roll, pitch, yaw] order.
+  EvalResults res;
+  ScenarioTicks sc;
+  EvalTick tick;
+  tick.state.setOrientation(q);
+  sc.ticks.push_back(tick);
+  res.tickList.push_back(sc);
+
+  std::ostringstream os;
+  res.dump(os);
+  const std::string dumped = os.str();
+
+  char expected[128];
+  snprintf(expected, sizeof(expected), "orientRPY[%8.2f %8.2f %8.2f]",
+           roll_rad, pitch_rad, yaw_rad);
+  EXPECT_NE(dumped.find(expected), std::string::npos)
+      << "EvalResults::dump() orientRPY mismatch; expected '" << expected
+      << "' in:\n" << dumped;
+}
+
+// ----------------------------------------------------------------------------
+// 045 F-14 — Xiao playback RC polarity (inverted pitch) & NN-unit unscaling
+// ----------------------------------------------------------------------------
+
+TEST(XiaoPlaybackDecode, PitchSignInvertedRollThrottleDirectAndClamped) {
+  // Xiao writes MSP PWM: roll = 1500 + cmd*500, pitch = 1500 - cmd*500, throttle = 1500 + cmd*500.
+  // Nose-up pitch (+0.6) -> rc_sent[1] = 1200 us -> renderer must decode +0.6 (not -0.6!).
+  EXPECT_NEAR(xiaoRcToPitchCmd(1200.0f), +0.6f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToPitchCmd(1000.0f), +1.0f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToPitchCmd(1800.0f), -0.6f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToPitchCmd(2000.0f), -1.0f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToPitchCmd(1500.0f),  0.0f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToPitchCmd(800.0f),  +1.0f, 1e-6f);  // clamped
+
+  // Roll & throttle are direct (+1 = 2000 us, -1 = 1000 us).
+  EXPECT_NEAR(xiaoRcToRollCmd(1800.0f),     +0.6f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToRollCmd(1200.0f),     -0.6f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToThrottleCmd(2000.0f), +1.0f, 1e-6f);
+  EXPECT_NEAR(xiaoRcToThrottleCmd(1000.0f), -1.0f, 1e-6f);
+}
+
+TEST(XiaoPlaybackDecode, NNUnitUnscalingMatchesPhysicalScaleConstants) {
+  // 26 m target distance is stored as 1.0 NN unit -> must unscale to 26.0 m.
+  EXPECT_NEAR(xiaoDistToMeters(1.0f), 26.0f, 1e-5f);
+  EXPECT_NEAR(xiaoDistToMeters(0.5f), 13.0f, 1e-5f);
+  // 16 m/s closing rate is stored as 1.0 NN unit -> must unscale to 16.0 m/s (sign preserved).
+  EXPECT_NEAR(xiaoClosingRateToMps(+1.0f), +16.0f, 1e-5f);
+  EXPECT_NEAR(xiaoClosingRateToMps(-0.5f),  -8.0f, 1e-5f);
+  // 13 m/s cruise speed is stored as 1.0 NN unit -> must unscale to 13.0 m/s.
+  EXPECT_NEAR(xiaoAirspeedToMps(1.0f), 13.0f, 1e-5f);
+  EXPECT_NEAR(xiaoAirspeedToMps(1.5f), 19.5f, 1e-5f);
 }

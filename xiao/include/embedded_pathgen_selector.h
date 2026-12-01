@@ -22,7 +22,9 @@ constexpr gp_scalar EMBEDDED_MAX_PATH_LENGTH_M = 2000.0f;
 // per-activation seed is a backlog candidate. Path TYPE per slot stays mirrored.
 #define EMBEDDED_PATH_SEED 67890         // slot 5 (SeededRandomB) -- NOT required to match autoc.ini
 #define EMBEDDED_PATH_SEED_A 24680       // slot 3 (SeededRandomA) when EMBEDDED_PATH3_RANDOM_A
+#ifndef EMBEDDED_PATH3_RANDOM_A
 #define EMBEDDED_PATH3_RANDOM_A 1        // mirrors autoc.ini AeroStandardPath3=randomA (1) | fortyFive (0)
+#endif
 #define NUM_SEGMENTS_PER_PATH 16         // For random path control points
 #define AERO_STANDARD_RANDOM_PATH_SECONDS 15  // Match trainer path duration limit
 
@@ -360,7 +362,7 @@ public:
         gp_scalar centerAlt = -loopRadius * cos45;  // Canonical origin at z=0
         gp_scalar yOffset = loopRadius * sin45;
 
-        for (gp_scalar turn = 0; turn < static_cast<gp_scalar>(M_PI * 2.0); turn += static_cast<gp_scalar>(0.5f)) {  // 0.5 rad - coarse to match trainer
+        for (gp_scalar turn = 0; turn < static_cast<gp_scalar>(M_PI * 2.0); turn += static_cast<gp_scalar>(0.05f)) {  // 0.05 rad - matches desktop pathgen.h (45df719)
           if (segment_count >= MAX_EMBEDDED_PATH_SEGMENTS) break;
 
           gp_scalar angle = turn - static_cast<gp_scalar>(M_PI / 2.0);

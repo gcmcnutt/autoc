@@ -18,8 +18,9 @@
 #include <sstream>
 
 #include "autoc/util/config.h"  // 034 FR-010 — AUTOC_CONFIG_FIELDS macro
+#include "autoc/nn/nn_inputs.h" // 045 F-07 — kAccelScale_g
 #include <INIReader.h>          // 041 T007 — parse a malformed fixture ini
-#include <ini.h>                // 041 T005 — INI_MAX_LINE
+#include <ini.h>                // 041 T005 — INI_MAX_LINE, INI_INLINE_COMMENT_PREFIXES
 
 // For now we test the contract by writing a temp ini file and verifying
 // that key names and value types are correct. The actual parser will change
@@ -154,12 +155,11 @@ TEST(ContractConfig, IniFormatComments) {
 }
 
 // ============================================================
-// Contract: New 014 config keys (to be added)
+// Contract: Historical 014 INI line-format fixture
 // ============================================================
 
 TEST(ContractConfig, NewKeysFromSpec014) {
-    // These keys are defined in contracts/config.md and must be
-    // supported after this feature is implemented.
+    // Verifies multi-key INI file line layout round-trip (fixture only).
     std::string ini =
         "NNSigmaFloor = 0.05\n"
         "OptimizerType = sep-cma-es\n"
@@ -376,3 +376,97 @@ TEST(ContractConfig, IniMaxLineCapRaised_T005) {
         << "INI_MAX_LINE must stay far above the ~216-byte commented-knob lines "
            "that 041 adds; see CMakeLists.txt target_compile_definitions(inih ...)";
 }
+
+// ============================================================
+// 045 F-07 — AccelScaleG compile-time coherence & beaconMountY defaults
+// ============================================================
+
+TEST(ContractConfig, AccelScaleGValidMatchesCompileTimeConstant_F07) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.accelScaleG, static_cast<double>(kAccelScale_g));
+    EXPECT_TRUE(accelScaleGValid(static_cast<double>(kAccelScale_g)));
+    EXPECT_FALSE(accelScaleGValid(4.0));
+    EXPECT_FALSE(accelScaleGValid(16.0));
+    EXPECT_FALSE(accelScaleGValid(0.0));
+    EXPECT_FALSE(accelScaleGValid(-8.0));
+    EXPECT_FALSE(accelScaleGValid(std::nan("")));
+}
+
+TEST(ContractConfig, BeaconMountYDefaultsMatchMeasuredSeparation_F07) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.beaconLeftMountY, -0.386);
+    EXPECT_DOUBLE_EQ(cfg.beaconRightMountY, +0.386);
+    EXPECT_NEAR(cfg.beaconRightMountY - cfg.beaconLeftMountY, 0.772, 1e-9);
+    EXPECT_FLOAT_EQ(static_cast<gp_scalar>(cfg.beaconRightMountY),
+                    autoc::eval::kBeaconMountY);
+}
+
+// ============================================================
+// 045 config hygiene — inih inline '#' comment stripping & unknown-key fail-loud
+// ============================================================
+
+TEST(ContractConfig, InihStripsInlineHashAndSemicolonComments_045) {
+    const std::string prefixes(INI_INLINE_COMMENT_PREFIXES);
+    EXPECT_NE(prefixes.find(';'), std::string::npos);
+    EXPECT_NE(prefixes.find('#'), std::string::npos);
+
+    const std::string path = "/tmp/contract_config_test_inline_hash.ini";
+    {
+        std::ofstream out(path);
+        out << "LexicaseEpsilonMode = mad        # 035 FR-003 inline hash comment\n"
+            << "SelectionMode = lexicase         ; inline semicolon comment\n"
+            << "CraftCmQSigma = 0.5              # numeric with inline hash\n";
+    }
+    INIReader reader(path);
+    ASSERT_EQ(reader.ParseError(), 0);
+    EXPECT_EQ(reader.Get("", "LexicaseEpsilonMode", ""), "mad");
+    EXPECT_EQ(reader.Get("", "SelectionMode", ""), "lexicase");
+    EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCmQSigma", 0.0), 0.5);
+    std::remove(path.c_str());
+}
+
+TEST(ContractConfig, UnknownIniKeysDetectedFailLoud_045) {
+    const std::string badPath = "/tmp/contract_config_test_unknown_key.ini";
+    {
+        std::ofstream out(badPath);
+        out << "PopulationSize = 100\n"
+            << "CraftCmQSigmaa = 0.5   # typo'd key\n"
+            << "[UnexpectedSection]\n"
+            << "Seed = 1\n";
+    }
+    const auto unknowns = findUnknownIniKeys(badPath);
+    ASSERT_EQ(unknowns.size(), 2u);
+    EXPECT_EQ(unknowns[0], "CraftCmQSigmaa");
+    EXPECT_EQ(unknowns[1], "[UnexpectedSection] Seed");
+    std::remove(badPath.c_str());
+
+    const std::string goodPath = "/tmp/contract_config_test_known_only.ini";
+    {
+        std::ofstream out(goodPath);
+        out << "PopulationSize = 100\n"
+            << "LexicaseEpsilonMode = mad  # comment\n"
+            << "CraftCmQSigma = 0.5\n";
+    }
+    EXPECT_TRUE(findUnknownIniKeys(goodPath).empty());
+    std::remove(goodPath.c_str());
+}
+
+#ifdef AUTOC_SOURCE_DIR
+TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
+    for (const char* name : {"autoc.ini", "autoc-eval.ini", "autoc-eval-visual.ini",
+                             "autoc-basic-m1.ini", "autoc-basic-m1-eval.ini",
+                             "autoc-tracker.ini", "autoc-eval-tracker.ini",
+                             "autoc-eval-tracker-visual.ini"}) {
+        const std::string path = std::string(AUTOC_SOURCE_DIR) + "/" + name;
+        INIReader reader(path);
+        ASSERT_EQ(reader.ParseError(), 0) << name << " failed to parse";
+        const auto unknowns = findUnknownIniKeys(path);
+        EXPECT_TRUE(unknowns.empty())
+            << name << " has unknown key(s): " << (unknowns.empty() ? "" : unknowns[0]);
+        EXPECT_EQ(reader.Get("", "LexicaseEpsilonMode", ""), "mad")
+            << name << " LexicaseEpsilonMode must parse cleanly as 'mad' (inline '#' stripped)";
+        EXPECT_TRUE(accelScaleGValid(reader.GetReal("", "AccelScaleG", 8.0)))
+            << name << " AccelScaleG must match kAccelScale_g";
+    }
+}
+#endif

@@ -1,13 +1,10 @@
-// Path generation for GP training
+// Path generation for NN training
 //
-// USAGE PATTERN FOR autoc.cc:
-// TODO: Update autoc.cc to pass RandomPathSeedB from config manager as baseSeed parameter
-//       Example usage:
-//         unsigned int seed = extraConfig.randomPathSeedB;  // Read from .ini (default: 67890)
-//         auto paths = generateSmoothPaths("aeroStandard", 6, radius, height, seed);
+// Usage:
+//   auto paths = generateSmoothPaths("aeroStandard", 6, radius, height, cfg.randomPathSeedB);
 //
-//       For 'aeroStandard': All 6 paths use the SAME seed (paths are deterministic based on pathIndex)
-//       For 'random': Each path gets a DIFFERENT seed (generated from baseSeed using mt19937)
+//   For 'aeroStandard': All 6 paths use the SAME seed (paths are deterministic based on pathIndex)
+//   For 'random': Each path gets a DIFFERENT seed (generated from baseSeed using mt19937)
 //
 #ifndef PATHGEN_H
 #define PATHGEN_H
@@ -343,8 +340,7 @@ public:
 
     AeroStandardPathType pathType = static_cast<AeroStandardPathType>(pathIndex % static_cast<int>(AeroStandardPathType::AERO_END_MARKER));
 
-    // Entry point: canonical origin at (0,0,0) heading south
-    // NOTE: base parameter is now deprecated - coordinate offset applied at output stage
+    // Entry point: canonical origin at (0,0,0) heading south (base parameter unused; virtual frame)
     gp_vec3 entryPoint(0.0f, 0.0f, 0.0f);
 
     switch(pathType) {
@@ -578,9 +574,9 @@ private:
     gp_vec3 headingXY(heading[0], heading[1], 0.0f);
     headingXY = headingXY.normalized();
 
-    // Right perpendicular in xy plane: rotate heading 90° RIGHT (clockwise when viewed from above)
-    // For heading=(-1,0,0) (south), right perpendicular is (0,-1,0) (west)
-    // Formula: rotate (x,y) by -90° (clockwise) = (y, -x)
+    // Right perpendicular in NED XY plane (+X North, +Y East, +Z Down):
+    // clockwise (90° right when viewed from above) is (-y, +x).
+    // E.g. heading=(-1,0,0) (south) -> right perpendicular = (0,-1,0) (west).
     gp_vec3 rightPerpendicular(-headingXY[1], headingXY[0], 0.0f);
 
     // Place center to the right for clockwise turn, left for counterclockwise
@@ -616,7 +612,7 @@ private:
     gp_vec3 headingXY(heading[0], heading[1], 0.0f);
     headingXY = headingXY.normalized();
 
-    // Right perpendicular in xy plane: rotate (x,y) by -90° = (y, -x)
+    // Right perpendicular in NED XY plane (+X North, +Y East, +Z Down): (-y, +x)
     gp_vec3 rightPerpendicular(-headingXY[1], headingXY[0], 0.0f);
 
     // Place center based on turn direction

@@ -46,15 +46,16 @@ struct ScaleTableFixture {
 };
 
 TEST(FlightLogFormat, TickRecordBudget) {
-  // v4 (041 P5-3): the record is 130 B — the NN input block grew 37 -> 45
-  // slots. The old fixed ceilings (120 B, 1200 KB) encoded the 114 B era and
-  // could only be "fixed" by raising a magic number, so the contract is now
-  // stated as the FLIGHT-DURATION constraint the header enforces.
-  EXPECT_EQ(sizeof(TickRecord),
-            1u + 4u + 2u + 2u * kNumInputs + 2u * kNumOutputs + 18u + 1u + 1u + 6u + 1u
-                + 2u /* v5 step_score */)
-      << "packed layout grew padding, or kNumInputs drifted from the NN vector";
-  // Two 4-minute spans at 20 Hz must fit in 70% of the flash log region.
+  // v7 (045 M1 cleanup): TickRecord appends inav_timestamp_us (u32) +
+  // status_flags (u32) = +8 B over frozen TickRecordV6 (148 B -> 156 B at N=53).
+  const size_t expected_v6 =
+      1u + 4u + 2u + 2u * kNumInputs + 2u * kNumOutputs + 18u + 1u + 1u + 6u + 1u
+      + 2u /* v5 step_score */;
+  EXPECT_EQ(sizeof(TickRecordV6), expected_v6)
+      << "frozen TickRecordV6 layout drifted";
+  EXPECT_EQ(sizeof(TickRecord), expected_v6 + 4u /* inav_timestamp_us */ + 4u /* status_flags */)
+      << "packed v7 TickRecord grew padding, or kNumInputs drifted from the NN vector";
+  // Two 3-minute spans at 20 Hz must fit in 70% of the flash log region.
   EXPECT_LE(sizeof(TickRecord) * kBudgetTicks, (kFlashLogRegionBytes * 7u) / 10u);
 }
 
@@ -358,7 +359,8 @@ TEST(FlightLogFormat, StreamWalkSkipsPaddingAndFailsLoudOnUnknownType) {
 // ---------------------------------------------------------------------------
 
 TEST(FlightLogFormatV6, HeaderCarriesTheLayout_044) {
-  EXPECT_EQ(kFormatVersion, 6);
+  EXPECT_EQ(kFormatVersion, 7);
+  EXPECT_EQ(kMinSupportedVersion, 6);
   uint8_t fw[8] = {0}, wt[8] = {0};
   FileHeader h;
   initFileHeader(h, fw, wt, "test:program/gen0000.dmp.zst", 50, kTestCone);
@@ -375,6 +377,90 @@ TEST(FlightLogFormatV6, HeaderCarriesTheLayout_044) {
   EXPECT_EQ(headerLayoutSignature(h), h.layout_signature);
 }
 
+TEST(FlightLogFormatV7, DualVersionV6AndV7ValidationAndStreamWalk) {
+  uint8_t fw[8] = {1}, wt[8] = {2};
+  FileHeader h6;
+  initFileHeader(h6, fw, wt, "fixture:045/dual_v6", 50, kTestCone);
+  h6.format_version = 6;
+  EXPECT_EQ(validateFileHeader(h6, /*allow_v6=*/false), ValidateResult::kBadVersion);
+  EXPECT_EQ(validateFileHeader(h6, /*allow_v6=*/true), ValidateResult::kOk);
+
+  // Build a genuine v6 stream using TickRecordV6 and verify StreamWalker
+  // auto-detects v6 from FileHeader and sizes TickRecordV6 cleanly.
+  std::vector<uint8_t> v6blob;
+  auto putV6 = [&v6blob](const void* p, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    v6blob.insert(v6blob.end(), b, b + n);
+  };
+  putV6(&h6, sizeof(h6));
+  EngageHeader e{};
+  e.type = kEngageHeader; e.engage_timestamp_ms = 2000; e.span_id = 1; e.path_index = 1;
+  putV6(&e, sizeof(e));
+  TickRecordV6 t6{};
+  t6.type = kTick;
+  t6.timestamp_ms = 2050;
+  t6.tick_counter = 0;
+  t6.rc_sent[0] = 1600;
+  t6.rc_sent[1] = 1300;
+  t6.rc_sent[2] = 1750;
+  t6.inputs[static_cast<int>(PathgenInput::AIRSPEED)] =
+      encodeScaled(1.25f, h6.scales[static_cast<int>(PathgenInput::AIRSPEED)]);
+  putV6(&t6, sizeof(t6));
+
+  StreamWalker w6(v6blob.data(), v6blob.size());
+  RecordView rv;
+  int v6ticks = 0;
+  while (w6.next(rv)) {
+    if (rv.type == kTick) {
+      const TickRecordV6* got = rv.as<TickRecordV6>();
+      ASSERT_NE(got, nullptr);
+      EXPECT_EQ(rv.as<TickRecord>(), nullptr);  // distinct size from v7
+      EXPECT_EQ(got->timestamp_ms, 2050u);
+      EXPECT_EQ(got->rc_sent[1], 1300u);
+      float in[kNumInputs], out[kNumOutputs], pos[3], vel[3], rab[3];
+      decodeTick(*got, h6.scales, in, out, pos, vel, rab);
+      EXPECT_NEAR(in[static_cast<int>(PathgenInput::AIRSPEED)], 1.25f, 1e-3f);
+      v6ticks++;
+    }
+  }
+  EXPECT_FALSE(w6.failed());
+  EXPECT_EQ(v6ticks, 1);
+
+  // Build a genuine v7 stream and verify inav_timestamp_us + status_flags round-trip.
+  FileHeader h7;
+  initFileHeader(h7, fw, wt, "fixture:045/dual_v7", 50, kTestCone);
+  ASSERT_EQ(validateFileHeader(h7, /*allow_v6=*/true), ValidateResult::kOk);
+  std::vector<uint8_t> v7blob;
+  auto putV7 = [&v7blob](const void* p, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    v7blob.insert(v7blob.end(), b, b + n);
+  };
+  putV7(&h7, sizeof(h7));
+  putV7(&e, sizeof(e));
+  TickRecord t7{};
+  t7.type = kTick;
+  t7.timestamp_ms = 2050;
+  t7.tick_counter = 0;
+  t7.inav_timestamp_us = 123456789u;
+  t7.status_flags = kStatusArmed | kStatusMspRcOverride | kStatusRxLinkOk | kStatusNavPosXyValid;
+  putV7(&t7, sizeof(t7));
+
+  StreamWalker w7(v7blob.data(), v7blob.size());
+  int v7ticks = 0;
+  while (w7.next(rv)) {
+    if (rv.type == kTick) {
+      const TickRecord* got = rv.as<TickRecord>();
+      ASSERT_NE(got, nullptr);
+      EXPECT_EQ(got->inav_timestamp_us, 123456789u);
+      EXPECT_EQ(got->status_flags,
+                kStatusArmed | kStatusMspRcOverride | kStatusRxLinkOk | kStatusNavPosXyValid);
+      v7ticks++;
+    }
+  }
+  EXPECT_FALSE(w7.failed());
+  EXPECT_EQ(v7ticks, 1);
+}
+
 TEST(FlightLogFormatV6, HeaderFromAnotherLayoutIsRefused_044) {
   uint8_t fw[8] = {0}, wt[8] = {0};
   FileHeader h;
@@ -388,49 +474,97 @@ TEST(FlightLogFormatV6, HeaderFromAnotherLayoutIsRefused_044) {
   EXPECT_EQ(validateFileHeader(swapped), ValidateResult::kBadLayout);
 }
 
-// Writes the v6 fixture the Python decoder's ctest (flightlog_decode_py) reads:
-// header, one span of 5 ticks with a known pattern, a summary. Inputs are
-// i/100 + tick/1000 so a decoder that mis-maps a column reads a wrong value.
+// Writes BOTH the v6 and v7 fixtures the Python decoder's ctest
+// (flightlog_decode_py) reads: header, one span of 5 ticks with a known
+// pattern, a summary. Inputs are i/100 + tick/1000 so a decoder that mis-maps
+// a column reads a wrong value.
 TEST(FlightLogFormatV6, WritesTheDecoderFixture_044) {
   uint8_t fw[8] = {1}, wt[8] = {2};
-  FileHeader h;
-  initFileHeader(h, fw, wt, "fixture:044/flightlog_v6", 50, kTestCone);
-  std::vector<uint8_t> out;
-  auto put = [&out](const void* p, size_t n) {
-    const uint8_t* b = static_cast<const uint8_t*>(p);
-    out.insert(out.end(), b, b + n);
-  };
-  put(&h, sizeof(h));
-  EngageHeader e{};
-  e.type = kEngageHeader; e.engage_timestamp_ms = 1000; e.span_id = 1; e.path_index = 2;
-  put(&e, sizeof(e));
-  for (int k = 0; k < 5; k++) {
-    float in[kNumInputs], o[kNumOutputs] = {0.1f, -0.2f, 0.3f};
-    float pos[3] = {1.0f, 2.0f, -3.0f}, vel[3] = {10.0f, 0.0f, 0.0f}, rab[3] = {5.0f, 0.0f, -3.0f};
-    for (int i = 0; i < kNumInputs; i++) in[i] = 0.01f * i + 0.001f * k;
-    TickRecord t{};
-    t.type = kTick; t.timestamp_ms = 1000 + 50u * k; t.tick_counter = static_cast<uint16_t>(k);
-    encodeTick(in, o, pos, vel, rab, 0.5f, h.scales, t);
-    put(&t, sizeof(t));
-  }
-  SpanSummary ss{};
-  ss.type = kSpanSummary; ss.timestamp_ms = 1300; ss.span_id = 1; ss.ticks = 5; ss.ticks_logged = 5;
-  put(&ss, sizeof(ss));
-
-  // Walks back cleanly through the shared walker.
-  StreamWalker w(out.data(), out.size());
-  RecordView rv; int n = 0;
-  while (w.next(rv)) n++;
-  EXPECT_FALSE(w.failed());
-  EXPECT_EQ(n, 1 + 1 + 5 + 1);
-
   const std::string dir = FLIGHTLOG_FIXTURE_DIR;
   std::string mk = "mkdir -p '" + dir + "'";
   ASSERT_EQ(std::system(mk.c_str()), 0);
-  FILE* f = std::fopen((dir + "/flightlog_v6.bin").c_str(), "wb");
-  ASSERT_NE(f, nullptr);
-  ASSERT_EQ(std::fwrite(out.data(), 1, out.size(), f), out.size());
-  std::fclose(f);
+
+  // --- v7 fixture ---
+  {
+    FileHeader h;
+    initFileHeader(h, fw, wt, "fixture:045/flightlog_v7", 50, kTestCone);
+    std::vector<uint8_t> out;
+    auto put = [&out](const void* p, size_t n) {
+      const uint8_t* b = static_cast<const uint8_t*>(p);
+      out.insert(out.end(), b, b + n);
+    };
+    put(&h, sizeof(h));
+    EngageHeader e{};
+    e.type = kEngageHeader; e.engage_timestamp_ms = 1000; e.span_id = 1; e.path_index = 2;
+    put(&e, sizeof(e));
+    for (int k = 0; k < 5; k++) {
+      float in[kNumInputs], o[kNumOutputs] = {0.1f, -0.2f, 0.3f};
+      float pos[3] = {1.0f, 2.0f, -3.0f}, vel[3] = {10.0f, 0.0f, 0.0f}, rab[3] = {5.0f, 0.0f, -3.0f};
+      for (int i = 0; i < kNumInputs; i++) in[i] = 0.01f * i + 0.001f * k;
+      TickRecord t{};
+      t.type = kTick; t.timestamp_ms = 1000 + 50u * k; t.tick_counter = static_cast<uint16_t>(k);
+      t.inav_timestamp_us = 5000000u + 50000u * k;
+      t.status_flags = kStatusArmed | kStatusMspRcOverride | kStatusRxLinkOk;
+      encodeTick(in, o, pos, vel, rab, 0.5f, h.scales, t);
+      put(&t, sizeof(t));
+    }
+    SpanSummary ss{};
+    ss.type = kSpanSummary; ss.timestamp_ms = 1300; ss.span_id = 1; ss.ticks = 5; ss.ticks_logged = 5;
+    put(&ss, sizeof(ss));
+
+    StreamWalker w(out.data(), out.size());
+    RecordView rv; int n = 0;
+    while (w.next(rv)) n++;
+    EXPECT_FALSE(w.failed());
+    EXPECT_EQ(n, 1 + 1 + 5 + 1);
+
+    FILE* f = std::fopen((dir + "/flightlog_v7.bin").c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    ASSERT_EQ(std::fwrite(out.data(), 1, out.size(), f), out.size());
+    std::fclose(f);
+  }
+
+  // --- v6 fixture (backward-compat verification) ---
+  {
+    FileHeader h;
+    initFileHeader(h, fw, wt, "fixture:044/flightlog_v6", 50, kTestCone);
+    h.format_version = 6;
+    std::vector<uint8_t> out;
+    auto put = [&out](const void* p, size_t n) {
+      const uint8_t* b = static_cast<const uint8_t*>(p);
+      out.insert(out.end(), b, b + n);
+    };
+    put(&h, sizeof(h));
+    EngageHeader e{};
+    e.type = kEngageHeader; e.engage_timestamp_ms = 1000; e.span_id = 1; e.path_index = 2;
+    put(&e, sizeof(e));
+    for (int k = 0; k < 5; k++) {
+      float in[kNumInputs], o[kNumOutputs] = {0.1f, -0.2f, 0.3f};
+      float pos[3] = {1.0f, 2.0f, -3.0f}, vel[3] = {10.0f, 0.0f, 0.0f}, rab[3] = {5.0f, 0.0f, -3.0f};
+      for (int i = 0; i < kNumInputs; i++) in[i] = 0.01f * i + 0.001f * k;
+      TickRecord t7{};
+      t7.type = kTick; t7.timestamp_ms = 1000 + 50u * k; t7.tick_counter = static_cast<uint16_t>(k);
+      encodeTick(in, o, pos, vel, rab, 0.5f, h.scales, t7);
+      // TickRecordV6 is an exact byte-prefix of TickRecord.
+      TickRecordV6 t6{};
+      std::memcpy(&t6, &t7, sizeof(TickRecordV6));
+      put(&t6, sizeof(t6));
+    }
+    SpanSummary ss{};
+    ss.type = kSpanSummary; ss.timestamp_ms = 1300; ss.span_id = 1; ss.ticks = 5; ss.ticks_logged = 5;
+    put(&ss, sizeof(ss));
+
+    StreamWalker w(out.data(), out.size());
+    RecordView rv; int n = 0;
+    while (w.next(rv)) n++;
+    EXPECT_FALSE(w.failed());
+    EXPECT_EQ(n, 1 + 1 + 5 + 1);
+
+    FILE* f = std::fopen((dir + "/flightlog_v6.bin").c_str(), "wb");
+    ASSERT_NE(f, nullptr);
+    ASSERT_EQ(std::fwrite(out.data(), 1, out.size(), f), out.size());
+    std::fclose(f);
+  }
 }
 
 }  // namespace

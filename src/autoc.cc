@@ -1417,7 +1417,7 @@ static void runNNEvaluation(
   std::vector<uint8_t> nnData;
   nn_serialize(genome, nnData);
 
-  // TODO T044: iterate all scenarios for Bug 5 fix
+  // Single-genome evaluation sends scenario descriptor 0 (carries all path×wind scenarios)
   const ScenarioDescriptor& scenario = scenarioForIndex(0);
   EvalData evalData = buildEvalData({scenario, nnData, EvalPurpose::StandaloneEval});
 
@@ -2031,13 +2031,18 @@ int main(int argc, char** argv)
                   << std::endl;
         return 1;
       }
+    } else if (strcmp(argv[i], "--allow-s3-fetch") == 0) {
+      autoc::setDmpCacheAllowS3Fetch(true);
     } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-      std::cout << "Usage: " << argv[0] << " [-i config_file] [--zero-input NAMES]" << std::endl;
-      std::cout << "  -i config_file  Use specified config file instead of autoc.ini" << std::endl;
+      std::cout << "Usage: " << argv[0] << " [-i config_file] [--zero-input NAMES] [--allow-s3-fetch]" << std::endl;
+      std::cout << "  -i config_file    Use specified config file instead of autoc.ini" << std::endl;
       std::cout << "  --zero-input N1,N2  Ablate these NN input slots (force to 0.0" << std::endl;
-      std::cout << "                  every tick, after gather, before the forward pass)." << std::endl;
-      std::cout << "                  Names come from the mode's input metadata table." << std::endl;
-      std::cout << "  -h, --help      Show this help message" << std::endl;
+      std::cout << "                    every tick, after gather, before the forward pass)." << std::endl;
+      std::cout << "                    Names come from the mode's input metadata table." << std::endl;
+      std::cout << "  --allow-s3-fetch  Allow AWS S3 GET on local dmp cache miss (e.g. tracker" << std::endl;
+      std::cout << "                    TrackerSourceRun; or set AUTOC_ALLOW_S3_FETCH=1)." << std::endl;
+      std::cout << "                    Default: fail fast on cache miss." << std::endl;
+      std::cout << "  -h, --help        Show this help message" << std::endl;
       return 0;
     }
   }
@@ -2132,11 +2137,8 @@ int main(int argc, char** argv)
   // 030 M6e — load source dmp at startup for tracker mode (FR-001 + FR-011).
   // Apply path × wind subset; result is the canonical per-scenario source-
   // trajectory bundle that buildEvalData attaches to each EvalData job.
-  // Pathgen mode skips this entirely.
-  // TODO M6e+: filterCrashedSourceScenarios needs crashReasonList from
-  // EvalResults — extend loadSourceDmp to return both, or accept that
-  // crashed source scenarios produce short trajectories handled by
-  // TrackerStepper's natural source-exhaustion termination.
+  // Pathgen mode skips this entirely. Crashed source scenarios produce short
+  // trajectories handled by TrackerStepper's natural source-exhaustion termination.
   if (cfg.mode == "tracker") {
     *logger.info() << "Loading source dmp for tracker mode: " << cfg.trackerSourceRun << endl;
     gSourceTrajectoryList = loadSourceDmp(cfg.trackerSourceRun);

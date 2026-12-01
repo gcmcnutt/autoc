@@ -1,11 +1,9 @@
-# Feature Specification: 045 — M2 tracking: navigation integrity, a re-fly, then a realistic-signal M2 estimate
+# Feature Specification: 045 — M1 Platform Cleanup, Sim-Real Parity, Safety & Fresh M1 Baseline
 
-**Feature Branch**: `045-m2-tracking`
-**Created**: 2026-11-10
-**Status**: Draft
-**Input**: Operator scoping 2026-11-08 → 2026-11-10 and the seed in [README.md](README.md). Read README for *why*, for the evidence
-(the 11-08 and 10-18 flight analyses) and for the INAV setting inventory. This document is *what*, and governs where they differ.
-Reasoning and research for every phase, including Phase 0, belong in `plan.md` / `research.md`, not here.
+**Feature Branch**: `045-m2-tracking` *(branch name kept for continuity; M2 tracking phases moved to [046](../046-m2-tracking/README.md) on 2026-11-30)*
+**Created**: 2026-11-10 | **Rescoped**: 2026-11-30
+**Status**: In Progress (Phase 0 largely complete; 2026-11-30 M1 parity/safety/config sweep active)
+**Input**: Operator scoping 2026-11-08 → 2026-11-12, the 2026-11-30 end-to-end audit ([`coordinate-audit.md`](coordinate-audit.md)), and the seed in [README.md](README.md). This document is *what*, and governs where they differ.
 
 ---
 
@@ -14,52 +12,33 @@ Reasoning and research for every phase, including Phase 0, belong in `plan.md` /
 | document | role |
 |---|---|
 | **spec.md** (this) | **governs.** Scope, execution order, requirements, acceptance. |
-| [README.md](README.md) | derivation of record: the front tasks, the N1–N6 / B1 pre-tasks, the INAV setting inventory by class, the M2 carry-over (camera gates, input-scale audit, 041 hand-over). |
-| [`../044-m1-craft-history/outcome.md`](../044-m1-craft-history/outcome.md) | what 044 established; the flight baseline of record (044-t1 g800). |
-| [`../044-m1-craft-history/flight-analysis-20261108.md`](../044-m1-craft-history/flight-analysis-20261108.md) | § 6–7: the faulted nav estimate this feature responds to. |
-| [`../042-camera-physics/README.md`](../042-camera-physics/README.md), [`../031-beacon-camera/bench-journal.md`](../031-beacon-camera/bench-journal.md) | where the camera and signal-lock measurements come from. |
+| [`coordinate-audit.md`](coordinate-audit.md) | 2026-11-30 end-to-end coordinate, unit, polarity & sim-real parity audit (F-01–F-17 + 9 doc findings). |
+| [README.md](README.md) | derivation of record: the front tasks, the N1–N6 / B1 pre-tasks, the INAV setting inventory by class. |
+| [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md) | **M2 tracking (deferred from 045 on 2026-11-30):** former 045 US8–US11 + M2 audit/backlog items (F-13a, FR-022, 041 predictor, occlusion/`SignalAmbientKnee`). |
+| [`../044-m1-craft-history/outcome.md`](../044-m1-craft-history/outcome.md) | what 044 established; prior flight baseline (`044-t1 g800`). |
+| [`../044-m1-craft-history/flight-analysis-20261108.md`](../044-m1-craft-history/flight-analysis-20261108.md) | § 6–7: the faulted nav estimate Phase 0 responds to. |
 
 ---
 
 ## Why this feature exists
 
-The policy flies a path, or in M2 phase 1 a target, that is defined in the navigation frame fixed at engage. **INAV's navigation
-estimate has failed under the policy on every ACRO-era flight**: vertical divergence of 58–101 m, and on 11-08 a 2.3 s horizontal
-freeze followed by a 105 m reset. **Attitude is off 10–25° in hard manoeuvres.** The simulator feeds the policy perfect state, so
-training never sees any of this. A self-referential path survives smooth drift. It does not survive resets, freezes or tilt. Until
-the frame is trustworthy, a flight measures the frame, not the policy.
+The policy flies a path defined in the navigation frame fixed at engage. **INAV's navigation estimate failed under the policy on every ACRO-era flight**: vertical divergence of 58–101 m, and on 11-08 a 2.3 s horizontal freeze followed by a 105 m reset, with attitude off 10–25° in hard manoeuvres. Phase 0 addressed the infrastructure, download workflow, drift measurement, blackbox visibility, and initial bench calibration.
 
-The M2 goal for this feature is the first answer in a long while to **"does M2 work at all"** on the current camera architecture.
-That means a simulation-only training run with the field-measured camera geometry and a **perfect signal** (an always-locked
-receiver). The last M2 runs were 040/041, on a sensor model that is now out of date. Realistic signal (acquisition latency, lock and
-dropout, occlusion variations) comes in later runs, once M2 is closer to flying. The camera field data is recorded now so those runs
-start from measurement. A simulation result is useful before any M2 flight, but only if the M1 foundation underneath it has been
-checked in the air.
+On **2026-11-30**, a full-stack coordinate, unit, polarity, and sim-vs-real parity audit ([`coordinate-audit.md`](coordinate-audit.md)) uncovered 1 critical flight-safety bug (**F-01**: truncated `BOXFAILSAFE` bit on Xiao), 3 high-severity defects (**F-02** external compass board-alignment hazard, **F-03** 12 dead IMU craft-variation globals, **F-04** sibling `.ini` drift), masked CRRCSim sign/unit bugs (**F-05**, **F-06**, **F-07**, **F-11**), sim-vs-real dynamics parity gaps (**F-08** throttle deadzone/idle-step & `craftThrustTau`, **F-09** elevon `smix ±100` saturation, **F-10** ACRO 25 Hz gyro LPF placement), diagnostic/renderer bugs (**F-14**–**F-17**), and major drift in `docs/COORDINATE_CONVENTIONS.md`.
 
-⭐ **The long pole is the real camera** (operator 2026-11-10): first *modelling* real-world camera performance honestly (lens
-aberrations, signal quality, mounting), then *improving* the real camera. These form a loop: measure → model → find which gap
-matters → improve the hardware → re-measure. This feature turns that loop once on the model side. It reviews every camera
-variation and lens assumption built in 040 against the field data, and records which gaps remain for the hardware side (042/031).
+Rather than layering M2 tracking onto a pre-parity simulator and pre-fix safety stack, **045 is rescoped to finish the M1 foundation cleanly**:
+1. Close remaining Article 1 hardware calibration & config items (including **F-02** external compass alignment and outdoor GNSS/mag cal) **before flight**.
+2. Land the full M1 sim-real parity, config hygiene, entry position dither, INAV/Xiao safety (F-01, L2/L3/L4/L6/L8/C1 — L9 INAV IWDG reverted/deferred, flight log v7 `timestamp_us`), renderer, and documentation fixes — every coordinate/sign/unit/polarity tweak proven by an automated unit/sim cross-check test AND every hardware-facing tweak gated by an explicit bench check ("Mars Climate Orbiter rule").
+3. Train and fly a **fresh parity-verified M1 800-gen baseline** (`retain=keep` in `autoc-m1`) as the clean source for **[`046-m2-tracking`](../046-m2-tracking/README.md)**, where all M2 phases (former US8–US11) now live.
 
 ### Decisions already made (not reopened)
 
-- **The 044 SC-002 pitch 2–3 Hz miss is backlog, not a 045 gate** (operator 2026-11-10). The result is close, and M2 fidelity work
-  comes before fine-tuning basic control. Filed in [BACKLOG](../BACKLOG.md) § 044 deferrals.
-- **Estimator fault detection is advisory**: flagged and logged, never a new disengage, no change to operations. The intended
-  direction is the companion's own IMU during autoc, not a stricter INAV gate.
-- **INAV keeps the rate loop and the safety fallback** (failsafe, pilot override, return). 044 said INAV stays the bridge "for
-  attitude/position estimation" through 045; that part **is revisited here** (US6, US4's INAV-role study).
-- **The 045 M2 training run is simulation-only and will not fly.** It runs on a **perfect signal**: it asks whether M2 works at all,
-  not what the hardware's signal costs (operator 2026-11-10). Realistic signal is a later run (phase 5).
-- **The first implementation pass ends at the re-fly gate** (G2). Phases 3–5 are specified now and planned and implemented after it.
-- **Safety is formalized pre-work in this feature** (operator 2026-11-11): the fault-behaviour work (spec FR-015a/b, research
-  R16–R18) is an add-on to 045's goals, proven by simulated-fault bench tests (bench-checklist § H). Intentional in-flight fault
-  testing waits for a large open site. ⚠️ **Staged, 2026-11-12**: the analysis, bench "before" record and pilot brief come before
-  the re-fly. The changes themselves form a **safety ladder after the re-fly, one change per step**, each bench-proven and flown on
-  a happy-path flight before the next. The re-fly carries no structural safety change.
-- **Scope of the pre-work** (operator 2026-11-12): clean up the platform for visual tracking, with a diversion to re-fly M1 on
-  improved alignment and INAV sampling and tuning. The rest of the feature dusts off M2 training runs.
-- Article 2 flies only if it is ready and the weather allows. Its absence does not block the gate.
+- **2026-11-30 rescope (operator):** 045 is now M1 platform cleanup, sim-real parity, safety hardening, hardware calibration, and a fresh M1 baseline + flight. Former M2 phases (US8–US11) move to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md).
+- **Mars Climate Orbiter rule (operator 2026-11-30):** Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test proving BOTH sign and unit magnitude, and every hardware-facing tweak MUST have an explicit bench verification check before flight.
+- **Safety ladder & staged hardware roll-out:** Code changes for F-01, L2/L3/L4/L6/L8/C1 (L9 INAV IWDG reverted/deferred; watchdog lives on Xiao L6 only), and flight log v7 are built and compile/test-verified now; on real hardware they are **bench-tested and flashed/flown in staged steps** (never flashing untested structural changes together without bench sign-off). Pilot escape during autoc remains **RC9 override OFF** (`BOXMSPRCOVERRIDE`), NOT RC6 MANUAL.
+- **Estimator fault detection remains advisory** (blackbox + offline flags; flight log v7 also records `timestamp_us` + semantic `status_flags` for direct transport-delay and failsafe visibility).
+- **The 044 SC-002 pitch 2–3 Hz miss** is carried in [BACKLOG](../BACKLOG.md) § 044 deferrals; the fresh 045 M1 bake on the parity-fixed sim (F-08/F-09/F-10/F-11 + F-03 IMU variations + entry dither) will provide a clean re-read.
+- Article 2 flies only if it is ready and the weather allows. Its absence does not block any gate.
 
 ---
 
@@ -67,24 +46,17 @@ variation and lens assumption built in 040 against the field data, and records w
 
 | phase | content | stories | exits through |
 |---|---|---|---|
-| **0a — front tasks** | write-through dmp cache; fast, resumable BLE log download | US1, US2 | — (independent; may merge alone) |
-| **0b — pre-tasks** | measure nav/attitude drift offline; review INAV configuration for all-attitude flight and define INAV's role during autoc; fault visibility from the blackbox (additional fields + offline flags); safety analysis, bench "before" record and pilot brief (no behaviour change) | US3, US4, US5, US7 | **G1 — re-fly readiness** |
-| **1 — re-fly** | fly 044-t1 g800 on the Phase 0 configuration; article 2 in the same window if possible | US7 | **G2 — re-fly gate** (end of first implementation pass) |
-| **1b — safety ladder** | the FR-015a changes, one per step: bench before / after, then a happy-path flight, then the next step. Runs alongside phases 2–4 (they need no flights) | US7 | per step |
-| **1c — shadow IMU** | companion inertial frame and simulator parity: decided after the re-fly with US3's numbers and the re-fly data; if adopted, it flies as its own step (2026-11-12) | US6 | — |
-| **2 — camera update** | bring the field-measured camera geometry into the simulator; review every 040 camera variation and the lens model against the field data; record the signal measurements for later; list the remaining model gaps for the hardware side | US8 | **G3 — camera parameters landed** |
-| **3 — M2 sim + training config** | current camera architecture; perfect-signal mode; quick input-domain check (all inputs), rescale only where forced | US9 | **G4 — M2 smoke green** |
-| **4 — M2 training run** | simulation-only, perfect signal: does M2 work at all | US10 | feature outcome |
-| *5 — realistic signal (later)* | the 040 signal model on measured values: acquisition latency, lock and dropout, occlusion variations | US11 | after phase 4 shows M2 works; may become its own feature |
+| **0a — front tasks** *(done)* | write-through dmp cache; fast, resumable BLE v2 log download + USB dump | US1, US2 | — (merged) |
+| **0b — pre-tasks & Article 1 cal** *(in progress)* | N1 drift report (done); INAV config review & role study (done); remaining Article 1 hardware cal (gyro scale, **F-02 external compass alignment**, outdoor GNSS/mag cal, mount/EMI checks, `inav-hb1.cfg` writeback); blackbox B1 fields + sat-block test; safety before-record & pilot brief (done) | US3, US4, US5, US7-A | **G1 — hardware cal & pre-flight readiness** |
+| **0c — M1 parity, config, safety & doc sweep** *(active, 2026-11-30)* | CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17); `.ini` sync (F-04), entry position dither, `inih` hardening, renderer/protocol fixes (F-14, F-15); INAV/Xiao safety (F-01 semantic flags, L2/L3/L4/L6/L8/C1 — L9 INAV IWDG reverted/deferred, F-13b, boot-hang fix, `embedded_pathgen_selector.h`, flight log v7 `timestamp_us`, `inav-bench.cfg` `smix ±100`); `COORDINATE_CONVENTIONS.md` rewrite; automated sign/unit tests | US8, US9 | **G1b — desktop build/ctest + Xiao/INAV compile green** |
+| **1 — bench verification & M1 baseline bake** | Bench-verify all hardware-facing tweaks (F-01 failsafe TX-off, F-02 compass, F-08/F-09 throttle/elevon, L2/L3/L4/L6/L8/C1, log v7 decode) on bench/flight FCs; clean `rebuild-perf.sh` + regression gate; run **fresh M1 800-gen bake** on parity-fixed sim + entry dither and pin `retain=keep` in `autoc-m1` | US8, US9, US10 | **G2 — fresh M1 baseline pinned & bench-proven** |
+| **1b — staged flights & acceptance** | Staged flight validation (g800 config re-fly and/or staged safety-ladder flights per operator order, then **fresh 045 M1 baseline acceptance flight** on Article 1; Article 2 optional); analysis + `outcome.md` handoff to 046 | US7, US10 | **045 Outcome (handoff to 046)** |
+| **1c — shadow IMU** *(optional, post-flight decision)* | Companion inertial frame (US6): decided with US3 + flight data; if adopted, flies on its own step | US6 | — |
+| ➡️ **M2 tracking (deferred)** | Camera model, `TrackerSignalMode=PERFECT`, sim-only M2 bake on the 045 M1 baseline, realistic signal | *(moved to 046)* | See [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md) |
 
-- **G1 (re-fly readiness):** US3 reported, with the attitude-stability budget; US4's configuration change set (including the
-  calibration policy and compass alignment) recorded, read back and on the aircraft; INAV's reduced-role design written (built after
-  G2); accelerometer calibration, board alignment and outdoor compass calibration done and recorded per article (FR-007b); US5
-  verified on the bench (blackbox side); US2 verified on the bench (SC-002's bench half); US6 is not on the re-fly (decided after it, 2026-11-12); the safety "before" record, fault
-  timelines and pilot brief written, and **no structural safety change** on the re-fly (2026-11-12).
-- **G2 (re-fly gate):** the re-fly is flown and analysed (SC-006, SC-007). Nothing in phases 2–4 starts before G2.
-- **G3:** no M2 training starts against the pre-field-work camera model (the README's Gate 1).
-- **G4:** the M2 smoke passes on the updated simulator before the full run.
+- **G1 (hardware cal & pre-flight readiness):** US3 reported (done); US4 Article 1 hardware calibrations complete — specifically gyro scale (T037), **F-02 external QMC5883 compass alignment** (T038) before outdoor compass cal (T044), outdoor GNSS/EPV check (T043), mount/EMI checks (T039–T042), `inav-hb1.cfg` writeback (T049); US5 blackbox rate (T051) and outdoor sat-block test (T054); US2 BLE v2 bench-verified (done); US7-A before-record, timelines, and pilot brief complete.
+- **G1b (M1 parity & safety code gate):** All US8 and US9 code, config, and doc changes merged; clean build + full `ctest` (including every Mars Climate Orbiter sign/unit test) green; Xiao `pio run` and INAV target builds compile-clean; `inih` unknown-key & `#` comment checks pass across all 8 `autoc*.ini` files.
+- **G2 (fresh M1 baseline & bench gate):** Fresh M1 800-gen bake completes and is pinned `retain=keep` in `autoc-m1`; every hardware-facing US9 tweak passes its explicit bench verification check (motor disconnected / restrained prop as required) before flight.
 
 ---
 
@@ -185,6 +157,13 @@ variation and lens assumption built in 040 against the field data, and records w
   `rx/rx.c` merges MSP channels only while the override box is active, and the box's own switch channel is never overridable,
   `rx/msp_override.c:99,219`). The pilot brief carries it.
 
+### Session 2026-11-30 (post-audit rescope, operator)
+
+- **Rescope 045 → M1 cleanup, sim-real parity, safety & fresh M1 baseline:** Following [`coordinate-audit.md`](coordinate-audit.md), all M2 phases (former US8–US11: camera model, `TrackerSignalMode=PERFECT`, sim-only M2 bake, realistic signal) move to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md). 045 absorbs the swept M1 parity fixes (F-03, F-04, F-05, F-06, F-07, F-08, F-09, F-10, F-11, F-13c, F-14, F-15, F-16, F-17), entry position dither, `inih` hardening, INAV/Xiao safety + log v7 (F-01 deterministic semantic status flags with bit 24 reserved = 0, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` skipping non-MSP on `USART1..8` without PG/CLI changes, **L9 INAV IWDG reverted/deferred** due to false-reboot hazards, watchdog on Xiao L6 only; F-13b, BLE boot-hang fix, `embedded_pathgen_selector.h` 0.05 rad sync, `timestamp_us` + `status_flags` in flight log v7, `inav-bench.cfg` `smix ±100` parity), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (including F-02 compass alignment), and a **fresh M1 800-gen baseline bake + acceptance flight**.
+- **Mars Climate Orbiter verification rule:** Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test proving BOTH sign and unit magnitude, and every hardware-facing tweak MUST have an explicit bench verification check before flight.
+- **Flight log v7 un-deferred (2026-11-30):** Flight log v7 (`kFormatVersion = 7`, `kMinSupportedVersion = 6`, `TickRecord` = 156 B appending `inav_timestamp_us` + `status_flags`) now lands in 045 to resolve the 60–70 ms transport-delay clock-map ambiguity (BACKLOG § 044) and log F-01 semantic `status_flags`. Consumers (`tools/renderer.cc`, `xiao/web/flight_logger.html`, `flightlog_decode.py`, `tests/flightlog_roundtrip_tests.cc`) support v7 alongside v6. (Shadow IMU `ShadowStateRecord` remains optional under US6 if adopted later.)
+- **Config decisions (2026-11-30):** Keep `LexicaseEpsilonMode = mad` across all `autoc*.ini` (activating MAD now that inline `#` comments strip cleanly); set entry position dither `EntryPositionRadiusSigma = 10.0` / `EntryPositionAltSigma = 5.0` in `autoc.ini`, `autoc-eval.ini`, `autoc-eval-visual.ini`, and tracker INIs (`0.0` in `autoc-basic-m1*.ini`).
+
 ---
 
 ## User Scenarios & Testing *(mandatory)*
@@ -207,7 +186,9 @@ more than M1. Independent of everything else.
    archive shows zero downloads by that host of artefacts it wrote itself.
 2. **Given** the cache is configured but unwritable, or a cached entry is corrupt, **When** a reader touches it, **Then** the tool
    stops with the path named and does not silently fall back to the archive.
-3. **Given** the cache is not configured, **When** any tool starts, **Then** it says so once and behaves exactly as today.
+3. **Given** `AUTOC_DMP_CACHE` is unset, **When** any tool starts, **Then** it defaults to a created `/tmp/autoc-dmp-cache`
+   subdir (matching `/tmp/crrcsim`, naturally cleaning on reboot) and logs that once; setting `AUTOC_DMP_CACHE` to `""`, `0`,
+   `off`, `false`, or `none` explicitly disables the cache, logs that once, and bypasses it.
 
 ---
 
@@ -347,88 +328,57 @@ the same window.
 
 ---
 
-### User Story 8 — The camera model and its variations reflect the field measurements (Priority: P2, phase 2)
+### User Story 8 — Sim-to-Real Parity, Config Hygiene, Entry Dither & Diagnostic Fixes *(rescoped 2026-11-30, phase 0c)*
 
-The simulator's camera (lens, field of view, angular resolution, range and response) uses the values measured in the 031/042 field
-and bench work. Each value traces to its measurement. The per-scenario **camera variations built in 040** are reviewed against the
-same data: boresight and roll misalignment, mount translation, wing thickness, the deferred ambient term, and the lens model itself
-(today an ideal projection with no aberration, distortion residual or centroid noise). Each one is kept, updated, added or deferred,
-with the reason. The gaps the simulator still cannot represent are listed for the hardware side.
+CRRCSim, the ACRO rate controller, all 8 `autoc*.ini` configs, `inih` parsing, the renderer, diagnostics, and `docs/COORDINATE_CONVENTIONS.md` match the real aircraft and each other with zero silent sign, unit, or config drift. Every coordinate/sign/unit/polarity tweak is proven by an automated unit/sim cross-check test (Mars Climate Orbiter rule).
 
-**Why this priority**: every M2 number depends on it, and real-world camera performance is the hardest part of getting to a real
-target. A run on the old model is spent.
+*(Former US8 "Camera model and variations" moved to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md).)*
 
-**Independent Test**: each camera parameter and variation in the tree cites its measurement or is marked provisional. A replay of a
-recorded field geometry through the simulator matches the recorded detections within the measurement's stated uncertainty.
+**Why this priority**: The 2026-11-30 audit found dead IMU domain randomization (F-03), sibling `.ini` drift (F-04), negated entry offsets (F-05), double-converted thermal drift (F-06), throttle/elevon/ACRO LPF parity gaps (F-08–F-10), `CD_stall` overwrite (F-11), inverted Xiao pitch playback (F-14), and dangerously inverted bench gyro docs. Fixing these before baking a new M1 baseline prevents carrying broken physics into M2.
+
+**Independent Test**: Full GoogleTest suite (`ctest --output-on-failure`) including explicit sign & magnitude tests for F-03, F-05, F-06, F-07, F-08, F-09, F-10, F-11, F-13c, F-14, F-15, and `inih` unknown-key / `#` comment parsing across all 8 `autoc*.ini` files.
 
 **Acceptance Scenarios**:
 
-1. **Given** the field measurements, **When** the camera parameters land, **Then** none of the previous lens's values remain.
-2. **Given** each 040 camera variation, **When** it is reviewed, **Then** its magnitude is re-derived from measurement or a stated
-   build tolerance (the 040 alignment values were flagged as doubtful), and its fate (kept / updated / deferred) is recorded.
-3. **Given** the field data shows an imperfection the model lacks (for example lens aberration or bearing noise from blob
-   centroiding), **When** the review completes, **Then** it is either added as a variation or recorded as a known gap.
-4. **Given** a measurement is not yet available, **When** the parameter is needed, **Then** it is listed as provisional with its
-   source estimate, and the M2 result names it as a caveat.
+1. **Given** any coordinate, sign, unit, or polarity fix (F-03, F-05–F-11, F-13c, F-14, F-15), **When** `ctest` runs, **Then** an automated test asserts BOTH the sign and exact physical magnitude.
+2. **Given** any of the 8 `autoc*.ini` files, **When** loaded by `autoc`, **Then** all 043/044 craft/wind/lexicase keys are synced, inline `#` comments strip cleanly without poisoning string values, and unknown keys or mismatched `AccelScaleG` fail loud with line numbers.
+3. **Given** `EnableEntryVariations = 1` with modest `EntryPositionRadiusSigma` and `EntryPositionAltSigma`, **When** a scenario initializes, **Then** `entryNorthOffset` (+N) and `entryAltOffset` (+Down NED) move tick-0 `AircraftState::position` in the exact NED sign and magnitude, clamped safely to the active `FlightArena`.
+4. **Given** `docs/COORDINATE_CONVENTIONS.md`, **When** read by an operator or engineer, **Then** all 9 audit findings + F-12 (`AIRSPEED` = 3D groundspeed) are corrected and the Ground Verification Protocol gives exact INAV FLU and post-msplink FRD signs.
 
 ---
 
-### User Story 9 — M2 simulation runs on the current camera with a perfect signal and usable inputs (Priority: P2, phase 3)
+### User Story 9 — INAV & Xiao Safety Hardening + Flight Log v7 *(rescoped 2026-11-30, phase 0c / bench-gated)*
 
-M2 training sees the target through the field-measured camera geometry (field of view, angular resolution, airframe occlusion). The
-receiver is always locked: every beacon in view is reported at full quality with no acquisition delay. A quick check of every
-input's domain confirms that none is saturated or dead. M1's shared inputs stay roughly as they are.
+INAV (`~/inav` branch `autoc`, 3 tiny files only) and Xiao (`xiao/`) eliminate the silent failsafe truncation bug (F-01), land the coded safety ladder items (INAV L8 simplified 1-file `msp_serial.c`, C1 preserved comment — L9 INAV IWDG reverted/deferred; Xiao L2/L3/L4/L6, BLE boot-hang fix, `-fno-finite-math-only`, F-13b fresh `resetHistory` quat, `embedded_pathgen_selector.h` 0.05 rad sync), upgrade flight logging to v7 (`timestamp_us` + deterministic semantic `status_flags`), and sync `inav-bench.cfg` `smix ±100` parity.
 
-**Why this priority**: it isolates the question "does M2 work at all on this camera?" from the signal-realism question, after a
-long gap with no M2 runs.
+*(Former US9 "Perfect-signal M2 sim" moved to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md).)*
 
-**Independent Test**: the M2 smoke on the updated simulator. The startup log states the signal mode, and the input-investment
-report shows the tracker inputs in use.
+**Why this priority**: F-01 (`BOXFAILSAFE` truncated at bit 33 of 32-bit `flightModeFlags`) leaves `state.isFailsafe()` permanently dead on Xiao; flight log v7 `timestamp_us` resolves the 60–70 ms transport-delay clock-map ambiguity; L2/L3/L4/L6/L8/C1 harden fault recovery and prevent boot hangs.
+
+**Independent Test**: Xiao `pio run` and INAV target builds (`MAMBAF722_2022A`, `MATEKF722MINI`) compile-clean; host unit tests verify semantic flag decode, v7 log round-trip/decode, and safety latches; every hardware-facing tweak passes an explicit bench verification check (TX-off failsafe, neutral stop frames, RC9 escape, `timestamp_us` decode) before flight.
 
 **Acceptance Scenarios**:
 
-1. **Given** the updated simulator, **When** the M2 smoke runs, **Then** it trains without crash or schema failure, its log states
-   that the signal is perfect, and the policy visibly uses the tracker inputs.
-2. **Given** a beacon outside the field of view or behind the airframe, **When** it is simulated, **Then** it is not seen. Geometry
-   is never perfect, only the signal.
+1. **Given** INAV enters RX failsafe (TX OFF on the bench), **When** Xiao reads `MSP2_INAV_LOCAL_STATE`, **Then** deterministic semantic `status_flags` immediately report `FAILSAFE_ACTIVE`, Xiao calls `stopAutoc()`, sends neutral zero-rate / motor-off frames (L4), and logs the event in flight log v7.
+2. **Given** Xiao boots with BLE unavailable or reboots while INAV is armed, **When** startup runs, **Then** BLE failure logs and continues without hanging (`while(1)` removed) and an armed reboot refuses to re-engage until a disarm → arm cycle (L2).
+3. **Given** a flight log v7 binary file, **When** decoded by `tools/renderer.cc`, `xiao/web/flight_logger.html`, or `flightlog_decode.py`, **Then** per-tick `timestamp_us` and `status_flags` decode cleanly (and pitch stick polarity matches sim playback per F-14).
 
 ---
 
-### User Story 10 — A simulation-only M2 run: does M2 work at all (Priority: P2, phase 4)
+### User Story 10 — Fresh Parity-Verified M1 800-Gen Baseline Bake & Acceptance Flight *(rescoped 2026-11-30, phase 1–1b)*
 
-The operator gets the first M2 result on the current camera architecture: does the policy acquire and track a target, and how well.
-It comes from a training run on a perfect signal that is never flown, and it is comparable on definitions with the earlier M2
-results.
+After US8/US9 land and Article 1's remaining hardware calibrations (including F-02 external compass alignment and outdoor GNSS/mag cal) complete, the operator trains a fresh 800-generation M1 baseline on the parity-fixed simulator with entry position dither, pins it `retain=keep` in `autoc-m1`, and flies it on Article 1 as the clean M1 baseline of record handing off to [`046-m2-tracking`](../046-m2-tracking/README.md).
 
-**Why this priority**: the feature's outcome. It decides whether the realistic-signal work (US11) is worth doing next.
+*(Former US10 "Simulation-only M2 run" and US11 "Realistic signal" moved cleanly to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md).)*
 
-**Independent Test**: the run's fixed-evaluation report.
+**Why this priority**: Every M2 run in 046 trains against an M1 source dmp; baking a fresh M1 baseline after fixing F-03, F-05–F-11, and entry dither gives both real M1 flight and 046 M2 an honest, parity-verified foundation.
 
-**Acceptance Scenarios**:
-
-1. **Given** the completed run, **When** it is evaluated on the fixed evaluation set, **Then** the report gives tracking occupancy,
-   per-step error, reacquire time after the target leaves view, and crash rate, on the same definitions as the 040/041 tracker
-   results.
-2. **Given** a comparison with 040/041, **When** it is reported, **Then** it states that those runs used a realistic-signal model and
-   this one does not, so a better number is not attributed to the camera alone.
-
----
-
-### User Story 11 — Realistic signal: acquisition, lock and dropout (Priority: P3, phase 5 — later, after US10)
-
-Once M2 is shown to work, training adds the signal as the hardware delivers it. Acquisition takes a realistic time from entering
-view. Lock is held, degraded or lost the way the measured receiver chain does it (rotation rate, range, sun, occlusion variations),
-and reacquisition takes a realistic time.
-
-**Why this priority**: it matters closer to flying M2. The measurements are recorded now (US8) so this starts from data.
-
-**Independent Test**: on a scripted geometry set in simulation, acquisition time, lock duration and dropout match the measured
-values.
+**Independent Test**: Fixed-eval report on the 800-gen M1 baseline (`autoc-eval.ini` + cold-start random probe) and Article 1 flight analysis (`flight_gates.py`, `nav_span_scan.py`, `bench_join.py` with v7 `timestamp_us`).
 
 **Acceptance Scenarios**:
 
-1. **Given** a scripted pass through the field of view, **When** it is simulated with realistic signal, **Then** acquisition, lock
-   and loss match the measured behaviour for that geometry and rotation rate.
+1. **Given** the clean `rebuild-perf.sh` + regression gate after US8, **When** the 800-gen M1 bake finishes, **Then** the elite genome and dmps are pinned `retain=keep` in `autoc-m1` with fixed-eval tracking, crash rate, and cold-start acquisition metrics recorded.
+2. **Given** Article 1 has completed remaining calibration (F-02 compass alignment, outdoor GNSS/mag cal, gyro scale, blackbox B1) and bench verification of US9 firmware, **When** the fresh M1 baseline flies, **Then** flight analysis confirms clean nav continuity, verified transport delay via v7 `timestamp_us`, and tracking/control metrics recorded in `specs/045-m2-tracking/outcome.md` as the handoff to 046.
 
 ---
 
@@ -551,8 +501,7 @@ values.
   - an **in-flight re-arm path** that is designed and bench-tested;
   - the companion's MSP traffic is **measured against the R-3 caps**, and a guard is added only on a path that can exceed them
     (2026-11-12), so a misbehaving companion cannot load the flight controller;
-  - **a flight-controller watchdog** (fork change, a ladder step after the re-fly), so an INAV hang resets with the motor off instead of freezing
-    the surfaces with the motor running; and the companion's UART ignores non-MSP bytes (R17 R-4, R-7);
+  - **a flight-controller watchdog** *(reverted/deferred 2026-11-30 — L9/R-4)*: STM32F7 IWDG introduces concrete false-reboot hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro recal), and upstream INAV 8/9/10 intentionally omits IWDG; watchdog protection lives on Xiao (L6) only. The companion's UART ignores non-MSP bytes via simplified 1-file `msp_serial.c` (L8 / R-7, no `PG_SERIAL_CONFIG`/CLI change; USB VCP unaffected);
   - **minimal pilot actions to regain control after a failsafe**: the candidate procedures (DROP vs LAND) and re-arm paths are
     compared on the number and kind of actions the pilot needs once the link returns, as well as on time;
   - `failsafe_delay` bench-tested at **5** first.
@@ -566,37 +515,14 @@ values.
   11-08 flight as flown, excluding faulted spans and listing them.
 - **FR-019**: If article 2 flies, its data MUST be analysed and reported separately, with its own configuration of record.
 
-### Functional Requirements — phases 2–5 (M2; specified now, implemented after G2)
+### Functional Requirements — phase 0c & phase 1–1b (rescoped 2026-11-30: M1 parity, safety & fresh M1 baseline; former M2 FR-020–FR-024 moved to [`046-m2-tracking/README.md`](../046-m2-tracking/README.md))
 
-- **FR-020**: Every camera parameter the simulator uses MUST trace to a field or bench measurement, or be marked provisional with
-  its source. Signal measurements from the field work MUST be recorded with their sources in phase 2, even though phase 4 does not
-  use them.
-- **FR-020b**: Every per-scenario camera variation from 040, and the lens model, MUST be reviewed against the field data, with each
-  one's fate (kept / updated / added / deferred) and the reason recorded. Variations that are camera **geometry or imperfection**
-  (alignment, mounting, lens distortion or aberration, bearing noise) apply in phase 4. Variations that are **signal** (ambient,
-  link quality) belong to phase 5. Model gaps that remain MUST be listed as inputs to the camera-hardware work (042/031).
-- **FR-020a**: The simulator MUST have a **perfect-signal mode**: always locked, every beacon in view reported at full quality with
-  no acquisition delay. Field of view and airframe occlusion still apply. The mode MUST be set explicitly in configuration and
-  stated in the run log. Phase 4 runs in this mode, with **perfect navigation state** (no estimator error model).
-- **FR-021** *(phase 5, later)*: M2 simulation's **signal model** MUST reflect the measured receiver chain. *Signal* means the beacon optical link: whether
-  each beacon is detected, its reported quality, its lock state, and the time to acquire, hold and reacquire lock. Field-of-view
-  limits and airframe occlusion are geometry, not signal. 040 already models the link budget and the acquisition sequence, with the
-  timings measured on the shipped receiver. Phase 5 MUST (a) replace every remaining *assumed* link value with a field or bench
-  measurement, or list it as provisional; and (b) add any loss mechanism the field work found that the model lacks (for example,
-  lock loss when the aircraft's rotation sweeps a beacon through a narrow lensed receiver field faster than the receiver can hold
-  it); and (c) add occlusion variations across scenarios.
-- **FR-022**: A **quick input-domain check** MUST cover every input (M1 shared block and tracker-specific): the spread, bounds and
-  fraction of ticks at a bound, from the most recent training (044-t1) and the most recent flight (11-08), and for the tracker
-  inputs from the M2 smoke. The goal is all inputs in roughly the same range, as a **secondary** effort. Constants change only
-  where forced: an input that saturates, or one so quiet the policy cannot select on it (the 041 failure mode). **M1's shared
-  inputs stay roughly as they are.** The tracker's camera inputs replace the M1 direction-to-target inputs. ⚠️ Plan research
-  (R14) found only CEP is an int8 quantity: bearings are pixel-quantized fp32 radians, pair span is raw radians, and span rate is
-  Δspan / 0.05 s. So the domain check matters most for them. The README's Gate 2 audit is this check. The backlog's formal input-normalization item stays in the backlog.
-- **FR-023**: The M2 run MUST be simulation-only and MUST NOT be flown.
-- **FR-024**: The phase 4 result MUST be reported on the same tracking definitions as the 040/041 tracker results, and MUST state
-  the signal difference: 040/041 used a realistic-signal model, phase 4 uses a perfect signal. When phase 5 runs on realistic
-  signal, the phase 4 run becomes its perfect-signal comparison point. The difference between them is the cost of the signal
-  (FR-021's meaning).
+- **FR-020 (CRRCSim & ACRO Parity):** CRRCSim and `Cntrl_InavFwRate` MUST resolve audit findings **F-03** (wire all 12 IMU imperfection globals into `rawImuSample()` and the ACRO gyro feed), **F-05** (`entryNorthOffset` +N and `entryAltOffset` +Down NED signs, removing tracker compensating negation), **F-06** (remove duplicate `* M_TO_FT` thermal wind drift), **F-07** (arena-derived `ENTRY_SAFE_ALT` clamps), **F-08** (INAV-matched throttle deadzone/idle-step/slope + 1st-order `craftThrustTau` lag), **F-09** (elevon `smix ±100` saturation clipping), **F-10** (25 Hz PT1 gyro filter upstream of P/I/D so setpoint steps are unfiltered), **F-11** (`CD_stall` preserved across reset), **F-13c** (5 ms `a_world`/`q` substep ordering), and **F-16/F-17** (`DebugSample`/`PhysicsTraceEntry`/`PidInternals` and scenario-reset elevator fixes).
+- **FR-021 (Config Hygiene, Entry Dither & Tooling):** All 8 `autoc*.ini` files MUST sync 043/044 craft-variation, wind-envelope, and lexicase keys (**F-04**), enable modest entry position dither (`EntryPositionRadiusSigma`, `EntryPositionAltSigma`), validate `AccelScaleG == kAccelScale_g` and `beaconMountY ±0.386` (**F-07**), and harden `inih` (`INI_INLINE_COMMENT_PREFIXES ";#"` without poisoning strings, fail-loud on unknown keys, parse error line numbers, `INI_MAX_LINE ≥ 2048`). `tools/renderer.cc` MUST fix Xiao pitch stick polarity, text-loader 26×/16× unscaling, and v7 decoding (**F-14**); `EvalResults::dump()` MUST use direct Tait-Bryan `[roll, pitch, yaw]` (**F-15**).
+- **FR-022 (INAV & Xiao Safety + Flight Log v7):** `MSP2_INAV_LOCAL_STATE` MUST replace the truncated 32-bit `packBoxModeFlags` with deterministic semantic `uint32_t` status flags (**F-01**: `ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, nav-valid; bit 24 reserved = 0 while INAV IWDG is deferred) with fail-loud wire-size checks on Xiao. INAV (`~/inav` branch `autoc`, 3 tiny files only) MUST implement **L8** (simplified 1-file `msp_serial.c`: unconditionally skip non-MSP bytes on `USART1..USART8`, zero `PG_SERIAL_CONFIG`/CLI change, USB VCP & softserial unaffected); **L9** (INAV IWDG watchdog) is **reverted/deferred** due to concrete false-reboot hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro recal; upstream INAV 8/9/10 omits IWDG; watchdog lives on Xiao L6 only); **C1** (`mspOverrideInit` recovery window) is audited & deliberately preserved per `c412bfd76` / T057 (~700 ms handoff window primes NN 0.8 s history, matching `EngageDelayMsec = 750`). Xiao MUST implement **L2** (no armed-reboot re-engage), **L3** (non-finite NN guard), **L4** (neutral motor-off stop frames + disarm span-summary ordering), **L6** (1 s control-loop watchdog), **F-13b** (fresh orientation before `resetHistory()`), **F-17** (`-fno-finite-math-only`), BLE boot-hang removal, `embedded_pathgen_selector.h` 0.05 rad sync, **flight log v7** (`timestamp_us` + `status_flags`), and `inav-bench.cfg` `smix ±100` parity.
+- **FR-023 (Documentation & Conventions):** `docs/COORDINATE_CONVENTIONS.md` MUST be rewritten to resolve all 9 audit findings in `coordinate-audit.md` §4 plus **F-12** (`AIRSPEED` / `relVel` = 3D groundspeed on both sim and real) and publish exact raw-INAV and post-msplink Ground Verification Protocol signs.
+- **FR-024 (Fresh M1 Baseline Bake & Flight):** After G1b and the operator's clean `rebuild-perf.sh` + regression gate, a fresh 800-generation M1 baseline MUST be trained on the parity-fixed sim + entry dither, pinned `retain=keep` in `autoc-m1`, and flown on Article 1 after remaining hardware calibrations (F-02 compass alignment, outdoor GNSS/mag cal, gyro scale, blackbox B1) and bench verification of US9 firmware.
+- **FR-024a (Mars Climate Orbiter Verification Rule):** Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test proving BOTH sign and physical magnitude, and every hardware-facing tweak MUST have an explicit bench verification check before flight.
 
 ### Functional Requirements — process
 
@@ -611,18 +537,11 @@ values.
 - **Configuration change set**: an ordered set of controller settings, each with its class, evidence, read-back and effect on what
   the policy was trained on. One per flight.
 - **Estimator fault flag**: per engaged span, derived offline from the blackbox: position and altitude validity, uncertainty, and
-  frozen or stepped. Advisory only. (Per-tick companion flags deferred 2026-11-12.)
+  frozen or stepped. Advisory only.
+- **Semantic status flags (F-01)**: deterministic `uint32_t` bitfield in `MSP2_INAV_LOCAL_STATE` (`ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, nav-valid) replacing truncated dynamic box bitmasks.
+- **Flight log v7**: Xiao QSPI binary log carrying per-tick `autoc_state.timestamp_us` (for exact transport-delay measurement) and semantic `status_flags`, decoded by `tools/renderer.cc`, `flight_logger.html`, and `flightlog_decode.py`.
 - **Drift report**: per span and per source: attitude, velocity and position drift over the span.
-- **Span-local inertial frame**: the companion's own state estimate, from engage to disengage. Continuous, with no internal resets.
-- **Camera parameter record**: each simulator camera value and per-scenario variation with its measurement source (or a
-  provisional flag), its fate in the review, and whether it is geometry (phase 4) or signal (phase 5).
-- **Camera model gap list**: real-camera behaviour the simulator cannot yet represent. The hand-off to the hardware-improvement
-  side.
-- **Signal mode**: perfect (always locked; phase 4) or realistic (the measured signal model; phase 5). Explicit in configuration,
-  stated in every run log.
-- **Signal model** *(phase 5)*: acquisition latency, lock retention and loss, reacquisition and occlusion variation, each traced to
-  measurement.
-- **M2 performance result**: the fixed-evaluation tracking report on 040/041 definitions, labelled with its signal mode.
+- **Span-local inertial frame**: the companion's own state estimate, from engage to disengage (US6, optional post-flight decision).
 
 ---
 
@@ -641,45 +560,25 @@ values.
   over a span is reachable under the measured load.
 - **SC-003a** *(if US6 is adopted)*: On the flight that carries it, the shadow frame is logged for 100 % of engaged ticks, and its attitude drift per
   span is reported against the budget and against INAV's.
-- **SC-004**: 100 % of changed controller settings have a class, evidence and a post-reboot read-back on record. Article 1's
-  receiver model and constellations are recorded.
+- **SC-004**: 100 % of changed controller settings (including **F-02** external compass alignment and outdoor GNSS/mag calibration) have a class, evidence and a post-reboot read-back on record. Article 1's receiver model and constellations are recorded.
 - **SC-005**: In a bench run with satellite reception blocked, the offline tool flags the affected blackbox interval and no flight
   behaviour changes.
 
-**Re-fly (G2)**
+**Phase 0c & 1 — M1 Parity, Safety & Fresh M1 Baseline (G1b / G2 / Outcome)**
 
-- **SC-006**: The re-fly blackbox carries the added fields for 100 % of engaged time, and the offline flags cover every engaged
-  span.
-- **SC-007**: Engaged spans with a navigation freeze, or a reset larger than 10 m, fall from 11-08's rate (1 of 4 spans) to zero. If
-  not, every such fault is flagged and measured and fed into the US6 decision. Either way, the comparison with 11-08 is reported
-  with faulted spans excluded.
+- **SC-006**: Full desktop build (`autoc`, `crrcsim`, `tools/renderer`) and `ctest` pass 100%, including automated sign + magnitude tests for every coordinate/sign/unit/polarity tweak (F-03, F-05–F-11, F-13c, F-14, F-15) and `inih` unknown-key / `#` comment checks across all 8 `autoc*.ini` files.
+- **SC-007**: Xiao (`pio run`) and INAV (`MAMBAF722_2022A`, `MATEKF722MINI`, `HGLRCF722LITE`) compile-clean, and every hardware-facing tweak (F-01 TX-off failsafe, F-02 external compass alignment, F-08/F-09 throttle/elevon polarity, L2/L3/L4/L6/L8/C1, flight log v7 decode) passes its explicit bench verification check before flight.
+- **SC-008**: A fresh 800-generation M1 baseline trained on the parity-fixed sim + entry position dither completes, passes fixed-eval (including cold-start acquisition probe), and is pinned `retain=keep` in `autoc-m1` as the handoff source for `046-m2-tracking`.
+- **SC-009**: The Article 1 acceptance flight carries the added blackbox B1 fields for 100% of engaged time and flight log v7 `timestamp_us` + `status_flags`, confirms nav continuity (or flags/excludes faults), resolves measured command transport delay, and documents tracking/control results in `specs/045-m2-tracking/outcome.md`.
 
-**M2 (after G2)**
-
-- **SC-008**: Every simulator camera parameter and every camera variation cites a measurement or is listed as provisional, each
-  040 variation has a recorded fate, and the remaining model gaps are listed for the hardware side. The M2 result names each
-  provisional value.
-- **SC-009**: The M2 smoke trains on the updated simulator without crash or schema failure, its log states the perfect-signal mode,
-  and every tracker input shows non-trivial investment.
-- **SC-010**: The phase 4 report answers "does M2 work at all". It gives tracking occupancy, per-step error, reacquire time and crash
-  rate on the 040/041 definitions, states the signal difference from those runs, and is produced without any flight.
-- *(phase 5, later)* **SC-011**: Simulated acquisition latency, lock duration and dropout on the scripted geometry set match the
-  measured values within the measurement's stated uncertainty.
+*(Former M2 success criteria SC-008–SC-011 moved to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md).)*
 
 ## Assumptions
 
-- The flight baseline of record is 044-t1 g800 (`a5ed3521ea1e70b7`), flown 11-08 on article 1.
-- The existing 11-08 and 10-18 logs carry enough 250 Hz inertial data for the drift analysis. Where they do not, the gap is
-  recorded and the added blackbox fields close it for the re-fly.
-- A 60 s download target is a reasonable field expectation for a ~300 kB log. The real bound is set once the cause of the slowness
-  is measured.
-- Re-fly conditions are recorded and the flight is compared as flown, as in 044.
-- The camera and receiver measurements from the 031/042 field and bench work are available, or can be made, by phase 2.
-- The M2 run reuses the current tracker training regime except where phase 3 changes it.
+- Prior flight baseline of record is 044-t1 g800 (`a5ed3521ea1e70b7`), flown 11-08 on article 1; 045 replaces it with a fresh parity-verified M1 800-gen baseline.
+- Remaining Article 1 hardware calibrations (gyro scale, F-02 compass alignment, outdoor GNSS/mag cal, blackbox B1) complete before any 045 flight.
+- Every structural firmware/safety change is bench-proven before flashing to the flight article, and staged in flight per operator approval.
 
 ## Out of scope
 
-The 044 SC-002 pitch fix (backlog); any new disengage reason or change to operations based on estimator faults; flying an M2
-policy; companion-hosted inner (rate) loop (backlog: dedicated fast inner loop); replacing INAV's fallback; camera-proxy score
-gradient (M2 phase 2 study per README); building camera hardware improvements (042/031 own those; this feature hands them the gap
-list).
+All M2 tracking phases — camera model updates, `TrackerSignalMode=PERFECT`, M2 input-domain audit (FR-022), F-13a aux predictor clipping, 041 predictor E1–E2 / topology decision, sim-only M2 bake, and realistic signal — are **moved to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md)**; any new disengage reason based on estimator faults; companion-hosted inner (rate) loop (backlog); replacing INAV's fallback; building camera hardware improvements (042/031).

@@ -1,35 +1,29 @@
-> 📘 **[spec.md](spec.md) governs from 2026-11-10** (execution order, requirements, acceptance). This README is the derivation of
-> record and is superseded where it conflicts.
+> 📘 **[spec.md](spec.md) governs** (execution order, requirements, acceptance; rescoped **2026-11-30**). This README preserves the derivation of record and is superseded where it conflicts.
 >
-> ▶ **044 CLOSED 2026-11-08** ([outcome](../044-m1-craft-history/outcome.md)) — 045 is next. Inherits layout v4 (53 M1 / 74 tracker
-> inputs, craft history in the shared block), the honest pitch + roll plant, flight log v6 and NN01 v2.
-> ⛔ **M2 does not proceed until [PHASE 0](#-phase-0--pre-m2-general-improvement-and-a-re-fly-operator-2026-11-10) closes**: two front tasks
-> (dmp cache, BLE downloader), the navigation & attitude pre-tasks, and **a re-fly of the current model** with the GPS / blackbox / INAV
-> changes, for a cleaner signal. Phase 1 flies a virtual target, so it depends on the nav frame exactly as M1 does.
-> The 044 SC-002 pitch 2–3 Hz miss is **backlog, not a 045 gate** (operator 2026-11-10: close enough; M2 fidelity work comes before
-> fine-tuning basic control).
+> ⭐ **RESCOPED 2026-11-30 (M1 platform cleanup, sim-real parity, safety & fresh M1 baseline):** Following the end-to-end coordinate/unit/polarity/parity audit ([`coordinate-audit.md`](coordinate-audit.md)), 045 is rescoped to close out Phase 0, land all M1 sim-real parity, config hygiene, entry-dither, INAV/Xiao safety (F-01 semantic flags, L2/L3/L4/L6/L8/C1 — L9 INAV IWDG reverted/deferred, flight log v7 `timestamp_us`), and doc/renderer fixes, complete Article 1 hardware calibration (including F-02 external compass alignment), and produce a **fresh parity-verified M1 800-gen baseline + flight**.
+> ➡️ **All M2 tracking phases (former US8–US11: camera model, perfect-signal M2 sim, sim-only M2 bake, realistic signal) moved cleanly to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md)** so M2 trains against the fresh 045 M1 baseline.
+>
+> ▶ **044 CLOSED 2026-11-08** ([outcome](../044-m1-craft-history/outcome.md)) — 045 inherits layout v4 (53 M1 / 74 tracker
+> inputs, craft history in the shared block), the honest pitch + roll plant, flight log v6 (bumped to v7 in 045 for `timestamp_us` + semantic `status_flags`) and NN01 v2.
 
-## ⛔ PHASE 0 — pre-M2: general improvement and a re-fly (operator 2026-11-10)
-
-*"The pre-work is general improvement and we probably need another flight on the most recent model with GPS, blackbox, INAV
-adjustments to get a better signal … all this is before the M2 proceeds."*
+## ⛔ PHASE 0 + 045 RESCOPE — M1 platform cleanup, parity, safety & fresh M1 baseline (updated 2026-11-30)
 
 Order:
-1. **Front tasks**: [F1 dmp cache](#-front-task--write-through-dmp-cache-on-the-training-box-filed-2026-10-25) and
-   [F2 BLE downloader](#-front-task-f2--ble-flight-log-downloader-filed-2026-11-08-promoted-2026-11-10).
-2. **Pre-tasks**: [N1–N6](#-pre-task--navigation--attitude-integrity-filed-2026-11-09), plus **extra blackbox fields** (B1, below), whatever N1
-   shows is missing.
-3. **Re-fly the flight baseline of record (044-t1 g800)** with N2's GPS / INAV config, N3's advisory logging and B1's blackbox
-   fields. The goal is a clean nav and attitude signal on a known policy. **Article 2** (`xiao/inav-hb1-art2.cfg`,
-   `cad/article2-harness/`) flies in the same window if the weather allows.
-4. Then the **M2 core**: camera parameters from 042 ([Gate 1](#gate-1--the-042-camera-parameters-must-have-landed)), lock down the
-   signal-realism model, and [Gate 2](#gate-2---audit-the-46-tracker-specific-input-scales) (⚠️ **needs discussion** before it is acted on).
+1. **Completed Phase 0 foundation:** [F1 dmp cache](#-front-task--write-through-dmp-cache-on-the-training-box-filed-2026-10-25) (US1), [F2 BLE v2 + USB dump](#-front-task-f2--ble-flight-log-downloader-filed-2026-11-08-promoted-2026-11-10) (US2), N1 drift report (US3), US4 accel/board calibration & INAV role study, US5 blackbox offline fault flags, and US7-A safety before-record & pilot brief.
+2. **2026-11-30 M1 Parity, Safety & Config Sweep ([`coordinate-audit.md`](coordinate-audit.md)):**
+   - **CRRCSim & ACRO parity:** F-03 (wire 12 IMU imperfection globals), F-05 (`entryNorth/AltOffset` NED signs), F-06 (remove duplicate thermal `M_TO_FT`), F-07 (arena-derived `ENTRY_SAFE_ALT` clamps), F-08 (INAV-matched throttle deadzone/idle-step/slope + `craftThrustTau` fix), F-09 (elevon `smix ±100` saturation), F-10 (25 Hz gyro PT1 upstream of P/I/D), F-11 (`CD_stall` reset fix), F-13c (substep order), F-16/F-17 (trace/reset/comment fixes).
+   - **Config hygiene, entry dither & tools:** F-04 (sync all 8 `autoc*.ini` files + consistency tests), modest entry position dither (`EntryPositionRadiusSigma` / `EntryPositionAltSigma`), F-07 (`AccelScaleG` fail-loud + `beaconMountY ±0.386`), `inih` hardening (`;#` comments, unknown-key fail-loud, line numbers, `INI_MAX_LINE`), F-14 (`renderer.cc` Xiao pitch sign + 26×/16× unscale + v7 decode), F-15 (direct Tait-Bryan RPY in `protocol.h`), dead-code cleanup.
+   - **INAV & Xiao safety + log v7:** F-01 (`MSP2_INAV_LOCAL_STATE` deterministic semantic status flags fixing truncated `BOXFAILSAFE`, bit 24 reserved = 0), INAV L8 (simplified 1-file `msp_serial.c`: unconditionally ignore non-MSP bytes on `USART1..USART8`, zero `PG_SERIAL_CONFIG`/CLI change, USB VCP unaffected), **L9 (INAV IWDG watchdog) reverted/deferred** (false-reboot hazards on `flash_erase`/`serialPassthrough`/`esc4way`/`dump all`/`HAL_IWDG_Init` boot-loop & mid-air disarm + airborne gyro recal; upstream INAV 8/9/10 omits IWDG; watchdog lives on Xiao L6 only), C1 (`mspOverrideInit` recovery window audited & deliberately preserved per `c412bfd76` / T057 to prime NN 0.8 s history matching `EngageDelayMsec = 750`); Xiao L2 (no armed-reboot re-engage), L3 (non-finite NN guard), L4 (neutral motor-off stop frames + disarm span-summary order), L6 (1 s control-loop watchdog), F-13b (`resetHistory` fresh quat), F-17 (`-fno-finite-math-only`), BLE boot-hang fix, `embedded_pathgen_selector.h` 0.05 rad sync, flight log v7 (`timestamp_us` + `status_flags`), `inav-bench.cfg` `smix ±100` parity.
+   - **Docs:** Rewrite [`docs/COORDINATE_CONVENTIONS.md`](../../docs/COORDINATE_CONVENTIONS.md) fixing all 9 audit findings + F-12 + Ground Verification Protocol.
+   - **Mars Climate Orbiter rule:** Every coordinate/sign/unit/polarity tweak carries an automated unit/sim cross-check test AND every hardware-facing tweak has an explicit bench verification gate before flight.
+3. **Remaining Article 1 calibration & pre-flight config (BEFORE flight):** Gyro scale (T037), **F-02 external QMC5883 compass alignment** (T038) + outdoor GNSS/compass cal (T043, T044), mount/EMI/baro checks (T039–T042), blackbox rate & sat-block test (T051, T054), `inav-hb1.cfg` writeback (T049).
+4. **Fresh M1 800-gen bake & acceptance flight:** Train a fresh M1 800-gen baseline on the parity-fixed sim + entry dither (`retain=keep` in `autoc-m1`), bench-verify staged firmware/safety changes (one flight step per structural change as decided by operator), fly the fresh M1 baseline, and hand the pinned M1 source dmp off to **[`046-m2-tracking`](../046-m2-tracking/README.md)**.
 
 - **B1 — Additional blackbox fields (scope from N1).** Log the estimator internals that N1 has to infer today: at least the nav
-  position and velocity estimate and its validity, EPH/EPV, accWeight and sat count. These must be in the re-fly's log.
+  position and velocity estimate and its validity, EPH/EPV, accWeight and sat count. These must be in the flight log.
 
 
-# 045 — M2 tracking (seed)
+# 045 — M1 Platform Cleanup, Sim-Real Parity, Safety & Fresh M1 Baseline *(historical M2 seed moved to [046](../046-m2-tracking/README.md))*
 
 > ⚠️ **RENUMBERED 044 → 045 on 2026-10-18** (operator, at the 043 wrap): one more M1 feature goes first —
 > [044](../044-m1-craft-history/README.md), craft-sensor history in the input vector plus the roll-plant correction the
@@ -220,7 +214,7 @@ path. Eventually not using INAV other than as a safety fallback seems good."*
 bench by blocking GPS); B1 fields in the blackbox; the N6 dependency map written. N4 / N5 / N6 adopted or explicitly deferred, with the
 N1 numbers that justify the choice.
 
-## Why M2 moved
+## Why M2 moved *(historical derivation — active M2 seed moved to [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md) on 2026-11-30)*
 
 ⚠️ **M2 was not blocked by M2 work — it was blocked by M1.** Three findings inside 041:
 

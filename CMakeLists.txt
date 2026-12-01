@@ -32,7 +32,18 @@ target_include_directories(inih PUBLIC ${inih_SOURCE_DIR} ${inih_SOURCE_DIR}/cpp
 # this and INIReader.cpp must agree; 4096 is ~20x the observed failure and still
 # a trivial stack frame. Pairs with T006 -- if a line ever DOES exceed this, the
 # reader now names the line instead of failing mutely.
-target_compile_definitions(inih PUBLIC INI_MAX_LINE=4096)
+# 045 config hygiene -- also strip inline '#' comments (upstream inih defaults
+# to ";" only, which silently poisoned string keys with trailing `# ...` notes).
+# Emitted via a generated header + `-include` because CMake rejects '#' in
+# target_compile_definitions.
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/inih_config.h" CONTENT
+"#ifndef AUTOC_INIH_CONFIG_H
+#define AUTOC_INIH_CONFIG_H
+#define INI_MAX_LINE 4096
+#define INI_INLINE_COMMENT_PREFIXES \";#\"
+#endif
+")
+target_compile_options(inih PUBLIC -include "${CMAKE_BINARY_DIR}/inih_config.h")
 
 # cereal serialization (header-only, replaces Boost.Serialization)
 FetchContent_Declare(
@@ -102,7 +113,6 @@ add_library(autoc_common STATIC
     src/eval/fitness_computer.cc
     src/eval/fitness_decomposition.cc
     src/eval/selection.cc
-    src/eval/eval_logger.cc
     src/eval/source_dmp_loader.cc
     src/eval/camera_projection.cc
     src/eval/arena.cc
@@ -170,6 +180,8 @@ if(ENABLE_AUTOC_TESTS)
 
   add_executable(contract_config_tests tests/contract_config_tests.cc)
   target_link_libraries(contract_config_tests GTest::gtest GTest::gtest_main autoc_common)
+  target_compile_definitions(contract_config_tests PRIVATE
+    AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
   add_executable(contract_evolution_tests tests/contract_evolution_tests.cc)
   target_link_libraries(contract_evolution_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -421,6 +433,7 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME flightlog_decode_py
            COMMAND ${AUTOC_PYTHON3} ${CMAKE_SOURCE_DIR}/src/analytics/flightlog_decode.py --check
                    ${CMAKE_BINARY_DIR}/fixtures/flightlog_v6.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v7.bin
                    ${CMAKE_SOURCE_DIR}/flight-results/flight-20261018/flight_log_2026-10-18T19-56-02_flight_001.bin)
   set_tests_properties(flightlog_roundtrip_tests PROPERTIES FIXTURES_SETUP flightlog_v6)
   set_tests_properties(flightlog_decode_py PROPERTIES FIXTURES_REQUIRED flightlog_v6)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""039 US3 (T015) — desktop decoder for the versioned binary flight log (v5 / v6).
+"""039 US3 (T015) — desktop decoder for the versioned binary flight log (v5 / v6 / v7).
 
 Implements specs/039-xiao-20hz-flight/contracts/flight-log-format.md against
 the wire format defined in xiao/include/flight_log_format.h (the single
@@ -24,11 +24,13 @@ import zlib
 
 # v6 (044 FR-016): the header carries the input layout — counts, layout version,
 # layout signature and the ordered slot-name table — and every variable-width part
-# of the stream is sized FROM THE FILE. v5 (the 043 flights) is still read, from
-# the frozen description below. Anything else is refused (Constitution V).
-SUPPORTED_VERSIONS = (5, 6)
+# of the stream is sized FROM THE FILE. v7 (045 M1 cleanup) appends per-tick
+# inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord. v5 (the
+# 043 flights) is still read from the frozen description below. Anything else is
+# refused (Constitution V).
+SUPPORTED_VERSIONS = (5, 6, 7)
 MAGIC = 0x314C4641  # "AFL1" little-endian
-SLOT_NAME_LEN = 24   # v6 header slot-name field (kNNSlotNameLen, include/autoc/nn/nn_inputs.h)
+SLOT_NAME_LEN = 24   # v6/v7 header slot-name field (kNNSlotNameLen, include/autoc/nn/nn_inputs.h)
 
 # Record type bytes (flight_log_format.h RecordType)
 T_PAD, T_FILE, T_ENGAGE, T_TICK, T_EVENT, T_SUMMARY, T_FLIGHT = 0, 1, 2, 3, 4, 5, 6
@@ -41,6 +43,7 @@ EVENT_NAMES = {
     9: "FAILSAFE",          # value: 1 entered / 0 cleared
     10: "SERVO_SWITCH",     # value: 1 active / 0 released
     11: "INAV_CLOCK",       # value: INAV ms at this record's timestamp_ms (xiao ms)
+    12: "REBOOT_BLOCKED",   # 045 L2: rebooted while armed; engage blocked until disarm->arm
 }
 
 # kEventDisengageReason values (flight_log_format.h DisengageReason)
@@ -48,6 +51,7 @@ REASON_NAMES = {
     0: "unknown", 1: "servo switch", 2: "failsafe", 3: "disarmed",
     4: "timeout", 5: "path complete", 6: "MSP state failure",
     7: "missing local state", 8: "autoc cancelled",
+    9: "NN output invalid", 10: "MSP stale",
 }
 
 # FROZEN description of the v5 format (043 flights, input layout v3): its slot
@@ -88,7 +92,8 @@ class Layout:
         self.prefix_size = FILE_PREFIX.size + (V6_LAYOUT.size + SLOT_NAME_LEN * self.n_in if version >= 6 else 0)
         self.file_tail = struct.Struct(f"<8s8s96sH6f{self.n_scaled}fI")
         self.file_size = self.prefix_size + self.file_tail.size
-        self.tick = struct.Struct(f"<BIH{self.n_in}h{self.n_out}h3h3h3hBb3HBh")
+        v7_tail = "II" if version >= 7 else ""
+        self.tick = struct.Struct(f"<BIH{self.n_in}h{self.n_out}h3h3h3hBb3HBh{v7_tail}")
         self.record_size = {T_FILE: self.file_size, T_ENGAGE: ENGAGE_HDR.size, T_TICK: self.tick.size,
                             T_EVENT: EVENT_REC.size, T_SUMMARY: SUMMARY_REC.size, T_FLIGHT: FLIGHT_REC.size}
         self.columns = [n.lower() for n in self.names]
@@ -121,17 +126,17 @@ def read_layout(blob, pos):
         return Layout(5, V5_INPUT_NAMES, V5_NUM_OUTPUTS)
     p = pos + FILE_PREFIX.size
     if p + V6_LAYOUT.size > len(blob):
-        fail("truncated v6 FileHeader layout block")
+        fail(f"truncated v{version} FileHeader layout block")
     n_in, n_out, lver, sig = V6_LAYOUT.unpack_from(blob, p)
     p += V6_LAYOUT.size
     if p + SLOT_NAME_LEN * n_in > len(blob):
-        fail("truncated v6 slot-name table")
+        fail(f"truncated v{version} slot-name table")
     names = [blob[p + SLOT_NAME_LEN * i:p + SLOT_NAME_LEN * (i + 1)].split(b"\x00", 1)[0].decode()
              for i in range(n_in)]
     if layout_signature(names, lver) != sig:
-        fail(f"v6 header slot-name table does not hash to its layout signature {sig:016x} — "
+        fail(f"v{version} header slot-name table does not hash to its layout signature {sig:016x} — "
              f"header corrupt; refusing to build columns from it")
-    return Layout(6, names, n_out, lver, sig)
+    return Layout(version, names, n_out, lver, sig)
 
 
 # 043 (2026-09-01) — ORDER FIX: the NN output vector is PITCH-first.
@@ -290,6 +295,9 @@ def decode(blob):
                 # an ESTIMATE and must not be pooled with it.
                 "step_score": step_score_q / scales[layout.scale_step_score_base],
             })
+            if layout.version >= 7:
+                row["inav_timestamp_us"] = f[_t + 16]
+                row["status_flags"] = f[_t + 17]
             (current["ticks"] if current is not None else spans_orphan(spans)).append(row)
 
         elif t == T_EVENT:
@@ -402,7 +410,8 @@ def write_csv(header, spans, path):
     cols = (["span_id", "timestamp_ms", "tick_counter"] + header["input_columns"] + OUTPUT_NAMES
             + TELEM_NAMES
             + ["recurrent_reset", "path_index", "rc_roll", "rc_pitch", "rc_throttle",
-               "state_valid", "step_score"])
+               "state_valid", "step_score"]
+            + (["inav_timestamp_us", "status_flags"] if header["format_version"] >= 7 else []))
     with open(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()

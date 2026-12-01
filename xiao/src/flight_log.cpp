@@ -91,7 +91,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[kNumInputs],
                        const float vel[3], const float rabbit[3],
                        bool recurrent_reset, int8_t path_index,
                        const uint16_t rc_sent[3], bool state_valid,
-                       float step_score) {
+                       float step_score, uint32_t inav_timestamp_us,
+                       uint32_t status_flags) {
   const uint16_t counter = g_tickCounter++;
   if (!g_scalesInit) {
     // FileHeader never got written (flash uninitialized) — nothing to encode
@@ -111,6 +112,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[kNumInputs],
   rec.rc_sent[1] = rc_sent[1];
   rec.rc_sent[2] = rc_sent[2];
   rec.state_valid = state_valid ? 1 : 0;
+  rec.inav_timestamp_us = inav_timestamp_us;
+  rec.status_flags = status_flags;
 
   if (flashLoggerWriteBinary(&rec, sizeof(rec))) {
     g_ticksLogged++;

@@ -18,8 +18,10 @@
 // inside crrcsim's double-precision FDM substep, not GP-determinism state, so
 // every scalar here is `double` and annotated `// raw-ok` as a block.
 //
-// FILTERS MODELLED (T038): only `gyro_main_lpf_hz` (25 Hz PT1) sits inside the
-// loop — it filters the P path here. `dterm_lpf_hz` (10 Hz PT2) filters D.
+// FILTERS MODELLED (T038, updated 045 F-10): `gyro_main_lpf_hz` (25 Hz PT1)
+// filters the measured gyro rate UPSTREAM of P, I, and D — matching INAV's
+// gyro.c -> pid.c pipeline so setpoint steps are NOT low-pass filtered on P and
+// D/I see the same 25 Hz PT1 lag. `dterm_lpf_hz` (10 Hz PT2) filters D.
 // ⛔ `acc_lpf_hz` is EXCLUDED: it is the accelerometer OBSERVATION path and
 // contributes NO phase to the ACRO rate loop (FR-013, corrected 2026-08-25).
 //
@@ -41,7 +43,7 @@
 namespace autoc::control {
 
 // INAV's gyro saturation guard (GYRO_SATURATION_LIMIT, deg/s). maxRate
-// (360/120) is far below this, so it never bites for our commands — modelled
+// (360/240) is far below this, so it never bites for our commands — modelled
 // for fidelity to the source, not because it is reachable.
 inline constexpr double kGyroSaturationLimitDps = 1998.0;  // raw-ok: FDM-native
 
@@ -55,7 +57,7 @@ struct InavFwRateGains {                       // raw-ok: FDM-native config bloc
     double kD = 0.003675;
     double kFF = 1.613;
     double maxRate = 360.0;                    // deg/s
-    double gyroLpfHz = 25.0;                    // P path PT1 (gyro_main_lpf_hz) — T038
+    double gyroLpfHz = 25.0;                    // upstream gyro PT1 (gyro_main_lpf_hz) — F-10
     double dtermLpfHz = 10.0;                   // D path PT2 (dterm_lpf_hz)
     double itermLockRateThresholdPct = 40.0;    // sets the Gaussian width σ
     double engageThresholdPct = 10.0;           // I-lock engage on |rateError|
@@ -68,12 +70,12 @@ struct InavFwRateGains {                       // raw-ok: FDM-native config bloc
 // state of ANY kind (FR-019a, data-model.md §4).
 struct InavFwRateState {                       // raw-ok: FDM-native state block
     double integrator = 0.0;
-    double prevGyroRate = 0.0;
-    double ptermPt1 = 0.0;                       // gyro_main_lpf PT1 state (P path)
+    double prevGyroRate = 0.0;                   // previous filtered gyro rate (deg/s)
+    double gyroPt1 = 0.0;                        // gyro_main_lpf PT1 state (upstream of P/I/D)
     double dtermPt2a = 0.0;                      // dterm PT2 = two cascaded PT1
     double dtermPt2b = 0.0;
     double msSinceTargetHigh = 1e9;             // ms since |rateTarget| last > 0.2·maxRate
-    bool   primed = false;                       // first call seeds prevGyroRate (no D spike)
+    bool   primed = false;                       // first call seeds gyroPt1 + prevGyroRate (no transient / D spike)
 
     void reset() { *this = InavFwRateState{}; }
 };
@@ -87,7 +89,7 @@ inline double pt1Gain(double dt, double fcHz) {          // raw-ok: FDM-native
 
 // Gaussian setpoint-attenuation width. The well's FWHM is
 // itermLockRateThreshold% of maxRate; ÷2.35482 converts FWHM→σ. deg/s.
-// contracts/inav-fw-rate-loop.md: σ = 61.2 (roll, maxRate 360) / 20.4 (pitch, 120).
+// contracts/inav-fw-rate-loop.md: σ = 61.15 (roll, maxRate 360) / 40.77 (pitch, 240).
 inline double inavFwRateSigma(const InavFwRateGains& g) {   // raw-ok: FDM-native
     return (g.maxRate * g.itermLockRateThresholdPct / 100.0) / 2.35482;
 }
@@ -102,16 +104,29 @@ inline double inavFwRateDamping(const InavFwRateGains& g, double rateTarget) {
 }
 
 // Advance one substep. `command` ∈ [-1,+1] (the stick/NN output for this axis);
-// `gyroRateDps` is the measured body rate on this axis in deg/s. Returns the
-// axis PID output in [-pidSumLimit, +pidSumLimit] — what INAV feeds the mixer,
-// identical to the MANUAL rcCommand path (contracts/action-space.md).
+// `gyroRateDps` is the measured body rate on this axis in deg/s (raw/unfiltered
+// — this function applies the upstream `gyroLpfHz` PT1 once, feeding P, I, and D).
+// Returns the axis PID output in [-pidSumLimit, +pidSumLimit] — what INAV feeds
+// the mixer, identical to the MANUAL rcCommand path (contracts/action-space.md).
 inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
                              double dt, double command, double gyroRateDps) {
-    if (!s.primed) { s.prevGyroRate = gyroRateDps; s.primed = true; }
+    // Upstream gyro main LPF (25 Hz PT1, gyro_main_lpf_hz) feeds P, I, and D —
+    // matching INAV's gyro.c -> pid.c pipeline (045 F-10). Setpoint is NOT
+    // low-pass filtered. First call seeds both gyroPt1 and prevGyroRate so
+    // scenario start injects no startup transient or D spike.
+    if (!s.primed) {
+        s.gyroPt1 = gyroRateDps;
+        s.prevGyroRate = gyroRateDps;
+        s.primed = true;
+    } else {
+        const double gg = pt1Gain(dt, g.gyroLpfHz);
+        s.gyroPt1 += (gyroRateDps - s.gyroPt1) * gg;
+    }
+    const double filteredGyro = s.gyroPt1;
 
     double rateTarget = command * g.maxRate;                              // deg/s
     rateTarget = std::clamp(rateTarget, -kGyroSaturationLimitDps, kGyroSaturationLimitDps);
-    const double rateError = rateTarget - gyroRateDps;
+    const double rateError = rateTarget - filteredGyro;
 
     // Gaussian setpoint attenuation: aP=aD=damping (highest at zero rate).
     const double damping = inavFwRateDamping(g, rateTarget);
@@ -127,14 +142,12 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
         (s.msSinceTargetHigh <= g.lockTimeMaxMs);
     const double aI = std::min(damping, iLockActive ? 0.0 : 1.0);
 
-    // P — filtered by the 25 Hz gyro main LPF (PT1), then attenuated (T038).
-    const double pRaw = rateError * g.kP;
-    const double pg = pt1Gain(dt, g.gyroLpfHz);
-    s.ptermPt1 += (pRaw - s.ptermPt1) * pg;
-    const double P = s.ptermPt1 * aP;
+    // P — unfiltered setpoint minus 25 Hz PT1-filtered gyro, then attenuated.
+    const double P = rateError * g.kP * aP;
 
-    // D — on MEASUREMENT (prevGyro − gyro), PT2-filtered at dterm_lpf_hz, ×kD/dt.
-    const double dRaw = (s.prevGyroRate - gyroRateDps) * g.kD / dt;
+    // D — on filtered measurement (prevGyro − filteredGyro), PT2-filtered at
+    // dterm_lpf_hz, ×kD/dt.
+    const double dRaw = (s.prevGyroRate - filteredGyro) * g.kD / dt;
     const double dg = pt1Gain(dt, g.dtermLpfHz);
     s.dtermPt2a += (dRaw - s.dtermPt2a) * dg;      // PT2 = two cascaded PT1
     s.dtermPt2b += (s.dtermPt2a - s.dtermPt2b) * dg;
@@ -148,17 +161,199 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
     s.integrator = std::clamp(s.integrator + rateError * g.kI * dt * aI, -iLimit, iLimit);
     const double I = s.integrator;
 
-    s.prevGyroRate = gyroRateDps;
+    s.prevGyroRate = filteredGyro;
     return std::clamp(P + FF + I + D, -g.pidSumLimit, g.pidSumLimit);
 }
 
-// Pitch-axis gains per contracts/inav-fw-rate-loop.md (roll defaults live in the
-// struct). A convenience for tests + the adapter's default before XML load.
+// Pitch-axis gains matching xiao/inav-hb1.cfg (pitch_rate = 24 -> 240 deg/s,
+// σ = 40.77 deg/s) and crrcsim/models/hb1_streamer.xml. Roll defaults live in
+// InavFwRateGains. A convenience for tests + the adapter's default before XML load.
 inline InavFwRateGains pitchGainsDefault() {             // raw-ok: FDM-native
     InavFwRateGains g;
     g.kP = 0.484; g.kI = 1.250; g.kD = 0.002625; g.kFF = 2.258;
-    g.maxRate = 120.0;
+    g.maxRate = 240.0;
     return g;
+}
+
+// ============================================================================
+// 045 F-09 — Elevon mixer saturation (xiao/inav-hb1.cfg smix ±100 weights).
+// ============================================================================
+// On the flight wing each elevon receives ±100% roll ±100% pitch, clipped to
+// ±500 (±0.5 in CRRCSim surface units). When |elev| + |ail| > 0.5 one elevon
+// saturates and roll/pitch cross-couple rather than deflecting independently.
+// Pure pitch or pure roll (and any combined demand with |elev|+|ail| <= 0.5)
+// passes through identically.
+inline void mixElevonSurfaces(double elevSurf, double ailSurf,
+                              double& outElev, double& outAil,
+                              double limit = 0.5) {      // raw-ok: FDM-native
+    const double left  = std::clamp(elevSurf + ailSurf, -limit, limit);
+    const double right = std::clamp(elevSurf - ailSurf, -limit, limit);
+    outElev = 0.5 * (left + right);
+    outAil  = 0.5 * (left - right);
+}
+
+// ============================================================================
+// 045 F-08 — INAV throttle curve parity + first-order thrust lag.
+// ============================================================================
+// Matches xiao/inav-hb1.cfg: min_check = 1100 (thr = -0.80), motorstop_on_low
+// = ON, throttle_idle = 5.0% (1050 us).
+//   thr <  -0.80 -> 0.0 (motor off, 1000 us)
+//   thr >= -0.80 -> 0.05 + 0.95 * (thr + 0.80) / 1.80  (linear 0.05..1.0)
+//   (e.g. thr = 0.0 -> 0.47222... = 1472.2 us, thr = +1.0 -> 1.0 = 2000 us)
+inline constexpr double kInavThrottleMinCheckCmd = -0.80;  // raw-ok: 1100 us
+inline constexpr double kInavThrottleIdleFrac    =  0.05;  // raw-ok: 5% idle
+
+inline double inavThrottleCurve(double throttleCmd) {      // raw-ok: FDM-native
+    const double thr = std::clamp(throttleCmd, -1.0, 1.0);
+    if (thr < kInavThrottleMinCheckCmd) return 0.0;
+    return kInavThrottleIdleFrac +
+           (1.0 - kInavThrottleIdleFrac) *
+               (thr - kInavThrottleMinCheckCmd) / (1.0 - kInavThrottleMinCheckCmd);
+}
+
+// First-order exponential lag with time constant tau (s).
+// tau <= 0 -> instant pass-through. dt <= 0 -> state unchanged.
+inline double stepFirstOrderLag(double state, double target,
+                                double dt, double tau) {   // raw-ok: FDM-native
+    if (tau <= 0.0) return target;
+    if (dt <= 0.0) return state;
+    const double alpha = 1.0 - std::exp(-dt / tau);
+    return state + (target - state) * alpha;
+}
+
+// ============================================================================
+// 045 F-03 — FC IMU imperfections (misalignment, per-axis scale & accel bias).
+// ============================================================================
+// Applied identically to both the NN's rawImuSample() (before the 25/15 Hz FC
+// sensor filters) and Cntrl_InavFwRate's gyro input (before its 25 Hz PT1),
+// plus board-alignment attitude bias on M1's observed quaternion — matching
+// the single physical IMU shared by INAV's rate loop, AHRS, and MSP telemetry.
+//
+// Convention: misalign{Roll,Pitch,Yaw}Deg are the board's Tait-Bryan ZYX
+// mounting error relative to the true airframe FRD body frame:
+//   R_{body <- imu} = Rz(yaw) * Ry(pitch) * Rx(roll)
+// Therefore a true body-frame vector v_body expressed in the misaligned IMU
+// sensor frame is:
+//   v_imu = R_{imu <- body} * v_body = Rx(-roll) * Ry(-pitch) * Rz(-yaw) * v_body
+// And the FC's reported attitude quaternion is:
+//   q_{ned <- imu} = q_{ned <- body} * q_{body <- imu}
+struct ImuImperfections {                                  // raw-ok: FDM-native
+    double misalignRollDeg  = 0.0;
+    double misalignPitchDeg = 0.0;
+    double misalignYawDeg   = 0.0;
+    double gyroScaleX       = 1.0;
+    double gyroScaleY       = 1.0;
+    double gyroScaleZ       = 1.0;
+    double accelScaleX      = 1.0;
+    double accelScaleY      = 1.0;
+    double accelScaleZ      = 1.0;
+    double accelBiasX       = 0.0;  // g
+    double accelBiasY       = 0.0;  // g
+    double accelBiasZ       = 0.0;  // g
+};
+
+// Rotate a body-FRD vector into the misaligned IMU frame:
+// v_imu = Rx(-roll) * Ry(-pitch) * Rz(-yaw) * v_body.
+// Zero angles are a bit-exact identity pass-through.
+inline void rotateBodyToImu(double rollDeg, double pitchDeg, double yawDeg,
+                            double vx, double vy, double vz,
+                            double& outX, double& outY, double& outZ) {  // raw-ok
+    if (rollDeg == 0.0 && pitchDeg == 0.0 && yawDeg == 0.0) {
+        outX = vx; outY = vy; outZ = vz;
+        return;
+    }
+    constexpr double kDeg2Rad = M_PI / 180.0;
+    const double r = rollDeg  * kDeg2Rad;
+    const double p = pitchDeg * kDeg2Rad;
+    const double y = yawDeg   * kDeg2Rad;
+    const double cr = std::cos(r), sr = std::sin(r);
+    const double cp = std::cos(p), sp = std::sin(p);
+    const double cy = std::cos(y), sy = std::sin(y);
+
+    // 1) Rz(-yaw)
+    const double x1 =  cy * vx + sy * vy;
+    const double y1 = -sy * vx + cy * vy;
+    const double z1 =  vz;
+    // 2) Ry(-pitch)
+    const double x2 =  cp * x1 - sp * z1;
+    const double y2 =  y1;
+    const double z2 =  sp * x1 + cp * z1;
+    // 3) Rx(-roll)
+    outX =  x2;
+    outY =  cr * y2 + sr * z2;
+    outZ = -sr * y2 + cr * z2;
+}
+
+// Build unit Hamilton quaternion (w, x, y, z) for q_{body <- imu} =
+// qz(yaw) * qy(pitch) * qx(roll), consistent with rotateBodyToImu:
+// q_{body<-imu}^{-1} * v_body == rotateBodyToImu(v_body).
+inline void imuMisalignQuatWxyz(double rollDeg, double pitchDeg, double yawDeg,
+                                double& qw, double& qx, double& qy, double& qz) {  // raw-ok
+    if (rollDeg == 0.0 && pitchDeg == 0.0 && yawDeg == 0.0) {
+        qw = 1.0; qx = 0.0; qy = 0.0; qz = 0.0;
+        return;
+    }
+    constexpr double kHalfDeg2Rad = 0.5 * M_PI / 180.0;
+    const double hr = rollDeg  * kHalfDeg2Rad;
+    const double hp = pitchDeg * kHalfDeg2Rad;
+    const double hy = yawDeg   * kHalfDeg2Rad;
+    const double cr = std::cos(hr), sr = std::sin(hr);
+    const double cp = std::cos(hp), sp = std::sin(hp);
+    const double cy = std::cos(hy), sy = std::sin(hy);
+
+    qw = cy * cp * cr + sy * sp * sr;
+    qx = cy * cp * sr - sy * sp * cr;
+    qy = cy * sp * cr + sy * cp * sr;
+    qz = sy * cp * cr - cy * sp * sr;
+}
+
+inline void applyImuGyroImperfections(const ImuImperfections& imp,
+                                      double gx, double gy, double gz,
+                                      double& outGx, double& outGy, double& outGz) {  // raw-ok
+    double rx, ry, rz;
+    rotateBodyToImu(imp.misalignRollDeg, imp.misalignPitchDeg, imp.misalignYawDeg,
+                    gx, gy, gz, rx, ry, rz);
+    outGx = rx * imp.gyroScaleX;
+    outGy = ry * imp.gyroScaleY;
+    outGz = rz * imp.gyroScaleZ;
+}
+
+inline void applyImuAccelImperfections(const ImuImperfections& imp,
+                                       double ax, double ay, double az,
+                                       double& outAx, double& outAy, double& outAz) {  // raw-ok
+    double rx, ry, rz;
+    rotateBodyToImu(imp.misalignRollDeg, imp.misalignPitchDeg, imp.misalignYawDeg,
+                    ax, ay, az, rx, ry, rz);
+    outAx = rx * imp.accelScaleX + imp.accelBiasX;
+    outAy = ry * imp.accelScaleY + imp.accelBiasY;
+    outAz = rz * imp.accelScaleZ + imp.accelBiasZ;
+}
+
+// ============================================================================
+// 045 F-05 — Entry NED position offsets applied to CRRCSim runway state.
+// ============================================================================
+// EOM01 runway coordinates are NED feet: posX = +North, posY = +East,
+// Z = -Altitude (+Down). Therefore +northOffset moves +posX, +eastOffset
+// moves +posY, and +altDownOffset (NED +Down) DECREASES Altitude (-Up).
+inline void applyEntryOffsetsNedFeet(double& posX_ft, double& posY_ft, double& altitude_ft,
+                                     double northOffset_ft, double eastOffset_ft,
+                                     double altDownOffset_ft) {  // raw-ok: FDM-native
+    posX_ft     += northOffset_ft;
+    posY_ft     += eastOffset_ft;
+    altitude_ft -= altDownOffset_ft;
+}
+
+// ============================================================================
+// 045 F-06 — Arena thermal horizontal drift velocity (ft/s).
+// ============================================================================
+// cfg->wind->getVelocity() is ALREADY in ft/s across CRRCSim. Meteorological
+// wind_dir_deg is the direction wind blows FROM (0°=N, 90°=E, 330°=NW), so
+// airmass / thermal drift blows TOWARD (-cos, -sin) at windVelFtps (NO M_TO_FT!).
+inline void computeThermalDriftFtps(double windVelFtps, double windDirDeg,
+                                    double& driftXFtps, double& driftYFtps) {  // raw-ok
+    const double rad = windDirDeg * M_PI / 180.0;
+    driftXFtps = -windVelFtps * std::cos(rad);
+    driftYFtps = -windVelFtps * std::sin(rad);
 }
 
 }  // namespace autoc::control

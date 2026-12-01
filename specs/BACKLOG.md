@@ -1,6 +1,9 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-11-30
+
+> ⭐ **045 RESCOPED 2026-11-30 → M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).**
+> Following the end-to-end audit ([`045-m2-tracking/coordinate-audit.md`](045-m2-tracking/coordinate-audit.md)), 045 Phase 0c sweeps CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17), `.ini` sync + entry dither + `inih` hardening (F-04, F-07), renderer/protocol fixes (F-14, F-15), INAV/Xiao safety + log v7 (F-01 semantic flags with bit 24 reserved, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` without PG/CLI changes, L9 INAV IWDG reverted/deferred, F-13b, BLE boot-hang, `timestamp_us`, `embedded_pathgen_selector.h`), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (incl. **F-02** external compass alignment), and a fresh M1 800-gen baseline + flight. Former M2 phases (US8–US11) and M2 audit/backlog items (F-13a, FR-022, 041 predictor E1–E2, `tracker_dmp_inspect`, occlusion & `SignalAmbientKnee`) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md).
 
 > ✅ **044 CLOSED 2026-11-08** — [outcome](044-m1-craft-history/outcome.md), **partly met**. The roll-plant correction worked in the air
 > (3–5 Hz roll −60 %, tracking 12.2 → 9.1 m) but pitch moved into 2–3 Hz (+35 %) and **SC-002 missed**; the flight's airframe fit
@@ -40,9 +43,24 @@
 
 ---
 
-## 045 deferrals (filed 2026-11-12, during 045 implementation)
+## 045 deferrals (filed 2026-11-12, updated 2026-11-30)
 
-### [045 US4 / N1, filed 2026-11-12 · operator] Sensor-alignment variations in the simulator: FC board alignment and compass alignment
+### [045 US9 / L9, filed 2026-11-30 · INAV fork · REVERTED / DEFERRED] INAV STM32F7 IWDG flight-controller watchdog (R-4)
+
+Reverted from `~/inav` (`autoc` branch) after safety review uncovered concrete false-reboot hazards:
+- Legitimate long-blocking paths (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`) can starve a short IWDG timeout and trigger spurious resets;
+- A bad `HAL_IWDG_Init` / init timeout risks a boot-loop;
+- A false mid-air IWDG reset causes an immediate mid-air disarm and triggers airborne gyro recalibration on reboot, which is far worse than the rare unmitigated FC hang;
+- Upstream INAV 8, 9, and 10 intentionally omit IWDG for these reasons.
+
+Watchdog protection lives on the companion Xiao (L6, 1 s control-loop stall reset + L2 armed-reboot latch) only. `MSP2_AUTOC_STATE` / flight log v7 bit 24 (`AUTOC_STATUS_IWDG_RESET` / `kStatusIwdgReset`) remains reserved as `0`.
+
+### [045 US9 / platform, filed 2026-11-30 · INAV fork · AFTER Article 2 flight] Replatform `~/inav` fork from INAV 8.0 to INAV 10
+
+Trigger: **after stable Article 2 flight is proven** on the current INAV 8.0 base. Because our entire custom delta in `~/inav` (`autoc` branch) is intentionally kept to **3 tiny, isolated files** — (1) F-01 deterministic semantic `status_flags` + v2 trailer in `src/main/fc/fc_msp.c`, (2) L8 simplified 1-file non-MSP UART skip in `src/main/msp/msp_serial.c` (zero `PG_SERIAL_CONFIG`/CLI/EEPROM changes; aligns with INAV 9 removing `reboot_character`), and (3) C1 comment-only preservation note in `src/main/rx/msp_override.c` — rebasing onto upstream INAV 10 is clean and low-risk once both airframes have a proven flight baseline.
+
+### [045 US4 / N1, filed 2026-11-12 · operator · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-03)] Sensor-alignment variations in the simulator: FC board alignment and compass alignment
+> 🔶 **2026-11-30**: All 12 `craftImuMisalign*` / `craftGyroScale*` / `craftAccelScale/Bias*` globals are wired into CRRCSim `rawImuSample()` and the ACRO gyro feed in **045 Phase 0c (F-03)**, covering FC board/IMU misalignment. Attitude-dependent *compass* misalignment simulation stays deferred here.
 
 The re-fly's board-alignment correction (`align_board_roll/pitch` 1700 / 0 → 1736 / 7 on article 1,
 [change set](045-m2-tracking/config-changeset-art1.md) row 9) was ruled an **accuracy fix** (operator 2026-11-12): the sim already
@@ -76,7 +94,8 @@ drops incoming HCI traffic (ACKs, completed-packet events) when its 256 B ring i
 
 The 11-13 Test B logs #5 and #7, the only two opened by a xiao that rebooted into an armed FC, fail to decode (`header slot-name table does not hash to its layout signature`): correct for the first 164 / 212 bytes, garbled for ~2–3 kB. The cut-short logs before the reset (#4, #6) decode fine. Suspect: on reboot the logger resumes from the last persisted write address (`METADATA_SAVE_INTERVAL` = one block), which lags the bytes already written, so the new file lands on programmed flash; not proven (the bytes are not a pure AND of old and new). The write / metadata path is unchanged since the 11-08 build, so it likely predates 045. Effect: only after an in-air xiao reboot; the blackbox covers that flight. Reproduce on the bench with a console `RESET` while armed, then `xiao_serial_dump.py` + `flightlog_decode.py`. Evidence: [bench-results-20261118.md](045-m2-tracking/bench-results-20261118.md).
 
-### [045 T056 B6, filed 2026-11-13 · xiao, low] A disarm while engaged loses the span summary
+### [045 T056 B6, filed 2026-11-13 · xiao, low · ✅ ACTIVE → 045 Phase 0c (US9 / L4)] A disarm while engaged loses the span summary
+> ✅ **Active in 045 Phase 0c (2026-11-30, US9 / L4)**: `stopAutoc` ordered before `flashLoggerEndFlight` on disarm alongside neutral stop frames.
 
 On a disarm the arm-transition block in `msplink.cpp` closes the flight file (`flashLoggerEndFlight`, line 729) before
 `stopAutoc` (line 758) writes the span summary, so the write fails (`Flight log: SpanSummary write failed`, seen on both B6 runs,
@@ -91,9 +110,10 @@ rate loop + the MSP override + receiver failsafe + estimator-free gates, and the
 disengage. The rate loop already reads no estimate; what INAV lacks is an **estimator-free altitude floor** (relative to the engage
 altitude, baro-based, its lag stated), and the state message carries no validity at all (the item below). The companion-side stall
 watchdog is now safety-ladder step L6. A fork change, so it is kept out of the re-fly's build surface. Trigger: after G2; order it
-against the fork steps of the safety ladder (L8, L9) so each flies on its own.
+against the fork step of the safety ladder (L8; L9 INAV IWDG deferred) so each flies on its own.
 
-### [045 US5 (T055), filed 2026-11-12 · xiao + INAV fork, deferred by operator] Per-tick companion fault flags: state message v2, flight log v7 tick fields, on-board derivation
+### [045 US5 (T055), filed 2026-11-12 · xiao + INAV fork · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-01 + log v7)] Per-tick companion fault flags: state message v2, flight log v7 tick fields, on-board derivation
+> 🔶 **2026-11-30**: **F-01** deterministic semantic `status_flags` (`ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, `NAV_POS_VALID`) in `MSP2_INAV_LOCAL_STATE` and **flight log v7** (`timestamp_us` + `status_flags`) are **active in 045 Phase 0c (US9)**. Full EPH/EPV numeric fields and companion-side freeze/step derivation remain deferred here (covered offline from the blackbox via US5).
 
 Deferred (spec § Clarifications 2026-11-12): the blackbox already records the signals (navEPH / EPV, navFlags, numSat, failsafe
 phase, flight modes; accWeight through `debug_mode = VIBE`), so US5 is met from the blackbox (B1 + the offline flags, T051–T054),
@@ -147,7 +167,8 @@ acknowledged offset after a drop instead of restarting. (2) **Harden / speed up 
 connection interval, notifications vs read-per-chunk, write-with-response round trips, QSPI read size, any per-chunk delay or
 flush — then fix the dominant cost. Applies to `xiao/web/flight_logger.html` and the xiao BLE service.
 
-### [044 flight analysis, filed 2026-11-08 · small] Log the INAV sample time on every tick — measure the real command transport delay
+### [044 flight analysis, filed 2026-11-08 · small · ✅ ACTIVE → 045 Phase 0c (US9 / log v7)] Log the INAV sample time on every tick — measure the real command transport delay
+> ✅ **Promoted 2026-11-30 → 045 Phase 0c (US9, T108)**: `autoc_state.timestamp_us` added to flight log v7 alongside semantic `status_flags` (decoded in `tools/renderer.cc`, `flight_logger.html`, `flightlog_decode.py`).
 `bench_join.py` finds the xiao PWM → FC `rcCommand` correlation peaking with the xiao clock shifted +60–70 ms (bench and flight), but
 the clock map cannot resolve it: the tick timestamp is taken after the fetch and the `INAV_CLOCK` anchors carry the last fetch's INAV
 time (up to a tick stale), so the map is biased by up to 50 ms. The sim models 10 ms (`COMPUTE_LATENCY_MSEC_DEFAULT`). Add
@@ -223,7 +244,8 @@ turbulence / gust-length / thermal** draws (they are drawn in the worker from `W
 from the scenario seeds with the same pure functions (`deriveClassSubSeeds` → `ClassPRNG(wind)` → skip one → `drawWindVariation`)
 and print the full-strength values as four more columns. Until then: `specs/043-acro-dual-loop/wind_draws.cc`.
 
-### [044 implementation, filed 2026-10-19] Sim sensor-path gaps found while wiring the FC filters; accel x/y history trigger; roll step-gain coupling
+### [044 implementation, filed 2026-10-19 · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-03 + F-10)] Sim sensor-path gaps found while wiring the FC filters; accel x/y history trigger; roll step-gain coupling
+> 🔶 **2026-11-30**: The first two bullets are **active in 045 Phase 0c (US8, T100)** — **F-03** wires all 12 IMU imperfection globals into `rawImuSample()` and the ACRO gyro feed, and **F-10** feeds the 25 Hz PT1-filtered gyro upstream of P/I/D in `Cntrl_InavFwRate`. Accel x/y history trigger and roll step-gain check remain deferred here.
 - **043 US5 IMU-imperfection axes are drawn but never applied.** `craftImuMisalign*`, `craftGyroScale*`, `craftAccelScale*`,
   `craftAccelBias*` reach `Global::` per scenario and nothing reads them (043 T015 deferred the "sensed copy" to a later phase). The
   044 `FcSensorFilterChain` (inputdev, per sub-step) is now the natural place: apply misalign/scale/bias to the raw IMU sample before
@@ -257,7 +279,8 @@ not built: its bifilar numbers, its flights with gen 488 (does the cycle's frequ
 n = 2 wait for it. The step test was run at the nominal cell only; a speed sweep checks f rising with V. Doublets before and after a
 streamer cut (bare vs streamer-on ζ) and the formal fit are optional in the 043 flight; the FRF already places the plant to 2.5 Hz.
 
-### [043 close · t6+ content] Entry dither, heading decoupling, per-scenario path library, six random courses (T085 / T086 / T089 / T101)
+### [043 close · t6+ content · 🔶 ENTRY DITHER ACTIVE → 045 Phase 0c (US8)] Entry dither, heading decoupling, per-scenario path library, six random courses (T085 / T086 / T089 / T101)
+> 🔶 **2026-11-30**: Modest **entry position dither** (`EntryPositionRadiusSigma`, `EntryPositionAltSigma`) + **F-05** NED sign fixes + **F-07** arena-derived `ENTRY_SAFE_ALT` clamps are **active in 045 Phase 0c (US8, T100–T101)**. Heading decoupling, per-scenario path library, and six random courses stay deferred here.
 Hand-off attitude is not a variation class: the first second of every flown span is out of distribution by construction
 (flight-analysis-20261011b § 5 — hold the hand-off attitude for a full second *after* the switch, procedurally, until then).
 Plumbing for position dither exists end to end and is untested; heading is capped by the 45° pitch cone. Six shorter random
@@ -413,7 +436,8 @@ streak overwhelms some crash — hence higher crash rate."* Confirmed structural
 
 ---
 
-### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE] It is excellent on the six paths we train, and does not generalize to the patrol/intercept start
+### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE · 🔶 ENTRY DITHER ACTIVE → 045 Phase 0c] It is excellent on the six paths we train, and does not generalize to the patrol/intercept start
+> 🔶 **2026-11-30**: Candidate (2)'s entry-position-dither recommendation (`EntryPositionRadiusSigma` / `EntryPositionAltSigma`) is **active in 045 Phase 0c (US8, T101)** for the fresh 045 M1 800-gen baseline bake; the cold-start random acquisition probe runs at T112.
 
 **The decisive measurement**, gen-800 genome, identical config, ONLY `PathGeneratorMethod` changed:
 
@@ -554,7 +578,8 @@ trained geometry, not this one. Treat those two tiers as an **acquisition probe 
 
 ---
 
-### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE, config correctness] Move off hand-rolled ini to a standard, validated config format
+### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE, config correctness · 🔶 INTERIM MITIGATION ACTIVE → 045 Phase 0c (US8)] Move off hand-rolled ini to a standard, validated config format
+> 🔶 **2026-11-30**: The cheap interim `inih` mitigation is **active in 045 Phase 0c (US8, T101)** — `INI_INLINE_COMMENT_PREFIXES ";#"` (after auditing every `#` across all `.ini` files, incl. `LexicaseEpsilonMode`), unknown-key fail-loud pass, parse error line numbers, and `INI_MAX_LINE ≥ 2048`. Full TOML migration / typed schema remains deferred here.
 
 ⛔ **The config format fails silently in three separate ways, and all three bit on the same afternoon.**
 This is not a style complaint — a config that lies is indistinguishable from a code bug, and costs a run
@@ -726,8 +751,8 @@ re-bake and a xiao forward-pass regeneration.
 
 ## 041 deferrals
 
-### [041 P2-8 follow-up, filed 2026-08-20 · ⭐ HIGH VALUE, LOW COST · partly → 045 (quick domain check only)] Formal input normalization — measured statistics, not hand-derived constants
-> 🔗 **2026-11-10**: 045 does only a quick input-domain check of every input ([spec.md](045-m2-tracking/spec.md) FR-022), changing a constant only where an input is saturated or dead; M1 inputs stay roughly as they are. **This formal item stays here.**
+### [041 P2-8 follow-up, filed 2026-08-20 · ⭐ HIGH VALUE, LOW COST · partly → 046 (quick domain check only)] Formal input normalization — measured statistics, not hand-derived constants
+> 🔗 **2026-11-30**: The quick tracker input-domain check (former 045 FR-022) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.3, changing a constant only where an input is saturated or dead; M1 inputs stay roughly as they are. **This formal item stays here.**
 
 **Trigger**: P2-8 fixed input scaling **by hand**, and the hand-fix was the third swing at the same problem.
 
@@ -1961,7 +1986,8 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - **Update 2026-05-06**: trigger fired during 030 M6a (PathgenStepper extraction) + M6c/d/e (tracker-mode dispatch wired in minisim per session 2026-05-06 routing decision). Per operator call, minisim stays alive through v1 tracker mode rather than retiring. Retirement decision now contingent on 030 smoke outcome.
 - **CLOSED 2026-05-30 (034 US1)**: `tools/minisim.cc` deleted, build target removed, config field renamed `Minisim*` → `Worker*` across all `.ini` files (no back-compat alias per Constitution III). `PathgenStepper.{h,cc}` deleted (was minisim-only). crrcsim is the sole worker path. Test-of-record was the M1 eval-parity gate, satisfied implicitly across all 034 bakes.
 
-### [BACKLOG] Airframe self-occlusion calibration (re-enable D10)
+### [BACKLOG · ➡️ MOVED → 046-m2-tracking] Airframe self-occlusion calibration (re-enable D10)
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.5 alongside `SignalAmbientKnee` field trials.
 
 - **Surfaced 030 M8b (2026-05-07)**: spec D10 specifies airframe self-occlusion via a chase-body-frame AABB proxy; ray from camera to beacon hitting the proxy ⇒ beacon flagged occluded (sentinel). The placeholder hb1 proxy used through M5/M6/M8 is too coarse — `box ∈ [(-0.6, -0.6, -0.05), (+0.4, +0.6, +0.20)]` puts the camera mount (`z=-0.05`) **exactly on the proxy top boundary**, so any forward-and-slightly-down ray (the geometry seen at every M8b smoke tick) clips the proxy at t=0 and exits via the wing leading edge. Result: every beacon flags occluded for the first half-meter of any descending ray.
 - **Workaround in M8b**: compile-time constant `kAirframeOcclusionEnabled = false` in `include/autoc/eval/camera_projection.h`. Production tracker mode currently runs **transparent** (no occlusion check). Per operator routing 2026-05-07: this is intentionally compile-time, not a runtime knob — once sim training shifts to real-flight prep, occlusion is on forever, so a .ini knob would just be lifecycle drag. One-line code change to flip when ready.
@@ -2000,7 +2026,8 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - **Trigger to act**: when the next milestone adds 5+ knobs (likely M7 tracker fitness), before the manual-print drift bites.
 - Files: `include/autoc/util/config.h`, `src/util/config.cc`, `src/autoc.cc:1402-1462` (startup print block).
 
-### [BACKLOG 037] Config system: stack INI files (base + overrides, last-value-wins)
+### [BACKLOG 037 · 🔶 PARTLY ACTIVE → 045 Phase 0c (`INI_MAX_LINE` + line numbers)] Config system: stack INI files (base + overrides, last-value-wins)
+> 🔶 **2026-11-30**: The 2026-07-07 asks (`INI_MAX_LINE` bump + parse-error line numbers + unknown-key fail-loud + `;#` comment handling) are **active in 045 Phase 0c (US8, T101)**. Stacked multi-file INI / `[section]` TOML migration remains deferred here.
 
 - **Surfaced 037 (2026-06-09)**: the six `autoc*.ini` files duplicate most keys, so any change (new key,
   retuned value) must be hand-applied to each and they silently drift -- the 037 `ControlIntervalMsec`,
@@ -2164,7 +2191,8 @@ flip to re-enable) or "investigate before retraining":
   is not regenerated/built/flashed.
 - Triggered by 028's sim gate clearing — same discipline as 027.
 
-### [041 CANDIDATE — operator direction 2026-08-01] Make the predictor earn its keep
+### [041 CANDIDATE — operator direction 2026-08-01 · ➡️ MOVED → 046-m2-tracking] Make the predictor earn its keep
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.1–3.2 (paired with audit finding **F-13a** `SPAN_RATE` aux predictor `tanh` clipping and the two 1-tick alignment bugs below).
 
 **Status change 2026-08-01**: this entry was first written around *design*
 hypotheses. It has been rewritten around **measurement** — the span/closure head
@@ -2292,7 +2320,8 @@ actor-critic machinery. Biggest swing here, lowest confidence.
 **Prerequisite**: 040 closes and its t2 bake lands, so the predictor is judged
 against a finished perception model rather than a moving one.
 
-### [041 / BUG — found 2026-08-02] `prediction_score` is scored one tick out of alignment
+### [041 / BUG — found 2026-08-02 · ➡️ MOVED → 046-m2-tracking] `prediction_score` is scored one tick out of alignment
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.2 (must fix before E2).
 
 **Found while chasing a renderer artefact** (the POV reticle swimming during
 playback of a single scenario). The renderer bug is fixed; this one is real,
@@ -2334,7 +2363,8 @@ mid-run would switch the objective underneath a live run.
 
 **Trigger**: after the 040 t2 bake completes, and before 041 E2.
 
-### [041 — BUG, DEFERRED ON PURPOSE 2026-08-02] The main M2 objective scores against the target one tick late
+### [041 — BUG, DEFERRED ON PURPOSE 2026-08-02 · ➡️ MOVED → 046-m2-tracking] The main M2 objective scores against the target one tick late
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.2.
 
 **Found by asking "where else does this shape appear?" after three display bugs
 of the same kind** — which is the leverage argument in miniature: feature work
@@ -2552,7 +2582,8 @@ straight back in the search-space problem.
 Related: [[project_perception_control_two_loop]] — this is a third loop beside
 perception and control, on a slower time constant.
 
-### [SMALL — surfaced 2026-07-30 during 040 t1 launch] `tracker_dmp_inspect` bucket + .zst warts
+### [SMALL — surfaced 2026-07-30 during 040 t1 launch · ➡️ MOVED → 046-m2-tracking] `tracker_dmp_inspect` bucket + .zst warts
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.4.
 
 Two papercuts hit while spot-checking the first gen of an M2 run. Neither is
 load-bearing; both cost a few minutes each time.
@@ -3291,7 +3322,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
   mode-aware); selective restart (e.g., load weights but reset variation
   ramp).
 
-### [NEXT] Make pathgen.h Portable for Embedded
+### [NEXT · 🔶 IMMEDIATE FIX ACTIVE → 045 Phase 0c (US9)] Make pathgen.h Portable for Embedded
+> 🔶 **2026-11-30**: Immediate `FortyFiveDegreeAngledLoop` `0.5 → 0.05 rad` step sync is **active in 045 Phase 0c (US9, T107)**. Full single-source desktop/embedded refactor stays deferred here.
 - Single pathgen.h that works on both desktop and embedded
 - Current state: embedded_pathgen_selector.h is a manual clone of desktop pathgen.cc
   with different helpers — changes don't propagate (e.g. FortyFiveDegreeAngledLoop
@@ -3303,7 +3335,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 
 ## Embedded / Hardware
 
-### [NEXT] USB Log Download from Xiao
+### [DONE — 045 US2 T016] USB Log Download from Xiao
+> ✅ **Done in 045 Phase 0 (US2 T016)**: USB-serial `DUMP:<file>` console command + `specs/045-m2-tracking/xiao_serial_dump.py` shipped alongside BLE v2 windowed/resumable download.
 - BLE log download is slow (BLE bandwidth-limited) AND unreliable in the
   field — drops/stalls observed even when no other 2.4 GHz interference is
   present. Pre-flight log retrieval blocks turnaround between flights.
@@ -3379,7 +3412,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
   stakes on reliable control handoff, so failsafe refinement is pre-flight
   prerequisite work, not "nice to have."
 
-### [NEXT / 023 follow-up] INAV Fork Patch: mspOverrideInit First-Frame Bug (C1)
+### [CLOSED / WONTFIX 2026-11-30 — 045 Phase 0c audit] INAV Fork Patch: mspOverrideInit First-Frame Bug (C1)
+> ✅ **Audited & deliberately preserved in 045 Phase 0c (2026-11-30, US9 / T106)**: Git history (`52374cb37` / revert `c412bfd76`) and `specs/043-acro-dual-loop/bench-notes.md:43-58` proved `rxDataRecoveryPeriod` in `src/main/rx/msp_override.c` is load-bearing (~700 ms handoff window primes the NN's 0.8 s history buffer, matching CRRCSim `EngageDelayMsec = 750`). Preserved intentionally with an explanatory comment in `msp_override.c`.
 - **Source**: `docs/failsafe-behavior-audit.md` §Latent Bug Assessment → C1.
 - **Bug**: Even with `failsafe_recovery_delay = 0`, MSPRCOVERRIDE engage still
   pays a 200 ms floor because `mspOverrideCalculateChannels()` runs at 50 Hz

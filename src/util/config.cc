@@ -1,9 +1,17 @@
 #include "autoc/util/config.h"
 #include "autoc/eval/aircraft_state.h"   // 037 T001 -- SIM_TIME_STEP_MSEC (cadence master)
+#include "autoc/nn/nn_inputs.h"          // 045 F-07 -- kAccelScale_g
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <fstream>
 #include <cstdlib>
+#include <unordered_set>
 #include <INIReader.h>
-#include <ini.h>                        // 041 T006 -- INI_MAX_LINE, for the diagnostic hint
+#include <ini.h>                        // 041 T006 -- INI_MAX_LINE, ini_parse
+
+static_assert(static_cast<gp_scalar>(0.386) == autoc::eval::kBeaconMountY,
+              "AutocConfig beaconLeftMountY/beaconRightMountY defaults must match kBeaconMountY");
 
 #include <aws/core/Aws.h>
 #include <aws/s3/S3Client.h>
@@ -85,6 +93,53 @@ void reportIniParseError(const std::string& filename, int error, std::ostream& o
     }
 }
 
+namespace {
+std::string toLowerCopy(const char* s) {
+    std::string out(s ? s : "");
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+struct UnknownKeyScanCtx {
+    const std::unordered_set<std::string>* knownKeys;
+    std::vector<std::string>* unknowns;
+};
+
+int unknownKeyHandler(void* user, const char* section, const char* name, const char* /*value*/) {
+    if (!name) return 1;
+    auto* ctx = static_cast<UnknownKeyScanCtx*>(user);
+    const std::string sec(section ? section : "");
+    const std::string lowerKey = toLowerCopy(name);
+    if (!sec.empty()) {
+        ctx->unknowns->push_back("[" + sec + "] " + std::string(name));
+    } else if (ctx->knownKeys->find(lowerKey) == ctx->knownKeys->end()) {
+        ctx->unknowns->push_back(std::string(name));
+    }
+    return 1;
+}
+}  // namespace
+
+std::vector<std::string> findUnknownIniKeys(const std::string& filename) {
+    static const std::unordered_set<std::string> kKnownKeys = []() {
+        std::unordered_set<std::string> keys;
+#define X(type, field, key) keys.insert(toLowerCopy(key));
+        AUTOC_CONFIG_FIELDS(X)
+#undef X
+        return keys;
+    }();
+
+    std::vector<std::string> unknowns;
+    UnknownKeyScanCtx ctx{&kKnownKeys, &unknowns};
+    ini_parse(filename.c_str(), unknownKeyHandler, &ctx);
+    return unknowns;
+}
+
+bool accelScaleGValid(double accelScaleG) {
+    return std::isfinite(accelScaleG) &&
+           std::abs(accelScaleG - static_cast<double>(kAccelScale_g)) <= 1e-6;
+}
+
 void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
     if (initialized) {
         return;
@@ -103,6 +158,19 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
         exit(1);
     }
 
+    // 045 config hygiene — fail-loud on unknown or typo'd .ini keys (BACKLOG.md:589).
+    const std::vector<std::string> unknownKeys = findUnknownIniKeys(filename);
+    if (!unknownKeys.empty()) {
+        out << "FATAL ERROR: Unknown configuration key(s) in '" << filename << "':";
+        for (const auto& k : unknownKeys) {
+            out << " " << k;
+        }
+        out << std::endl
+            << "  Every key must be declared in AUTOC_CONFIG_FIELDS (include/autoc/util/config.h)."
+            << std::endl;
+        exit(1);
+    }
+
     config = new AutocConfig();
 
     // 034 FR-010 — parse every field from the single-source AUTOC_CONFIG_FIELDS
@@ -112,6 +180,18 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
 #define X(type, field, key) config->field = readIniField<type>(reader, key, config->field);
     AUTOC_CONFIG_FIELDS(X)
 #undef X
+
+    // === 045 F-07 — AccelScaleG compile-time coherence ====================
+    // evaluator.cc divides body specific force by compile-time kAccelScale_g.
+    // Changing AccelScaleG in .ini without changing kAccelScale_g would silently
+    // corrupt RecordedRunConfig and analytics while the NN stays on 8.0 g.
+    if (!accelScaleGValid(config->accelScaleG)) {
+        out << "FATAL ERROR: AccelScaleG = " << config->accelScaleG
+            << " != kAccelScale_g = " << kAccelScale_g
+            << ". The .ini accel scale and compiled NN constant (nn_inputs.h) must agree."
+            << std::endl;
+        exit(1);
+    }
 
     // === 037 T001 -- control-loop cadence coherence =====================
     // ControlIntervalMsec defaults to 100 like every other knob (a missing key

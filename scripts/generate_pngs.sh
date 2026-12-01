@@ -11,6 +11,9 @@
 #   --stride N           dynamics_progress per-gen sampling (default 5)
 #   --full-summary       force a full run-summary refetch (ignore the cache)
 #   --no-cache           don't read or write the run-summary cache
+#   --allow-s3-fetch     allow AWS S3 GET on local dmp cache miss (forwarded to
+#                        dmp-dump / nnextractor and exported as AUTOC_ALLOW_S3_FETCH=1
+#                        for analytics helpers). Default: fail fast on cache miss.
 #
 # Derives from the run .log: run-id ("Run ID: ..."), gen (last "#NNGen gen=N"),
 # bucket (m1→autoc-m1, m2→autoc-m2), config (m1→autoc.ini, m2→autoc-tracker.ini),
@@ -38,18 +41,34 @@ MODE="${1:-}"; LOG="${2:-}"; shift 2 2>/dev/null || true
 [[ "$MODE" == "m1" || "$MODE" == "m2" ]] || die "usage: $0 <m1|m2> <logfile> [options]"
 [[ -f "$LOG" ]] || die "logfile not found: $LOG"
 
-OUT_ARG=""; COMPARE=(); TOTAL_GENS=800; STRIDE=5; USE_CACHE=1; FORCE_FULL=0
+OUT_ARG=""; COMPARE=(); TOTAL_GENS=800; STRIDE=5; USE_CACHE=1; FORCE_FULL=0; ALLOW_S3_FETCH=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --out)         OUT_ARG="$2"; shift 2 ;;
-    --compare)     COMPARE+=( --compare "$2" ); shift 2 ;;
-    --total-gens)  TOTAL_GENS="$2"; shift 2 ;;
-    --stride)      STRIDE="$2"; shift 2 ;;
-    --full-summary) FORCE_FULL=1; shift ;;
-    --no-cache)    USE_CACHE=0; shift ;;
+    --out)            OUT_ARG="$2"; shift 2 ;;
+    --compare)        COMPARE+=( --compare "$2" ); shift 2 ;;
+    --total-gens)     TOTAL_GENS="$2"; shift 2 ;;
+    --stride)         STRIDE="$2"; shift 2 ;;
+    --full-summary)   FORCE_FULL=1; shift ;;
+    --no-cache)       USE_CACHE=0; shift ;;
+    --allow-s3-fetch) ALLOW_S3_FETCH=1; shift ;;
     *) die "unknown option: $1" ;;
   esac
 done
+
+DMP_S3_ARGS=()
+if [[ "$ALLOW_S3_FETCH" == 1 ]]; then
+  export AUTOC_ALLOW_S3_FETCH=1
+  DMP_S3_ARGS=( --allow-s3-fetch )
+  S3_FETCH_DESC="allowed (--allow-s3-fetch)"
+else
+  case "${AUTOC_ALLOW_S3_FETCH:-}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])
+      S3_FETCH_DESC="allowed (AUTOC_ALLOW_S3_FETCH=${AUTOC_ALLOW_S3_FETCH})" ;;
+    *)
+      S3_FETCH_DESC="disabled (cache-only; pass --allow-s3-fetch or AUTOC_ALLOW_S3_FETCH=1)" ;;
+  esac
+fi
+show_s3_fetches() { grep -E '^\[dmp-cache\] (MISS|DISABLED) -> S3 GET' "$1" >&2 || true; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DMP="$REPO/build/dmp-dump"
@@ -96,17 +115,28 @@ if [[ -n "$OUT_ARG" ]]; then OUT="$OUT_ARG"; else
 fi
 mkdir -p "$OUT"
 
+if [[ -z "${AUTOC_DMP_CACHE+x}" ]]; then
+  DMP_CACHE_DESC="/tmp/autoc-dmp-cache (default)"
+else
+  case "${AUTOC_DMP_CACHE,,}" in
+    ""|0|off|false|none) DMP_CACHE_DESC="disabled (AUTOC_DMP_CACHE=${AUTOC_DMP_CACHE:-<empty>})" ;;
+    *)                   DMP_CACHE_DESC="${AUTOC_DMP_CACHE}" ;;
+  esac
+fi
+
 echo "generate_pngs: mode=$MODE name=$NAME gen=$GEN bucket=$BUCKET"
 echo "  run=$RUN"
 echo "  out=$OUT  config=$(basename "$INI")  compare=$(( ${#COMPARE[@]} / 2 ))  tick=${TICK_SEC}s"
-echo "  dmp cache=${AUTOC_DMP_CACHE:-disabled (AUTOC_DMP_CACHE unset)}"
+echo "  dmp cache=${DMP_CACHE_DESC}"
+echo "  s3 fetch=${S3_FETCH_DESC}"
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 TICK="$TMP/tick.csv"; SUMMARY="$TMP/summary.csv"
 
 echo "  [dmp] per-tick CSV (latest gen) ..."
-"$DMP" "$RUN" --csv-only -i "$INI" >"$TICK" 2>"$TMP/tick.err" \
+"$DMP" "$RUN" --csv-only -i "$INI" "${DMP_S3_ARGS[@]}" >"$TICK" 2>"$TMP/tick.err" \
   || { cat "$TMP/tick.err" >&2; die "dmp-dump --csv-only failed"; }
+show_s3_fetches "$TMP/tick.err"
 
 # --- run-summary, incremental against a per-run-id cache ------------------------
 SAFE="${RUNID//[:\/]/_}"
@@ -116,8 +146,9 @@ SAFE="${RUNID//[:\/]/_}"
 CACHE="$CACHE_DIR/${SAFE}__dmp${DSIG}_summary.csv"
 full_summary() {
   echo "  [dmp] run-summary FULL (all gens — slow) ..."
-  "$DMP" "$RUN" --run-summary -i "$INI" >"$SUMMARY" 2>"$TMP/sum.err" \
+  "$DMP" "$RUN" --run-summary -i "$INI" "${DMP_S3_ARGS[@]}" >"$SUMMARY" 2>"$TMP/sum.err" \
     || { cat "$TMP/sum.err" >&2; die "dmp-dump --run-summary failed"; }
+  show_s3_fetches "$TMP/sum.err"
 }
 if [[ "$USE_CACHE" == 1 && "$FORCE_FULL" == 0 && -s "$CACHE" ]]; then
   LAST="$(tail -1 "$CACHE" | cut -d, -f1)"
@@ -127,8 +158,9 @@ if [[ "$USE_CACHE" == 1 && "$FORCE_FULL" == 0 && -s "$CACHE" ]]; then
   elif [[ "$LAST" =~ ^[0-9]+$ ]] && [[ "$LAST" -lt "$GEN" ]]; then
     echo "  [dmp] run-summary incremental since gen $((LAST+1)) (cache @ gen $LAST) ..."
     cp "$CACHE" "$TMP/merged.csv"
-    "$DMP" "$RUN" --run-summary --since-gen "$((LAST+1))" -i "$INI" >>"$TMP/merged.csv" 2>"$TMP/sum.err" \
+    "$DMP" "$RUN" --run-summary --since-gen "$((LAST+1))" -i "$INI" "${DMP_S3_ARGS[@]}" >>"$TMP/merged.csv" 2>"$TMP/sum.err" \
       || { cat "$TMP/sum.err" >&2; die "dmp-dump --run-summary --since-gen failed"; }
+    show_s3_fetches "$TMP/sum.err"
     head -1 "$TMP/merged.csv" >"$SUMMARY"                                    # header (from cache)
     tail -n +2 "$TMP/merged.csv" | grep -vE '^gen,' | sort -t, -k1,1n -u >>"$SUMMARY"  # drop stray headers; dedup+numeric-sort by gen
   else
@@ -292,7 +324,8 @@ run pitch_cycle_progress.py --run "$RUN" --gens "1-$GEN" --stride "$STRIDE" -i "
 # Needs the per-scenario meta for the latest gen → one --meta-only fetch (same as
 # the m2 score_by_path step). Mode-agnostic → COMMON set. Until the ramp is past
 # ~gen 80 the bins are degenerate and the panel says so.
-if "$DMP" "$RUN" --meta-only -i "$INI" >"$TMP/meta.yaml" 2>"$TMP/meta.err"; then
+if "$DMP" "$RUN" --meta-only -i "$INI" "${DMP_S3_ARGS[@]}" >"$TMP/meta.yaml" 2>"$TMP/meta.err"; then
+  show_s3_fetches "$TMP/meta.err"
   run tracking_by_wind.py --csv "$TICK" --meta "$TMP/meta.yaml" --label "$NAME" --gen "$GEN" \
       --path3 "${P3:-FortyFive}" -o "$OUT/${NAME}_tracking_by_wind.png"
 else
@@ -312,9 +345,11 @@ if [[ "$MODE" == "m2" ]]; then
   if [[ ${#COMPARE[@]} -ge 2 ]]; then
     CSPEC="${COMPARE[1]}"; CNAME="${CSPEC%%:*}"; CLOG="${CSPEC#*:}"
     CRUNID="$(grep -E 'Run ID:' "$CLOG" 2>/dev/null | tail -1 | sed -E 's/.*Run ID:[[:space:]]*//')"
-    if [[ -n "$CRUNID" ]] && "$DMP" "s3://$BUCKET/$CRUNID/" --csv-only --gen "$GEN" -i "$INI" >"$TMP/cmp_tick.csv" 2>"$TMP/cmp.err"; then
+    if [[ -n "$CRUNID" ]] && "$DMP" "s3://$BUCKET/$CRUNID/" --csv-only --gen "$GEN" -i "$INI" "${DMP_S3_ARGS[@]}" >"$TMP/cmp_tick.csv" 2>"$TMP/cmp.err"; then
+      show_s3_fetches "$TMP/cmp.err"
       INTERCEPT_CMP=( --compare "$CNAME:$TMP/cmp_tick.csv" )
-    elif [[ -n "$CRUNID" ]] && "$DMP" "s3://$BUCKET/$CRUNID/" --csv-only -i "$INI" >"$TMP/cmp_tick.csv" 2>"$TMP/cmp2.err"; then
+    elif [[ -n "$CRUNID" ]] && "$DMP" "s3://$BUCKET/$CRUNID/" --csv-only -i "$INI" "${DMP_S3_ARGS[@]}" >"$TMP/cmp_tick.csv" 2>"$TMP/cmp2.err"; then
+      show_s3_fetches "$TMP/cmp2.err"
       # Compare run has no gen $GEN (it stopped earlier) — fall back to its
       # LATEST gen so the B/C/E overlay still renders (its final policy).
       echo "  [plot] intercept A/B overlay: compare has no gen $GEN — using its latest gen" >&2
@@ -348,7 +383,8 @@ if [[ "$MODE" == "m2" ]]; then
   # score_by_path — per-path tracking-score distribution (M2 generalization proxy):
   # raw box/strip per path + per-step (path-length-normalized) histograms per path.
   # Needs per-scenario meta (path_variant + score + steps) → one --meta-only fetch.
-  if "$DMP" "$RUN" --meta-only -i "$INI" >"$TMP/meta.yaml" 2>"$TMP/meta.err"; then
+  if "$DMP" "$RUN" --meta-only -i "$INI" "${DMP_S3_ARGS[@]}" >"$TMP/meta.yaml" 2>"$TMP/meta.err"; then
+    show_s3_fetches "$TMP/meta.err"
     # --csv adds the ground-truth per-tick tracking-error-distance panels (uses the tick.csv
     # already fetched); right panels show ‖chase−trail‖ per path instead of per-step score.
     run score_by_path.py --meta "$TMP/meta.yaml" --csv "$TICK" --label "$NAME" -o "$OUT/${NAME}_score_by_path.png"
@@ -361,8 +397,8 @@ if [[ "$MODE" == "m2" ]]; then
   # too when given, so the report shows the A/B (eff-rank/spectrum) not just one run.
   if [[ -x "$REPO/build/nnextractor" && -x "$REPO/build/nn2cpp" ]]; then
     extract_nn() {  # <run-id> <out.cpp> ; returns 0 on success
-      "$REPO/build/nnextractor" -k "$1" -o "$TMP/$2.dat" -i "$INI" >"$TMP/$2.err" 2>&1 \
-        && "$REPO/build/nn2cpp" -p -w "$TMP/$2.dat" -i "$INI" -o "$TMP/$2.cpp" >/dev/null 2>&1
+      "$REPO/build/nnextractor" -k "$1" -o "$TMP/$2.dat" -i "$INI" "${DMP_S3_ARGS[@]}" >"$TMP/$2.err" 2>&1 \
+        && { show_s3_fetches "$TMP/$2.err"; "$REPO/build/nn2cpp" -p -w "$TMP/$2.dat" -i "$INI" -o "$TMP/$2.cpp" >/dev/null 2>&1; }
     }
     if extract_nn "$RUNID" elite; then
       CAP_ARGS=( --nn "$NAME:$TMP/elite.cpp" )

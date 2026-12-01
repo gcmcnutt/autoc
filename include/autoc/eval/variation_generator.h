@@ -288,7 +288,7 @@ inline VariationOffsets generateEntryVariationsFromClassPRNG(
     VariationOffsets v;
     v.windDirectionOffset = 0.0;  // wind-class draw is separate
 
-    // Cone deviation: same math as generateVariations() / generateVariationsFromGPrand()
+    // Cone deviation: same math as generateVariations()
     {
         double coneAngle = std::fabs(entryPRNG.nextGaussian(sigmas.coneSigma));
         // Forward-cone guard (see kEntryConeMaxRad rationale in generateVariations):
@@ -329,57 +329,8 @@ inline double windDirectionOffsetFromClassPRNG(
 }
 
 // ============================================================================
-// LEGACY: GPrand-based generators for single PRNG architecture
-// These consume from GPrand() instead of using a local LCG
-// 033 §2.A: deprecated; removed once consumer rewires land (see
-// specs/033-m1-smooth-plus-variations/tasks.md cleanup pass).
+// LEGACY: GPrand-based speed-profile generator
 // ============================================================================
-
-/**
- * Generate all variations by consuming from GPrand().
- * Used during pre-fetch at startup to ensure deterministic PRNG sequence.
- *
- * @param sigmas     Gaussian sigma values for each variation dimension
- * @return           Computed variation offsets
- */
-inline VariationOffsets generateVariationsFromGPrand(const VariationSigmas& sigmas) {
-    VariationOffsets v;
-
-    auto gaussian = [](double sigma) -> double {
-        return rng::randGaussian(sigma);
-    };
-
-    auto nextDouble = []() -> double {
-        return rng::randDouble();
-    };
-
-    // Cone deviation: same math as generateVariations() local LCG version
-    {
-        double coneAngle = fabs(gaussian(sigmas.coneSigma));
-        double azimuth = nextDouble() * 2.0 * M_PI;
-        double sinC = sin(coneAngle), cosC = cos(coneAngle);
-        double sinA = sin(azimuth), cosA = cos(azimuth);
-        v.entryHeadingOffset = atan2(sinC * cosA, cosC);
-        v.entryPitchOffset = -asin(sinC * sinA);
-    }
-    v.entryRollOffset = gaussian(sigmas.rollSigma);
-    v.entrySpeedFactor = 1.0 + gaussian(sigmas.speedSigma);
-    v.windDirectionOffset = gaussian(sigmas.windDirectionSigma);
-
-    // Cylindrical position generation (see specs/005-entry-fitness-ramp)
-    // Half-normal radius + uniform angle → N/E offsets, Gaussian altitude
-    if (sigmas.positionRadiusSigma > 0.0) {
-        double radius = fabs(gaussian(sigmas.positionRadiusSigma)); // half-normal
-        double angle = nextDouble() * 2.0 * M_PI;                  // uniform [0, 2π)
-        v.entryNorthOffset = radius * cos(angle);
-        v.entryEastOffset = radius * sin(angle);
-    }
-    if (sigmas.positionAltSigma > 0.0) {
-        v.entryAltOffset = gaussian(sigmas.positionAltSigma);       // Gaussian, NED Down
-    }
-
-    return v;
-}
 
 /**
  * Generate a speed profile by consuming from GPrand().

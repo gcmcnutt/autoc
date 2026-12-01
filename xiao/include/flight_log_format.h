@@ -66,7 +66,31 @@ constexpr uint32_t kMagic = 0x314C4641u;
 // stream (the header's scale table, every TickRecord) is sized by num_inputs /
 // num_outputs, so a decoder reads the fixed prefix, then the names, then sizes
 // everything else FROM THE FILE — no compiled-in or hand-copied slot list.
-constexpr uint8_t kFormatVersion = 6;
+// v7 (045 M1 cleanup): TickRecord appends per-tick inav_timestamp_us (u32, exact
+// INAV microsecond clock for command transport-delay join) and semantic
+// status_flags (u32, F-01 AUTOC_STATUS_* bitmask replacing truncated box bits).
+// FileHeader and all other record types are byte-identical to v6.
+constexpr uint8_t kFormatVersion = 7;
+constexpr uint8_t kMinSupportedVersion = 6;
+
+// Semantic status_flags bits carried in TickRecord::status_flags (v7) and
+// MSP2_AUTOC_STATE::status_flags (0x210E v2). Must match INAV fc_msp.c and MSP.h.
+constexpr uint32_t kStatusArmed              = (1u << 0);
+constexpr uint32_t kStatusFailsafeActive     = (1u << 1);
+constexpr uint32_t kStatusAngleMode          = (1u << 2);
+constexpr uint32_t kStatusMspRcOverride      = (1u << 3);
+constexpr uint32_t kStatusRxLinkOk           = (1u << 4);
+constexpr uint32_t kStatusNavPosXyValid      = (1u << 5);
+constexpr uint32_t kStatusNavPosZValid       = (1u << 6);
+constexpr uint32_t kStatusGpsXyValid         = (1u << 7);
+constexpr uint32_t kStatusGpsZValid          = (1u << 8);
+constexpr uint32_t kStatusManualMode         = (1u << 9);
+constexpr uint32_t kStatusNavRth             = (1u << 10);
+constexpr uint32_t kStatusNavPoshold         = (1u << 11);
+constexpr uint32_t kStatusNavAlthold         = (1u << 12);
+constexpr uint32_t kStatusFailsafePhaseShift = 16u;
+constexpr uint32_t kStatusFailsafePhaseMask  = (0x0Fu << kStatusFailsafePhaseShift);
+constexpr uint32_t kStatusIwdgReset          = (1u << 24);  // reserved (0 while INAV IWDG / L9 is deferred)
 
 enum RecordType : uint8_t {
   kPad = 0x00,          // buffer word-alignment filler — skipped, never emitted
@@ -96,6 +120,9 @@ enum EventCode : uint8_t {
   kEventInavClock = 11,       // value: INAV clock ms (autoc_state.timestamp_us/1000) sampled
                               //   at this record's timestamp_ms (xiao clock) — correlation
                               //   anchor pair; emitted at arm/engage/disengage/disarm
+  // 045 L2: in-flight reboot detected while FC already armed; engage blocked
+  // until a full disarm -> arm cycle is observed. value = nRF52840 RESETREAS.
+  kEventRebootBlocked = 12,
 };
 
 // kEventDisengageReason values (mirrors stopAutoc console strings).
@@ -109,6 +136,8 @@ enum DisengageReason : uint8_t {
   kReasonMspStateFailure = 6,  // MSP2_AUTOC_STATE fetch failed while engaged
   kReasonMissingLocalState = 7,
   kReasonAutocCancelled = 8,
+  kReasonNnOutputInvalid = 9,  // 045 L3: NaN/Inf or out-of-range NN input/output
+  kReasonMspStale = 10,        // 045 L3: INAV timestamp_us stalled / stale state
 };
 
 // ---------------------------------------------------------------------------
@@ -304,12 +333,30 @@ struct EngageHeader {
   int16_t path_index;          // selected path at engage
 };
 
+// Frozen v6 TickRecord layout (148 B at N=53) — retained so dual-version
+// readers (e.g. tools/renderer.cc) can decode both v6 and v7 logs cleanly.
+struct TickRecordV6 {
+  uint8_t type;                    // kTick
+  uint32_t timestamp_ms;           // boot-relative millis at tick start
+  uint16_t tick_counter;           // per-span, from 0; gaps ⇒ dropped ticks (reported)
+  int16_t inputs[kNumInputs];      // post-gather values ACTUALLY fed to the NN (honest)
+  int16_t outputs[kNumOutputs];    // NN outputs (pitch, roll, throttle), pre-RC-conversion
+  int16_t pos[3];                  // craft position, virtual NED m (scale kScalePosM)
+  int16_t vel[3];                  // craft velocity, NED m/s (scale kScaleSpeed)
+  int16_t rabbit[3];               // ground-truth target position, virtual NED m
+  uint8_t recurrent_reset;         // 1 exactly on the first tick after span activation
+  int8_t path_index;               // selected path (0-5) this span
+  uint16_t rc_sent[3];             // raw MSP channel values sent (roll, pitch, throttle)
+  uint8_t state_valid;             // MSP2_AUTOC_STATE fetch success this tick
+  int16_t step_score;              // v5: firmware-computed step score
+};
+
 struct TickRecord {
   uint8_t type;                    // kTick
   uint32_t timestamp_ms;           // boot-relative millis at tick start
   uint16_t tick_counter;           // per-span, from 0; gaps ⇒ dropped ticks (reported)
   int16_t inputs[kNumInputs];      // post-gather values ACTUALLY fed to the NN (honest)
-  int16_t outputs[kNumOutputs];    // NN outputs (roll, pitch, throttle), pre-RC-conversion
+  int16_t outputs[kNumOutputs];    // NN outputs (pitch, roll, throttle), pre-RC-conversion
   // v2 telemetry (renderer/trajectory self-containment): virtual = engage-
   // relative NED; raw NED = virtual + EngageHeader.origin_ned.
   int16_t pos[3];                  // craft position, virtual NED m (scale kScalePosM)
@@ -342,6 +389,13 @@ struct TickRecord {
   // flight scores against an ESTIMATED target position — a different quantity.
   // Do not pool them; give M2 its own field or record both.
   int16_t step_score;
+  // v7 (045 M1 cleanup): per-tick INAV sample timestamp and semantic status flags.
+  // inav_timestamp_us settles exact command transport delay against blackbox
+  // without up to 50 ms clock-anchor bias; status_flags records the F-01
+  // deterministic AUTOC_STATUS_* bitmask (ARMED, FAILSAFE, ANGLE, OVERRIDE,
+  // RX_LINK_OK, NAV_POS_XY/Z_VALID, failsafePhase, etc.).
+  uint32_t inav_timestamp_us;
+  uint32_t status_flags;
 };
 
 struct EventRecord {
@@ -393,18 +447,23 @@ struct SpanSummary {
 // rather than as a magic byte count, so the next slot addition is judged
 // against flight duration instead of against a number nobody can re-derive.
 //
-// 041 P5-3 recomputation: the input block grew 37 -> 45 slots, so a tick went
-// 114 -> 130 B. Two 4-minute spans at 20 Hz = 9600 ticks = 1.19 MB against the
-// 2 MB region (59.5% used, ~40% headroom — was ~48% at 114 B).
+// 045 v7 recomputation (contracts/flight-log-v7.md §4): at N=53 inputs +
+// v7 (inav_timestamp_us + status_flags = +8 B), TickRecord is 156 B.
+// Two 3-minute spans (6 min = 6 full 60 s max-timeout spans, or ~21 typical
+// 17 s flight spans) at 20 Hz = 7200 ticks = 1.07 MB (53.6% of 2 MB region).
 constexpr uint32_t kFlashLogRegionBytes = 2u * 1024u * 1024u;  // FLASH_TOTAL_SIZE
-constexpr uint32_t kBudgetTicks = 2u * 4u * 60u * 20u;         // 2 spans x 4 min @ 20 Hz
+constexpr uint32_t kBudgetTicks = 2u * 3u * 60u * 20u;         // 2 spans x 3 min @ 20 Hz
 static_assert(sizeof(TickRecord) * kBudgetTicks <= (kFlashLogRegionBytes * 7u) / 10u,
-              "TickRecord too large: two 4-minute spans at 20 Hz must fit in "
+              "TickRecord too large: two 3-minute spans at 20 Hz must fit in "
               "70% of the flash log region. Either shrink the record or "
               "re-argue the flight-duration budget — do NOT just raise this.");
-static_assert(sizeof(TickRecord) ==
+static_assert(sizeof(TickRecordV6) ==
                   1 + 4 + 2 + 2 * kNumInputs + 2 * kNumOutputs + 18 + 1 + 1 + 6 + 1
                   + 2 /* v5 step_score */,
+              "TickRecordV6 must match frozen v6 layout (no compiler padding)");
+static_assert(sizeof(TickRecord) == sizeof(TickRecordV6)
+                  + 4 /* v7 inav_timestamp_us */
+                  + 4 /* v7 status_flags */,
               "TickRecord must be packed (no compiler padding)");
 static_assert(sizeof(FileHeader) == 1 + 4 + 1
                   + 2 + 2 + 2 + 8 + kNumInputs * kNNSlotNameLen /* v6 layout */
@@ -491,10 +550,12 @@ inline uint64_t headerLayoutSignature(const FileHeader& h) {
 
 enum class ValidateResult { kOk, kBadMagic, kBadVersion, kBadScaleCrc, kBadLayout };
 
-inline ValidateResult validateFileHeader(const FileHeader& h) {
+inline ValidateResult validateFileHeader(const FileHeader& h, bool allow_v6 = false) {
   if (h.magic != kMagic) return ValidateResult::kBadMagic;
-  if (h.format_version != kFormatVersion) return ValidateResult::kBadVersion;
-  // v6 — a log from another input layout (count, order, names or version).
+  const bool version_ok = (h.format_version == kFormatVersion) ||
+                          (allow_v6 && h.format_version == 6);
+  if (!version_ok) return ValidateResult::kBadVersion;
+  // v6/v7 — a log from another input layout (count, order, names or version).
   if (h.num_inputs != kNumInputs || h.num_outputs != kNumOutputs ||
       h.layout_version != kNNHistoryLayoutVersion ||
       h.layout_signature != kNNInputLayoutSignature ||
@@ -525,6 +586,20 @@ inline void encodeTick(const float inputs[kNumInputs],
     rec.rabbit[i] = encodeScaled(rabbit[i], scales[kScaleRabbitBase + i]);
   }
   rec.step_score = encodeScaled(step_score, scales[kScaleStepScoreBase]);
+}
+
+inline void decodeTick(const TickRecordV6& rec, const float scales[kNumScaledFields],
+                       float inputs[kNumInputs], float outputs[kNumOutputs],
+                       float pos[3], float vel[3], float rabbit[3]) {
+  for (int i = 0; i < kNumInputs; i++)
+    inputs[i] = decodeScaled(rec.inputs[i], scales[i]);
+  for (int i = 0; i < kNumOutputs; i++)
+    outputs[i] = decodeScaled(rec.outputs[i], scales[kNumInputs + i]);
+  for (int i = 0; i < 3; i++) {
+    pos[i] = decodeScaled(rec.pos[i], scales[kScalePosBase + i]);
+    vel[i] = decodeScaled(rec.vel[i], scales[kScaleVelBase + i]);
+    rabbit[i] = decodeScaled(rec.rabbit[i], scales[kScaleRabbitBase + i]);
+  }
 }
 
 inline void decodeTick(const TickRecord& rec, const float scales[kNumScaledFields],
@@ -558,11 +633,11 @@ struct RecordView {
   }
 };
 
-inline size_t recordSizeForType(uint8_t type) {
+inline size_t recordSizeForType(uint8_t type, uint8_t format_version = kFormatVersion) {
   switch (type) {
     case kFileHeader: return sizeof(FileHeader);
     case kEngageHeader: return sizeof(EngageHeader);
-    case kTick: return sizeof(TickRecord);
+    case kTick: return (format_version == 6) ? sizeof(TickRecordV6) : sizeof(TickRecord);
     case kEvent: return sizeof(EventRecord);
     case kSpanSummary: return sizeof(SpanSummary);
     case kFlightState: return sizeof(FlightStateRecord);
@@ -572,8 +647,8 @@ inline size_t recordSizeForType(uint8_t type) {
 
 class StreamWalker {
  public:
-  StreamWalker(const uint8_t* data, size_t len)
-      : data_(data), len_(len), pos_(0), failed_(false) {}
+  StreamWalker(const uint8_t* data, size_t len, uint8_t initial_version = kFormatVersion)
+      : data_(data), len_(len), pos_(0), format_version_(initial_version), failed_(false) {}
 
   // Advances to the next record. Returns false at end-of-stream or on error
   // (check failed() to distinguish).
@@ -582,7 +657,7 @@ class StreamWalker {
     while (pos_ < len_ && data_[pos_] == kPad) pos_++;  // skip padding
     if (pos_ >= len_) return false;                      // clean EOF
     const uint8_t type = data_[pos_];
-    const size_t sz = recordSizeForType(type);
+    const size_t sz = recordSizeForType(type, format_version_);
     if (sz == 0 || pos_ + sz > len_) {
       failed_ = true;  // unknown type or truncated record — loud
       return false;
@@ -590,10 +665,17 @@ class StreamWalker {
     out.type = type;
     out.data = data_ + pos_;
     out.size = sz;
+    if (type == kFileHeader) {
+      const FileHeader* fh = reinterpret_cast<const FileHeader*>(out.data);
+      if (fh->format_version == 6 || fh->format_version == kFormatVersion) {
+        format_version_ = fh->format_version;
+      }
+    }
     pos_ += sz;
     return true;
   }
 
+  uint8_t formatVersion() const { return format_version_; }
   bool failed() const { return failed_; }
   size_t position() const { return pos_; }
 
@@ -601,6 +683,7 @@ class StreamWalker {
   const uint8_t* data_;
   size_t len_;
   size_t pos_;
+  uint8_t format_version_;
   bool failed_;
 };
 

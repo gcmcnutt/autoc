@@ -17,7 +17,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 usage: scripts/dmp_cache_sweep.sh -d <cache-dir> [--apply] [--days N] [--profile P]
-  -d DIR       the dmp cache root (the value of AUTOC_DMP_CACHE)
+  -d DIR       the dmp cache root (the value of AUTOC_DMP_CACHE; default /tmp/autoc-dmp-cache)
   --apply      remove; without it, only report what would be removed
   --days N     age threshold for retain=expire entries (default 30, the bucket lifecycle)
   --profile P  AWS CLI profile (default: the CLI's default)

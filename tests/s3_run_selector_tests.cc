@@ -80,9 +80,11 @@ TEST(S3Selector, PickLatestGenEmptyWhenNoDmp) {
 // Pure file-system logic with an injected fetch, so no AWS is needed here.
 #include "autoc/util/zstd_io.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <sstream>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -108,9 +110,16 @@ protected:
         fs::remove_all(root);
         fs::create_directories(root);
         cfg.dir = (root / "cache").string();
+        cfg.allowS3Fetch = false;  // fail-fast default
         raw = autoc::zstdCompress(blob);
     }
     void TearDown() override { fs::remove_all(root); }
+
+    autoc::DmpCacheConfig cfgAllowingS3() const {
+        autoc::DmpCacheConfig c = cfg;
+        c.allowS3Fetch = true;
+        return c;
+    }
 
     std::string fetchCounting() { ++calls; return raw; }
     std::function<std::string()> fetcher() { return [this] { return fetchCounting(); }; }
@@ -125,30 +134,185 @@ protected:
 };
 }  // namespace
 
-TEST(DmpCacheConfig, EnvValueUnsetOrEmptyIsDisabled) {
-    EXPECT_FALSE(autoc::dmpCacheConfigFromEnvValue(nullptr).enabled());
-    EXPECT_FALSE(autoc::dmpCacheConfigFromEnvValue("").enabled());
+TEST(DmpCacheConfig, UnsetDefaultsToTmpSubdir) {
+    const auto c = autoc::dmpCacheConfigFromEnvValue(nullptr);
+    EXPECT_TRUE(c.enabled());
+    EXPECT_FALSE(c.allowS3Fetch);
+    EXPECT_EQ(c.dir, autoc::kDefaultDmpCacheDir);
+    EXPECT_EQ(c.dir.rfind("/tmp/", 0), 0u) << "default cache must live under /tmp/: " << c.dir;
+}
+
+TEST(DmpCacheConfig, ExplicitDisableValuesDisableCache) {
+    for (const char* v : {"", "0", "off", "OFF", "Off", "false", "FALSE", "none", "NONE"}) {
+        const auto c = autoc::dmpCacheConfigFromEnvValue(v);
+        EXPECT_FALSE(c.enabled()) << "expected disabled for AUTOC_DMP_CACHE='" << v << "'";
+        EXPECT_FALSE(c.allowS3Fetch);
+        EXPECT_TRUE(c.dir.empty());
+    }
+}
+
+TEST(DmpCacheConfig, ExplicitPathOverridesDefault) {
     const auto c = autoc::dmpCacheConfigFromEnvValue("/data/dmp-cache");
     EXPECT_TRUE(c.enabled());
+    EXPECT_FALSE(c.allowS3Fetch);
     EXPECT_EQ(c.dir, "/data/dmp-cache");
+}
+
+TEST(DmpCacheConfig, AllowS3FetchEnvValueParsing) {
+    EXPECT_FALSE(autoc::dmpCacheAllowS3FetchFromEnvValue(nullptr));
+    for (const char* v : {"", "0", "false", "FALSE", "no", "NO", "off", "OFF", "maybe"}) {
+        EXPECT_FALSE(autoc::dmpCacheAllowS3FetchFromEnvValue(v))
+            << "expected false for AUTOC_ALLOW_S3_FETCH='" << v << "'";
+    }
+    for (const char* v : {"1", "true", "TRUE", "True", "yes", "YES", "on", "ON"}) {
+        EXPECT_TRUE(autoc::dmpCacheAllowS3FetchFromEnvValue(v))
+            << "expected true for AUTOC_ALLOW_S3_FETCH='" << v << "'";
+    }
+}
+
+TEST(DmpCacheConfig, AllowS3FetchProcessEnvAndCliOverride) {
+    struct EnvGuard {
+        bool hadPrev = false;
+        std::string prev;
+        EnvGuard() {
+            if (const char* v = std::getenv("AUTOC_ALLOW_S3_FETCH")) {
+                hadPrev = true;
+                prev = v;
+            }
+            autoc::resetDmpCacheAllowS3FetchOverride();
+        }
+        ~EnvGuard() {
+            autoc::resetDmpCacheAllowS3FetchOverride();
+            if (hadPrev) {
+                ::setenv("AUTOC_ALLOW_S3_FETCH", prev.c_str(), 1);
+            } else {
+                ::unsetenv("AUTOC_ALLOW_S3_FETCH");
+            }
+        }
+    } guard;
+
+    ::unsetenv("AUTOC_ALLOW_S3_FETCH");
+    EXPECT_FALSE(autoc::dmpCacheAllowS3Fetch());
+
+    ::setenv("AUTOC_ALLOW_S3_FETCH", "1", 1);
+    EXPECT_TRUE(autoc::dmpCacheAllowS3Fetch());
+
+    ::setenv("AUTOC_ALLOW_S3_FETCH", "0", 1);
+    EXPECT_FALSE(autoc::dmpCacheAllowS3Fetch());
+
+    autoc::setDmpCacheAllowS3Fetch(true);
+    EXPECT_TRUE(autoc::dmpCacheAllowS3Fetch());
+
+    ::setenv("AUTOC_ALLOW_S3_FETCH", "1", 1);
+    autoc::setDmpCacheAllowS3Fetch(false);
+    EXPECT_FALSE(autoc::dmpCacheAllowS3Fetch());
+
+    autoc::resetDmpCacheAllowS3FetchOverride();
+    EXPECT_TRUE(autoc::dmpCacheAllowS3Fetch());
+}
+
+TEST_F(DmpCache, InitUnsetCreatesDefaultTmpSubdir) {
+    std::ostringstream log;
+    const auto c = autoc::dmpCacheInitFromEnvValue(nullptr, log);
+    EXPECT_TRUE(c.enabled());
+    EXPECT_EQ(c.dir, autoc::kDefaultDmpCacheDir);
+    EXPECT_TRUE(fs::is_directory(c.dir));
+    EXPECT_NE(log.str().find(autoc::kDefaultDmpCacheDir), std::string::npos) << log.str();
+    EXPECT_NE(log.str().find("(default)"), std::string::npos) << log.str();
+}
+
+TEST_F(DmpCache, InitExplicitOverrideCreatesCustomDir) {
+    const fs::path customDir = root / "custom-override" / "nested";
+    ASSERT_FALSE(fs::exists(customDir));
+    std::ostringstream log;
+    const auto c = autoc::dmpCacheInitFromEnvValue(customDir.c_str(), log);
+    EXPECT_TRUE(c.enabled());
+    EXPECT_EQ(c.dir, customDir.string());
+    EXPECT_TRUE(fs::is_directory(customDir));
+    EXPECT_NE(log.str().find(customDir.string()), std::string::npos) << log.str();
+    EXPECT_EQ(log.str().find("(default)"), std::string::npos) << log.str();
+}
+
+TEST_F(DmpCache, InitExplicitDisableCreatesNothing) {
+    for (const char* v : {"", "0", "off"}) {
+        std::ostringstream log;
+        const auto c = autoc::dmpCacheInitFromEnvValue(v, log);
+        EXPECT_FALSE(c.enabled());
+        EXPECT_NE(log.str().find("disabled"), std::string::npos) << log.str();
+    }
+    EXPECT_FALSE(fs::exists(cfg.dir));
+}
+
+TEST_F(DmpCache, InitUncreatableDirThrowsNamingPath) {
+    const fs::path regularFile = root / "a-regular-file";
+    spit(regularFile, "x");
+    const fs::path underFile = regularFile / "cache";
+
+    for (const fs::path& bad : {underFile, regularFile}) {
+        std::ostringstream log;
+        try {
+            autoc::dmpCacheInitFromEnvValue(bad.c_str(), log);
+            FAIL() << "expected throw for uncreatable dir: " << bad;
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find(bad.string()), std::string::npos) << e.what();
+        }
+    }
 }
 
 TEST_F(DmpCache, PathIsDirBucketKey) {
     EXPECT_EQ(autoc::dmpCachePath(cfg, bucket, key), cfg.dir + "/" + bucket + "/" + key);
 }
 
-TEST_F(DmpCache, MissFetchesOnceFillsThenHits) {
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher()), blob);
+TEST_F(DmpCache, CacheHitSucceedsWhenS3FetchDisallowed) {
+    autoc::dmpCacheStore(cfg, bucket, key, raw);
+    std::ostringstream log;
+    ASSERT_FALSE(cfg.allowS3Fetch);
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher(), log), blob);
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(log.str().empty()) << "cache hit should not log S3 GET: " << log.str();
+}
+
+TEST_F(DmpCache, CacheMissFailsFastWhenS3FetchDisallowed) {
+    const fs::path expectedPath = autoc::dmpCachePath(cfg, bucket, key);
+    std::ostringstream log;
+    ASSERT_FALSE(cfg.allowS3Fetch);
+    try {
+        autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher(), log);
+        FAIL() << "expected DmpCacheMissError on cache miss with allowS3Fetch=false";
+    } catch (const autoc::DmpCacheMissError& e) {
+        const std::string msg(e.what());
+        EXPECT_NE(msg.find(expectedPath.string()), std::string::npos) << msg;
+        EXPECT_NE(msg.find("s3://" + bucket + "/" + key), std::string::npos) << msg;
+        EXPECT_NE(msg.find("--allow-s3-fetch"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("AUTOC_ALLOW_S3_FETCH=1"), std::string::npos) << msg;
+    }
+    EXPECT_EQ(calls, 0);
+    EXPECT_FALSE(fs::exists(expectedPath));
+    EXPECT_TRUE(log.str().empty()) << log.str();
+}
+
+TEST_F(DmpCache, MissAllowedLogsToStderrAndPopulatesCacheThenHits) {
+    std::ostringstream log;
+    const auto allowCfg = cfgAllowingS3();
+    EXPECT_EQ(autoc::dmpFetchBlobCached(allowCfg, bucket, key, fetcher(), log), blob);
     EXPECT_EQ(calls, 1);
     const fs::path p = autoc::dmpCachePath(cfg, bucket, key);
     ASSERT_TRUE(fs::exists(p));
     EXPECT_EQ(slurp(p), raw);  // the cache holds the COMPRESSED bytes, exactly as in S3
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher()), blob);
+    EXPECT_NE(log.str().find("[dmp-cache] MISS -> S3 GET s3://" + bucket + "/" + key),
+              std::string::npos) << log.str();
+    EXPECT_NE(log.str().find(p.string()), std::string::npos) << log.str();
+
+    // Subsequent read succeeds even with allowS3Fetch=false and logs nothing.
+    std::ostringstream hitLog;
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher(), hitLog), blob);
     EXPECT_EQ(calls, 1);  // second read is local
+    EXPECT_TRUE(hitLog.str().empty()) << hitLog.str();
 }
 
 TEST_F(DmpCache, NoTmpFileLeftAfterFill) {
-    autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher());
+    std::ostringstream log;
+    autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, key, fetcher(), log);
     const fs::path dir = fs::path(autoc::dmpCachePath(cfg, bucket, key)).parent_path();
     int entries = 0;
     for (const auto& e : fs::directory_iterator(dir)) {
@@ -161,15 +325,17 @@ TEST_F(DmpCache, NoTmpFileLeftAfterFill) {
 TEST_F(DmpCache, StrayPartialTmpIsNeverRead) {
     const fs::path p = autoc::dmpCachePath(cfg, bucket, key);
     spit(p.string() + ".tmp.999", "partial-garbage");
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher()), blob);
+    std::ostringstream log;
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, key, fetcher(), log), blob);
     EXPECT_EQ(calls, 1);  // a miss: the tmp file is not the entry
 }
 
 TEST_F(DmpCache, CorruptEntryThrowsNamingPathWithoutRefetch) {
     const fs::path p = autoc::dmpCachePath(cfg, bucket, key);
     spit(p, "not-a-zstd-frame");
+    std::ostringstream log;
     try {
-        autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher());
+        autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, key, fetcher(), log);
         FAIL() << "expected a throw on a corrupt cache entry";
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find(p.string()), std::string::npos) << e.what();
@@ -180,33 +346,56 @@ TEST_F(DmpCache, CorruptEntryThrowsNamingPathWithoutRefetch) {
 TEST_F(DmpCache, UnwritableCacheThrowsNamingPath) {
     spit(root / "a-regular-file", "x");
     cfg.dir = (root / "a-regular-file" / "cache").string();  // a dir under a file: cannot be created
+    std::ostringstream log;
     try {
-        autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher());
+        autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, key, fetcher(), log);
         FAIL() << "expected a throw when the cache cannot be written";
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find(cfg.dir), std::string::npos) << e.what();
     }
 }
 
-TEST_F(DmpCache, DisabledAlwaysFetchesAndWritesNothing) {
+TEST_F(DmpCache, DisabledFailsFastWhenS3FetchDisallowed) {
     const autoc::DmpCacheConfig off{};
-    EXPECT_EQ(autoc::dmpFetchBlobCached(off, bucket, key, fetcher()), blob);
-    EXPECT_EQ(autoc::dmpFetchBlobCached(off, bucket, key, fetcher()), blob);
+    std::ostringstream log;
+    try {
+        autoc::dmpFetchBlobCached(off, bucket, key, fetcher(), log);
+        FAIL() << "expected DmpCacheMissError when cache disabled and allowS3Fetch=false";
+    } catch (const autoc::DmpCacheMissError& e) {
+        const std::string msg(e.what());
+        EXPECT_NE(msg.find("s3://" + bucket + "/" + key), std::string::npos) << msg;
+        EXPECT_NE(msg.find("--allow-s3-fetch"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("AUTOC_ALLOW_S3_FETCH=1"), std::string::npos) << msg;
+    }
+    EXPECT_EQ(calls, 0);
+}
+
+TEST_F(DmpCache, DisabledAlwaysFetchesLogsAndWritesNothingWhenAllowed) {
+    autoc::DmpCacheConfig off{};
+    off.allowS3Fetch = true;
+    std::ostringstream log;
+    EXPECT_EQ(autoc::dmpFetchBlobCached(off, bucket, key, fetcher(), log), blob);
+    EXPECT_EQ(autoc::dmpFetchBlobCached(off, bucket, key, fetcher(), log), blob);
     EXPECT_EQ(calls, 2);
     EXPECT_FALSE(fs::exists(cfg.dir));
+    EXPECT_NE(log.str().find("[dmp-cache] DISABLED -> S3 GET s3://" + bucket + "/" + key),
+              std::string::npos) << log.str();
 }
 
 TEST_F(DmpCache, LegacyUncompressedKeyIsStoredAsIs) {
     const std::string legacyKey = "autoc-1/gen9990.dmp";
     raw = blob;  // a legacy .dmp is stored and served uncompressed
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, legacyKey, fetcher()), blob);
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, legacyKey, fetcher()), blob);
+    std::ostringstream log;
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, legacyKey, fetcher(), log), blob);
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, legacyKey, fetcher(), log), blob);
     EXPECT_EQ(calls, 1);
 }
 
 TEST_F(DmpCache, CorruptS3ObjectIsNotCached) {
     raw = "not-a-zstd-frame";  // a bad object in the archive must not poison the cache
-    EXPECT_THROW(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher()), std::runtime_error);
+    std::ostringstream log;
+    EXPECT_THROW(autoc::dmpFetchBlobCached(cfgAllowingS3(), bucket, key, fetcher(), log),
+                 std::runtime_error);
     EXPECT_FALSE(fs::exists(autoc::dmpCachePath(cfg, bucket, key)));
 }
 
@@ -217,7 +406,8 @@ TEST_F(DmpCache, StoreWritesEntryAndFetchThenHits) {
     const fs::path p = autoc::dmpCachePath(cfg, bucket, key);
     ASSERT_TRUE(fs::exists(p));
     EXPECT_EQ(slurp(p), raw);
-    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher()), blob);
+    std::ostringstream log;
+    EXPECT_EQ(autoc::dmpFetchBlobCached(cfg, bucket, key, fetcher(), log), blob);
     EXPECT_EQ(calls, 0);  // a run's own dmps never leave the archive again
     int entries = 0;
     for (const auto& e : fs::directory_iterator(p.parent_path())) { ++entries; (void)e; }

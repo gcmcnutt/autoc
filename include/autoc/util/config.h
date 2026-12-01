@@ -2,11 +2,13 @@
 #define CONFIG_MANAGER_H
 
 #include <string>
+#include <vector>
 #include <iostream>
 #include <memory>
 #include <cstdint>
 
 #include "autoc/eval/aircraft_state.h"  // SIM_TIME_STEP_MSEC (cadence master)
+#include "autoc/eval/beacon_config.h"   // kBeaconMountY (F-07 default pin)
 
 // Forward declarations
 namespace Aws { namespace S3 { class S3Client; } }
@@ -343,10 +345,10 @@ struct AutocConfig {
     int beaconLeftWavelengthNm = 850;
     int beaconRightWavelengthNm = 940;
     double beaconLeftMountX = 0.0;
-    double beaconLeftMountY = -0.45;        // left wingtip (body -y)
+    double beaconLeftMountY = -0.386;       // left wingtip (body -y); matches -kBeaconMountY (beacon_config.h)
     double beaconLeftMountZ = 0.0;
     double beaconRightMountX = 0.0;
-    double beaconRightMountY = +0.45;       // right wingtip (body +y)
+    double beaconRightMountY = +0.386;      // right wingtip (body +y); matches +kBeaconMountY (beacon_config.h)
     double beaconRightMountZ = 0.0;
 
     // === 032 PHASE 1 — DERIVED PERCEPTUAL FEATURES =====================
@@ -623,6 +625,15 @@ struct AutocConfig {
 // Split out of ConfigManager::initialize() so it is reachable from a test
 // without the exit(1) that follows it in production (T007).
 void reportIniParseError(const std::string& filename, int error, std::ostream& out);
+
+// 045 config hygiene — scan `filename` through inih and return any keys not in
+// AUTOC_CONFIG_FIELDS (case-insensitive, matching INIReader::MakeKey) or placed
+// inside an unexpected [section]. Empty vector means all keys are known.
+// Split out of ConfigManager::initialize() so tests can call it without exit(1).
+std::vector<std::string> findUnknownIniKeys(const std::string& filename);
+
+// 045 F-07 — AccelScaleG in .ini must match compile-time kAccelScale_g (nn_inputs.h).
+bool accelScaleGValid(double accelScaleG);
 
 // 044 FR-011 — EvalVariationScale is -1 (use the weights file's stored scale)
 // or a strength in [0, 1]; anything else (incl. NaN) is a startup error.

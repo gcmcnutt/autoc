@@ -163,10 +163,9 @@ PerceptionTickResult projectPerceptionTick(const AircraftState& chase,
 
 void applyCameraVariation(TickRuleConfig& cfg, const CameraDeltas& draw) {
     // Alignment error is a rotation of the camera about its own axes, applied
-    // ON TOP of the nominal mount orientation. Order is roll (about the optical
-    // axis, body +x) then pitch then yaw — an intrinsic sequence, so a mount
-    // that is both cocked and rolled composes the way a physically misglued
-    // bracket would rather than in some arbitrary global order.
+    // ON TOP of the nominal mount orientation. Composed right-to-left in
+    // aerospace ZYX intrinsic order (yaw * pitch * roll, i.e., intrinsic yaw
+    // about +z, then pitch about +y, then roll about the optical axis +x).
     constexpr gp_scalar kDeg = static_cast<gp_scalar>(3.14159265358979323846 / 180.0);
     const gp_quat roll(Eigen::AngleAxis<gp_scalar>(draw.rollDeg * kDeg,
                                                    gp_vec3::UnitX()));

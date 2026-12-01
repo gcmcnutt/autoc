@@ -42,7 +42,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[flightlog::kNum
                        const float pos[3], const float vel[3], const float rabbit[3],
                        bool recurrent_reset, int8_t path_index,
                        const uint16_t rc_sent[3], bool state_valid,
-                       float step_score);
+                       float step_score, uint32_t inav_timestamp_us,
+                       uint32_t status_flags);
 
 // Span end: caller fills the loopStats/pipeline fields; this layer stamps
 // type/span bookkeeping + the ticks_logged/ticks_dropped counters and writes.

@@ -8,6 +8,8 @@
 // any bucket. The `tracker-` run-id prefix (T033) is retired.
 
 #include <functional>
+#include <iosfwd>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -58,21 +60,59 @@ std::vector<std::string> listRunGenKeys(const Aws::S3::S3Client& s3, const std::
 // A read-through cache in front of the archive, so reports on the training box
 // stop re-downloading dmps (S3 egress). S3 stays the record. An entry holds the
 // bytes exactly as stored in S3 (compressed for ".zst" keys) at
-// <dir>/<bucket>/<key>. Enabled only by AUTOC_DMP_CACHE. A cache that cannot be
-// written, or an entry that fails to inflate, throws naming the path; there is
-// no silent fall-back to S3 (Constitution VII). Keys are unique per run + gen
-// and never rewritten, so there is no invalidation.
+// <dir>/<bucket>/<key>. When AUTOC_DMP_CACHE is unset, defaults to a created
+// /tmp subdir (kDefaultDmpCacheDir, matching /tmp/crrcsim so it cleans on
+// reboot). Set AUTOC_DMP_CACHE=<dir> for a custom/persistent path, or set it
+// to "", "0", "off", "false", or "none" (case-insensitive) to explicitly
+// disable caching. A cache that cannot be created/written, or an entry that
+// fails to inflate, throws naming the path; there is no silent fall-back to S3
+// (Constitution VII). Keys are unique per run + gen and never rewritten, so
+// there is no invalidation.
+inline constexpr const char* kDefaultDmpCacheDir = "/tmp/autoc-dmp-cache";
+
+// Thrown by dmpFetchBlobCached() / s3GetDmpBlob() when an object is not in the
+// local cache (or caching is disabled) and AWS S3 fetch is not explicitly
+// allowed (--allow-s3-fetch or AUTOC_ALLOW_S3_FETCH=1). Subclasses
+// std::runtime_error so existing catch sites work unchanged while loop-skipping
+// callers (e.g. dmp-dump --run-summary) can rethrow to fail fast.
+class DmpCacheMissError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 struct DmpCacheConfig {
-    std::string dir;  // empty ⇒ disabled ({} is the "off" value)
+    std::string dir;            // empty ⇒ disabled ({} is the "off" value)
+    bool allowS3Fetch = false;  // false ⇒ fail-fast on miss (never silently hit AWS S3)
     bool enabled() const { return !dir.empty(); }
 };
 
-// Parse the value of AUTOC_DMP_CACHE: nullptr or "" ⇒ disabled.
+// Parse the value of AUTOC_ALLOW_S3_FETCH:
+//   - "1", "true", "yes", "on" (case-insensitive) ⇒ true
+//   - nullptr, "", "0", "false", "no", "off", or anything else ⇒ false (fail-fast default)
+bool dmpCacheAllowS3FetchFromEnvValue(const char* value);
+
+// Process-wide S3 fetch gate for dmp reads (CLI --allow-s3-fetch sets true).
+// When no programmatic override is set, falls back to AUTOC_ALLOW_S3_FETCH env
+// (default false = fail-fast on cache miss).
+void setDmpCacheAllowS3Fetch(bool allow);
+void resetDmpCacheAllowS3FetchOverride();
+bool dmpCacheAllowS3Fetch();
+
+// Parse the value of AUTOC_DMP_CACHE:
+//   - nullptr (unset)                        ⇒ enabled at kDefaultDmpCacheDir
+//   - "", "0", "off", "false", "none" (ci)   ⇒ disabled (dir empty)
+//   - any other path                         ⇒ enabled at that path
 DmpCacheConfig dmpCacheConfigFromEnvValue(const char* value);
 
-// The process-wide config: reads AUTOC_DMP_CACHE once and logs it once to stderr
-// ("dmp cache: <dir>" or "dmp cache: disabled (AUTOC_DMP_CACHE unset)"). stderr,
-// because the reports parse the tools' stdout. A set but uncreatable dir throws.
+// Resolve AUTOC_DMP_CACHE from `value`, ensure the directory exists when
+// enabled (creating it via create_directories, throwing naming the path on
+// error), and log the resolved state once to `log`.
+DmpCacheConfig dmpCacheInitFromEnvValue(const char* value, std::ostream& log);
+
+// The process-wide config: reads AUTOC_DMP_CACHE once via
+// dmpCacheInitFromEnvValue() and logs it once to stderr ("dmp cache: <dir>",
+// "dmp cache: /tmp/autoc-dmp-cache (default)", or "dmp cache: disabled (...)").
+// stderr, because the reports parse the tools' stdout. An uncreatable dir throws.
 const DmpCacheConfig& dmpCacheConfigFromEnv();
 
 // <dir>/<bucket>/<key>. Throws on a key that is absolute or contains "..".
@@ -80,13 +120,20 @@ std::string dmpCachePath(const DmpCacheConfig& cfg, const std::string& bucket,
                          const std::string& key);
 
 // Read-through fetch of one dmp, returning the inflated cereal blob.
-// Disabled ⇒ fetchRaw() every time. Hit ⇒ read the entry (corrupt ⇒ throw naming
-// the path; fetchRaw() is not called). Miss ⇒ fetchRaw() once, inflate it (a bad
-// archive object throws and is NOT cached), then store it (tmp + rename) and
-// return it. `fetchRaw` returns the object's bytes as stored in S3.
+// Hit (when enabled) ⇒ read the entry (corrupt ⇒ throw naming the path;
+// fetchRaw() is not called, succeeds even with allowS3Fetch=false).
+// Miss (or cache disabled) ⇒ if !cfg.allowS3Fetch, throw DmpCacheMissError
+// without calling fetchRaw(); if cfg.allowS3Fetch, log a visible S3 GET notice
+// to `log` (stderr by default), call fetchRaw() once, inflate it (a bad archive
+// object throws and is NOT cached), then store it (tmp + rename) when enabled.
+// `fetchRaw` returns the object's bytes as stored in S3.
 std::string dmpFetchBlobCached(const DmpCacheConfig& cfg, const std::string& bucket,
                                const std::string& key,
                                const std::function<std::string()>& fetchRaw);
+std::string dmpFetchBlobCached(const DmpCacheConfig& cfg, const std::string& bucket,
+                               const std::string& key,
+                               const std::function<std::string()>& fetchRaw,
+                               std::ostream& log);
 
 // Write-through: store `raw` (the bytes exactly as just written to S3) as the
 // entry for bucket/key, tmp + rename. Disabled ⇒ no-op. Throws naming the path
@@ -95,7 +142,7 @@ void dmpCacheStore(const DmpCacheConfig& cfg, const std::string& bucket,
                    const std::string& key, const std::string& raw);
 
 // Download bucket/key and return the raw cereal blob, inflating if key ends
-// ".zst" (FR-P09), through the local dmp cache when AUTOC_DMP_CACHE is set (045 F1).
+// ".zst" (FR-P09), through the local dmp cache unless explicitly disabled (045 F1).
 // Fail-loud: throws std::runtime_error on S3 error (read path) and on cache errors.
 std::string s3GetDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,
                          const std::string& key);
@@ -105,9 +152,9 @@ std::string s3GetDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,
 // reap it. Needs IAM s3:PutObject + s3:PutObjectTagging (the tag rides the same
 // PutObject). Fail-loud: throws std::runtime_error on any S3 error — no
 // warn-and-continue (Constitution VII). Milestone runs are re-tagged
-// retain=keep out-of-band. With AUTOC_DMP_CACHE set, the same compressed bytes
-// are then written through to the local cache (045 F1); a cache-write failure
-// after a successful put also throws, naming the path.
+// retain=keep out-of-band. Unless the local cache is explicitly disabled, the
+// same compressed bytes are then written through to the local cache (045 F1); a
+// cache-write failure after a successful put also throws, naming the path.
 void s3PutDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,
                   const std::string& key, const std::string& blob);
 

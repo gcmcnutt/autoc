@@ -1,37 +1,24 @@
 ---
-description: "Task list for 045 — M2 tracking: navigation integrity, a re-fly, then a perfect-signal M2 run"
+description: "Task list for 045 — M1 platform cleanup, sim-real parity, safety, calibration & fresh M1 baseline (M2 moved to 046)"
 ---
 
-# Tasks: 045 — M2 tracking: navigation integrity, a re-fly, then a perfect-signal M2 estimate
+# Tasks: 045 — M1 Platform Cleanup, Sim-Real Parity, Safety & Fresh M1 Baseline
 
-**Input**: `specs/045-m2-tracking/`: spec.md (governs; clarified through **2026-11-12**), plan.md (§ Revision 2026-11-12), research.md
-(R1–R19), data-model.md, contracts/, quickstart.md, bench-checklist.md, bench-results-20261111.md.
-**Tests**: required (Constitution I). Code tasks write their tests first and see them fail. Hardware behaviour is proven by bench
-procedures (quickstart.md, bench-checklist.md § H), recorded in `bench-results-YYYYMMDD.md`.
-**Organization**: by user story. ⛔ **Phase order follows spec § Execution order** (0a → 0b → G1 → re-fly → G2 → safety ladder
-alongside the M2 sim phases), not the P1/P2/P3 labels.
-**Revised 2026-11-12 (operator tasks review, spec § Clarifications 2026-11-12):**
-- The companion-side state message v2 / flight log v7 / per-tick fault flags are **deferred**. The blackbox already carries those
-  signals, so US5 is met by the B1 fields plus an offline flag tool. There is no Foundational phase.
-- **The re-fly carries no structural safety change.** The safety work before it is analysis, a bench "before" record and a pilot
-  brief. The changes form a **ladder after the re-fly, one change per step**: bench before and after, then a happy-path flight on
-  that step alone, then the next step. The MSP traffic work (R-3) starts with a measurement.
-- The dmp cache goes first and on its own: read-through, then write-through, each checked with a mini run.
-- **The re-fly** (the next test flight) is hardened all-attitude flight, a better blackbox and the improved field download. It flies
-  through attitude with nav dead-reckoning errors present, and should see fewer dropouts with more satellites. **The shadow IMU
-  (US6) comes after it.** The xiao is left alone for the re-fly. With the TX link up, RC9 off makes INAV take over whatever the
-  xiao does (verified in source: research R8).
-
-⛔ **The first implementation pass ends at G2 (T068).** US6 and the safety ladder follow the re-fly at their own pace, each
-structural change on its own flight. Phases
-11–13 (US8–US10) are written at readiness level and are re-generated after the post-G2 `/speckit.plan` revision. US11 (phase 5)
-is outside this pass.
+**Input**: `specs/045-m2-tracking/`: spec.md (governs; rescoped **2026-11-30**), `coordinate-audit.md`, plan.md (§ Revision 2026-11-30), research.md
+(R1–R19), data-model.md, contracts/, quickstart.md, bench-checklist.md, bench-results-20261111.md, bench-results-20261113.md, bench-results-20261118.md.
+**Tests**: required (Constitution I & **2026-11-30 Mars Climate Orbiter rule**). Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test proving BOTH sign and physical magnitude, and every hardware-facing tweak MUST pass an explicit bench verification check before flight (`T105`, `T110`, `docs/COORDINATE_CONVENTIONS.md` §10, `bench-checklist.md` § H).
+**Organization**: by user story. ⛔ **Phase order follows spec § Execution order** (0a → 0b/Article 1 cal → 0c parity/safety/config sweep → bench verification & fresh M1 800-gen bake → staged acceptance flights), not the P1/P2/P3 labels.
+**Rescoped 2026-11-30 (post-audit, spec § Clarifications 2026-11-30):**
+- Completed Phase 0 history (US1 cache, US2 BLE v2 + USB dump, US3 drift report, US4 accel/board cal, US5 offline blackbox flags, US7-A safety before-record & pilot brief) is preserved intact below.
+- Remaining Article 1 hardware calibrations (gyro scale T037, **F-02 external QMC5883 compass alignment** T038, outdoor GNSS/mag cal T043–T044, mount/EMI T039–T042, blackbox rate/sat-block T051/T054, `inav-hb1.cfg` writeback T049) stay strictly **BEFORE flight**.
+- Phases 11–13 are rescoped to the **2026-11-30 M1 parity/config/doc sweep (US8)**, **INAV/Xiao safety hardening + flight log v7 (US9)**, and **fresh parity-verified M1 800-gen baseline bake + acceptance flight (US10)**.
+- ➡️ **All M2 tracking phases (former US8–US11: camera model, `TrackerSignalMode=PERFECT`, sim-only M2 bake, realistic signal) moved cleanly to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md).**
 
 ## Format: `[ID] [P?] [Story] Description`
 
 - **[P]**: can run in parallel (different files, no dependency on an incomplete task)
 - **[Story]**: US1 dmp cache · US2 BLE download · US3 drift report · US4 INAV config + role · US5 fault visibility (blackbox) ·
-  US6 shadow frame · US7 safety prep + re-fly + safety ladder · US8 camera · US9 perfect-signal sim · US10 M2 run
+  US6 shadow frame · US7 safety prep + re-fly + safety ladder · US8 M1 parity/config/doc sweep · US9 INAV/Xiao safety + log v7 · US10 fresh M1 baseline bake + flight
 - **(operator)**: needs the operator: the article, a flash, an FC write, a flight, `rebuild-perf.sh` or the regression gate.
   Everything else can be done at the desk.
 
@@ -289,9 +276,9 @@ reviewable against the configuration of record.
 - [ ] T037 [US4] (operator) [USB] C5: the gyro scale factor, from 10 turns per axis on a jig with the blackbox at denom 1–2,
   through `cal_verify.py`. Record it per axis in `config-changeset-art1.md` and in the R4 budget. Above 0.5 % ⇒ noted (INAV cannot
   correct it)
-- [ ] T038 [US4] (operator) [USB] C6 + FR-008a. On the level reference, measure the back-tilt of the FC panel and of the GPS panel,
-  and confirm the module's arrow points forward. Set `align_mag_roll/pitch/yaw` from the measured GPS tilt (CW270FLIP + tilt,
-  research R19) with `inav_cli_apply.py` and read it back. Row in `config-changeset-art1.md`. This must precede T044: calibrating a
+- [ ] T038 [US4] (operator) [USB] **⛔ PRE-FLIGHT GATE [Audit F-02]** C6 + FR-008a. On the level reference, measure the back-tilt of the FC panel and of the GPS panel,
+  and confirm the module's arrow points forward. Set **non-zero** `align_mag_roll/pitch/yaw` from the measured GPS tilt (CW270FLIP + tilt,
+  research R19; per `coordinate-audit.md` F-02, leaving all three `0` leaves `useExternal = false` and double-applies board alignment `1700/0/900` to the external QMC5883!) with `inav_cli_apply.py` and read it back. Verify bench heading across N/E/S/W and ±30° roll/pitch tilts (`COORDINATE_CONVENTIONS.md` §10 #5). Row in `config-changeset-art1.md`. **Must precede T044**: calibrating a
   mis-aligned compass bakes the error in
 - [ ] T039 [US4] (operator) [USB] C7: photograph the xiao board in the airframe and record its axes relative to the aircraft in
   `bench-results-YYYYMMDD.md` (feeds US6)
@@ -642,86 +629,101 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L8, L9: INAV fork changes, each its own step
 
-- [ ] T096 [US7] L8 (R-7) in `~/inav` branch `autoc`: never evaluate non-MSP bytes (`reboot_character`, CLI `#`) on the
-  companion's UART, even while disarmed (`src/main/fc/fc_tasks.c:113`; `src/main/msp/msp_serial.c` ~lines 425–447 and 478). Add a
-  per-port setting in `src/main/fc/settings.yaml`, set to the xiao's UART (from the A6 `serial` capture). The USB VCP keeps today's
-  behaviour. Build `MATEKF722MINI`, `HGLRCF722LITE`, `MAMBAF722_2022A`. (operator) Flash (GPS disconnected), re-apply the change set
-  and read it back, run the bench check (disarmed: a stray `R` on the companion UART does nothing; USB CLI still works), then fly
-  and write the note
-- [ ] T097 [US7] L9 (R-4) in `~/inav`, a flight-controller watchdog:
-  - enable `HAL_IWDG_MODULE_ENABLED` (`src/main/target/stm32f7xx_hal_conf.h:67`);
-  - start the IWDG at the end of init (`src/main/fc/fc_init.c`) and refresh it from the scheduler's main loop
-    (`src/main/scheduler/scheduler.c`), never from an ISR;
-  - measure the worst-case blocking time of `save` (config flash sector erase) and of blackbox erase on the bench first. Either
-    refresh around them or choose a timeout above it;
-  - report an IWDG reset reason at boot (`status`);
-  - add a bench-only CLI hang command behind a build flag.
-
-  Build the three targets and the bench-hook variant
-- [ ] T098 [US7] (operator) L9 after record (H4: a forced hang resets with the motor off; arming blockers after the reset), then
-  flash the flight build, fly, and write the note
+- [ ] T096 [US7] L8 (R-7) in `~/inav` branch `autoc`: simplified 1-file `src/main/msp/msp_serial.c` — unconditionally skip
+  non-MSP bytes (`reboot_character`, CLI `#`) on hardware UARTs (`SERIAL_PORT_USART1..SERIAL_PORT_USART8`), even while disarmed.
+  Zero `PG_SERIAL_CONFIG` / CLI / EEPROM changes; `SERIAL_PORT_USB_VCP` and softserial retain normal CLI/bootloader behaviour
+  (aligns with INAV 9 removing `reboot_character`). Build `MATEKF722MINI`, `HGLRCF722LITE`, `MAMBAF722_2022A`. (operator) Flash
+  (GPS disconnected), re-apply the change set and read it back, run the bench check (disarmed: a stray `R` on the companion UART
+  does nothing; USB CLI still works), then fly and write the note
+- [~] T097 [US7] *(REVERTED / DEFERRED 2026-11-30)* L9 (R-4) INAV STM32F7 IWDG watchdog: reverted due to concrete false-reboot
+  hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro
+  recal; upstream INAV 8/9/10 intentionally omits IWDG; watchdog lives on Xiao L6 only). See `specs/BACKLOG.md`
+- [~] T098 [US7] *(DEFERRED with T097, 2026-11-30)* L9 after record & flight — skipped while INAV IWDG is deferred
 - [ ] T099 [US7] Close the ladder: `fault-timelines.md` gets the after column for every step flown, `pilot-brief.md` matches the
   firmware and configuration of record, and MANIFEST § Safety ladder lists each step with its flight
 
 ---
 
-## Phase 11: User Story 8: camera model and variations reflect the field measurements (P2, phase 2) ⛔ after G2, readiness level
+## Phase 11: User Story 8: M1 Sim-to-Real Parity, Config Hygiene, Entry Dither & Doc Sweep *(rescoped 2026-11-30, phase 0c)*
 
-- [ ] T100 [US8] Test first. Update `tests/camera_variation_tests.cc` / `tests/beacon_projection_tests.cc` so the projection reads
-  one camera definition. Consolidate `CameraDegPerPixel` (five definitions today, research R12) into
-  `include/autoc/eval/camera_config.h`
-- [ ] T101 [US8] The camera parameter record, `specs/045-m2-tracking/camera-record.md` (data-model). Every simulator camera value
-  and every 040 variation (boresight σ 4°, roll σ 4°, mount translation σ 2 / 4 / 1.2 mm, wing thickness 0.8 mm, ambient, the
-  ideal-projection lens model), each with source, class (M / D / A / provisional), fate (kept / updated / added / deferred) and
-  phase (4 geometry / 5 signal), from `specs/042-camera-physics/README.md` and `specs/031-beacon-camera/bench-journal.md`. None of
-  the previous lens's values remain (AS1)
-- [ ] T102 [US8] Land the field-measured lens values in `include/autoc/eval/camera_config.h`, `autoc-tracker.ini` and
-  `autoc-eval-tracker.ini`. Mark unmeasured values provisional, with their source (AS4)
-- [ ] T103 [P] [US8] Record the signal measurements, with sources, for phase 5 (FR-020). Write the model gap list for the hardware
-  side in `specs/045-m2-tracking/camera-gaps.md`. The R12 gaps: 100 m range vs locks at 4.5–12.5 m, the ambient knee, the 1.56 mm
-  lens, warm relock, rotation-rate lock loss, the filter FWHM, prop attenuation computed but unused
-- [ ] T104 [US8] Replay a recorded field geometry through the simulator and compare it with the recorded detections, within the
-  measurement's stated uncertainty (US8 independent test). G3 in MANIFEST
+> ➡️ *Former Phase 11–13 M2 tasks (camera model, `TrackerSignalMode=PERFECT`, FR-022 input audit, sim-only M2 bake, realistic signal) moved cleanly to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md) on 2026-11-30.*
 
-## Phase 12: User Story 9: perfect-signal M2 sim with usable inputs (P2, phase 3) ⛔ after G2
+**Goal**: Close all M1 sim-real parity, config hygiene, entry dither, renderer/protocol, and documentation findings from [`coordinate-audit.md`](coordinate-audit.md), with an automated sign + magnitude unit/sim cross-check test for every coordinate/sign/unit/polarity tweak (Mars Climate Orbiter rule).
 
-- [ ] T105 [US9] Test first. In `tests/signal_model_tests.cc` / `tests/acquisition_state_tests.cc`: in PERFECT mode every visible
-  beacon is TRACKING, q = 9, no CDMA penalty, CEP 0.02; FOV, behind-camera, obstruction and shared-element still apply (AS2); the
-  emission-darkness gate and the 100 m cutoff are off. In `tests/contract_tracker_config_tests.cc`: a missing `TrackerSignalMode`
-  fails at startup
-- [ ] T106 [US9] Implement it (research R13):
-  - a `TrackerSignalMode = PERFECT | REALISTIC` X-macro in `include/autoc/util/config.h`, with no default;
-  - a `TickRuleConfig` field, and the branch in the `refine` lambda in `src/eval/tracker_tick_rule.cc` (~lines 82–118);
-  - the signal gates at `camera_projection.cc:128` and `:139` skipped in PERFECT;
-  - the WorkerInit field (`src/autoc.cc`, `crrcsim/.../crrcsim_tracker_helper.cpp`) and the startup log line;
-  - the mode recorded in the as-run ini, **not in the dmp**. `src/eval/source_dmp_loader.cc` deserializes the whole `EvalResults`
-    with cereal, so a schema change would orphan the `retain=keep` 044-t1 source that T107 points at (FR-026). Any later dmp schema
-    change needs a source-extraction task first;
-  - new sim code uses `gp_scalar`, with `// raw-ok:` annotations at byte-format boundaries (Constitution VI)
-- [ ] T107 [US9] Repoint `autoc-tracker.ini:39` and `autoc-eval-tracker.ini:62` to 044-t1 g800
-  (`autoc-9223370244339188361-2026-10-20T16:59:47.446Z/gen9200.dmp.zst`). Check the path × wind table matches 1:1 under
-  `TrackerChaseUseSourceScenarioSeed = 1`. The 041 hand-over items (predictor head, 7 ↔ 3 topology, innovation channels) are
-  decided in the post-G2 plan
-- [ ] T108 [P] [US9] `specs/045-m2-tracking/input_domain.py` (+ a fixture test): spread, bounds and fraction at a bound for every
-  input, from `dmp-dump --csv-only` (044-t1), `flightlog_decode.py -o` (11-08) and the smoke. Change a constant only for a
-  saturated or dead input (FR-022). If a shared M1 input changes, re-evaluate the M1 source and g800 before either is used (spec
-  edge case)
-- [ ] T109 [US9] Create `autoc-basic-m2.ini`, the smoke (PERFECT, perfect navigation state)
-- [ ] T110 [US9] (operator) Clean `rebuild-perf.sh` and the regression gate (FR-025, Constitution IX). Then `scripts/train.sh
-  autoc-basic-m2.ini logs/autoc-045-t1-m2-smoke.log`. G4 = SC-009: no crash or schema failure, the log states PERFECT, and every
-  tracker input is invested
+- [ ] T100 [P] [US8] **CRRCSim & ACRO controller parity** (`crrcsim/`, `include/autoc/control/inav_fw_rate.h`, `include/autoc/autoc.h`, `include/autoc/eval/scenario_meta_apply.h`):
+  - **F-10**: Move 25 Hz PT1 gyro filter upstream of P/I/D in `inav_fw_rate.h` / `cntrl_inavfwrate.cpp` so setpoint steps are unfiltered and D/I match INAV's 25 Hz PT1 lag; fix stale `maxRate` default (`120 → 240`) and `hb1_streamer.xml` comments;
+  - **F-09**: Model elevon `smix ±100` saturation (`left = clamp(elev+ail, -0.5, 0.5)`, `right = clamp(elev-ail, -0.5, 0.5)`) in `cntrl_inavfwrate.cpp`;
+  - **F-08**: Match INAV's `min_check=1100` / `motorstop_on_low=ON` / `throttle_idle=5%` throttle curve (`thr < -0.80 → 0.0`, else `0.05 + 0.95*(thr+0.80)/1.80`) in `inputdev_autoc.cpp`, and fix `craftThrustTau` in `fdm_larcsim.cpp` to apply a 1st-order thrust/throttle lag;
+  - **F-03**: Wire all 12 dead `Global::craftImuMisalign*`, `craftGyroScale*`, `craftAccelScale*`, `craftAccelBias*` globals into `rawImuSample()` AND the ACRO gyro feed;
+  - **F-05**: Fix inverted `entryNorthOffset` (`posX += Global::entryNorthOffset`) and `entryAltOffset` (`Altitude -= Global::entryAltOffset`) in `crrc_main.cpp`, removing the compensating minus sign in `inputdev_autoc.cpp`;
+  - **F-06**: Remove duplicate `* M_TO_FT` on arena thermal wind drift in `arena_thermal.cpp` (`wind_vel_ftps`);
+  - **F-07**: Replace stale hardcoded `ENTRY_SAFE_ALT_MIN/MAX (+3/-80)` with arena-derived safe altitude clamps;
+  - **F-11**: Remove hardcoded `CD_stall = 0.05` overwrite in `fdm_larcsim.cpp::initAirplaneState()`;
+  - **F-13c**: Fix 5 ms `a_world`/`q` substep ordering (`autoc_sensor_substep` after `ls_accel()`);
+  - **F-16 / F-17**: Fix `DebugSample` units (`SLUGS_TO_KG`, `FEET_TO_METERS`, `LBF_TO_N`), `capturePhysicsTrace` input arguments (`elevator`, `aileron`), `PidInternals` `360/240` rates, and scenario-reset `inputs->elevator`
+- [ ] T101 [P] [US8] **Config hygiene, `.ini` sync, entry position dither & `inih` hardening** (`autoc*.ini`, `include/autoc/util/config.h`, `src/util/config.cc`, `CMakeLists.txt`, `tests/ini_pair_consistency_tests.cc`, `tests/contract_config_tests.cc`):
+  - **F-04**: Sync all 043/044 craft-variation (`CraftCmQSigma = 0.5`, `CraftClPSigma`, IMU sigmas), wind-envelope, and lexicase keys across all 8 `autoc*.ini` files; update `ini_pair_consistency_tests.cc`;
+  - **Entry position dither** (`BACKLOG.md` § 043 close / patrol-intercept): enable `EntryPositionRadiusSigma = 10.0` (2.5σ = 25 m) and `EntryPositionAltSigma = 5.0` (2.5σ = ±12.5 m) in `autoc.ini`, `autoc-eval.ini`, `autoc-eval-visual.ini`, and tracker INIs (keep `0.0` in `autoc-basic-m1*.ini`);
+  - **F-07**: Fail-loud in `config.cc` if `cfg.accelScaleG != kAccelScale_g`; fix `config.h` default `beaconLeft/RightMountY` to `-0.386 / +0.386`;
+  - **`inih` hardening** (`BACKLOG.md` § config format): audit every `#` across all `.ini` files, keep `LexicaseEpsilonMode = mad` across all `autoc*.ini` (activating MAD now that inline `#` comments strip cleanly), enable `INI_INLINE_COMMENT_PREFIXES ";#"`, fail-loud on unknown `.ini` keys, report parse error line numbers, raise `INI_MAX_LINE` (≥ 2048)
+- [ ] T102 [P] [US8] **Renderer, protocol diagnostics & dead-code cleanup** (`tools/renderer.cc`, `include/autoc/rpc/protocol.h`, `CMakeLists.txt`, dead files):
+  - **F-14**: Negate pitch stick on Xiao log playback (`-(rc_sent[1] - 1500.0f) / 500.0f`), add missing `× kTargetDistScale_m (26)` and `× kClosingRateScale_mps (16)` unscaling in text Xiao loader, populate speed from `AIRSPEED * kCruiseSpeed_mps`, remove stale `M9b` TODO stderr spam, and add **flight log v7** decoding alongside v6;
+  - **F-15**: Replace Eigen `eulerAngles(2,1,0)` in `EvalResults::dump()` (`protocol.h`) with direct Tait-Bryan `[roll, pitch, yaw]` extraction;
+  - Delete unused `include/autoc/math_utils.h`, dead `eval_logger.{h,cc}`, unused `generateVariationsFromGPrand`, and fix wrong-direction helper in `tests/msplink_quat_convention_tests.cc` + stale comments
+- [X] T103 [P] [US8] **Docs, specs & backlog update**:
+  - Rewrite `docs/COORDINATE_CONVENTIONS.md` fixing all 9 audit findings + F-12 (`AIRSPEED` = 3D groundspeed) + exact Ground Verification Protocol signs (§10);
+  - Rescope `specs/045-m2-tracking/{README.md,spec.md,plan.md,tasks.md}`, seed `specs/046-m2-tracking/README.md`, and update `specs/BACKLOG.md` & `AGENTS.md` (including `σ = 40.77 °/s` pitch at `240 °/s`)
+- [ ] T105 [US8] **⛔ Mars Climate Orbiter Automated Sign & Magnitude Verification Gate** (`build/`, `ctest --output-on-failure`):
+  Verify clean build of `autoc`, `crrcsim`, and `tools/renderer` and confirm automated unit/sim cross-check tests PASS asserting **BOTH sign and physical magnitude** for every tweak:
+  - [ ] F-03: IMU misalign / gyro scale / accel scale & bias shift both NN inputs and ACRO gyro feed with exact sign & magnitude;
+  - [ ] F-05: `entryNorthOffset` (+N) and `entryAltOffset` (+Down NED) shift tick-0 `AircraftState::position` with exact NED sign & magnitude;
+  - [ ] F-06: thermal wind drift uses `ft/s` directly (no double `M_TO_FT`);
+  - [ ] F-07: arena-derived `ENTRY_SAFE_ALT` clamps, `AccelScaleG` fail-loud, `beaconMountY ±0.386`;
+  - [ ] F-08: throttle `< -0.80` → `0.0`, `-0.80` → `0.05`, `0.0` → `0.4722`, `+1.0` → `1.0`, plus 1st-order `craftThrustTau` lag;
+  - [ ] F-09: elevon `smix ±100` saturation clipping when `|elev| + |ail| > 0.5`;
+  - [ ] F-10: 25 Hz PT1 gyro filter runs upstream of P/I/D with unfiltered setpoint step;
+  - [ ] F-11: `CD_stall` from XML survives `initAirplaneState()` reset;
+  - [ ] F-13c: `a_world` / `q` substep consistency after `ls_accel()`;
+  - [ ] F-14: Xiao renderer pitch sign negation, 26×/16× text unscaling, and v6/v7 binary decoding;
+  - [ ] F-15: direct Tait-Bryan `[roll, pitch, yaw]` across negative yaw without branch flip;
+  - [ ] `inih`: all 8 `autoc*.ini` files parse clean under unknown-key fail-loud & `;#` inline comments
 
-## Phase 13: User Story 10: simulation-only M2 run (P2, phase 4) ⛔ after G4
+## Phase 12: User Story 9: INAV & Xiao Safety Hardening + Flight Log v7 *(rescoped 2026-11-30, phase 0c / bench-gated)*
 
-- [ ] T111 [US10] (operator) `scripts/train.sh autoc-tracker.ini logs/autoc-045-t2-m2-perfect.log` after the pre-run build gate.
-  It is never flown (FR-023)
-- [ ] T112 [US10] The fixed-evaluation report in `specs/045-m2-tracking/outcome.md`: tracking occupancy, per-step error, reacquire
-  time and crash rate, on the 040/041 definitions; the signal and navigation-state caveats (FR-024, AS2); each provisional camera
-  value named (SC-008, SC-010). Pin the run (Constitution VIII: it is phase 5's comparison baseline, FR-024): tag its dmps
-  `retain=keep` in `autoc-m2`, sample-verify gen 1, the evaluated gen and the last gen, and record the S3 prefix in `outcome.md`
+**Goal**: Eliminate the critical F-01 failsafe truncation bug, implement coded INAV/Xiao safety ladder items and flight log v7 (`timestamp_us` + `status_flags`), compile-verify all embedded targets, and gate every hardware-facing tweak on an explicit bench verification check before flight.
 
-US11 (phase 5, realistic signal) is outside this feature's passes. It starts from T103's record, with T112's run as its
-comparison point.
+- [ ] T106 [P] [US9] **INAV fork (`~/inav` branch `autoc` — 3 tiny files only; compile-check only, NEVER flash without bench sign-off)**:
+  - **F-01**: Replace truncated 32-bit `packBoxModeFlags` in `MSP2_INAV_LOCAL_STATE` (`fc_msp.c`) with deterministic semantic `uint32_t` status flags (`ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, `NAV_POS_VALID`; bit 24 reserved = 0 while L9 IWDG is deferred);
+  - **L8**: Simplified 1-file `msp_serial.c` unconditionally skips non-MSP bytes (`reboot_character`, CLI `#`) on hardware UARTs (`SERIAL_PORT_USART1..SERIAL_PORT_USART8`), zero `PG_SERIAL_CONFIG`/CLI change, USB VCP & softserial unaffected;
+  - **L9 (REVERTED / DEFERRED 2026-11-30)**: STM32F7 IWDG reverted due to false-reboot hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro recal; upstream INAV 8/9/10 omits IWDG; watchdog lives on Xiao L6 only);
+  - **C1**: `mspOverrideInit` recovery window (`rxDataRecoveryPeriod` in `msp_override.c`) audited & deliberately preserved per `c412bfd76` / T057 (load-bearing ~700 ms handoff window primes NN 0.8 s history, matching `EngageDelayMsec = 750`; documented in code comment);
+  - Compile-check `MAMBAF722_2022A`, `MATEKF722MINI`, and `HGLRCF722LITE`
+- [ ] T107 [P] [US9] **Xiao firmware (`xiao/`, `include/autoc/util/inav_quat_convention.h`)**:
+  - **F-01**: Decode deterministic semantic `status_flags` in `MSP.h`, `state.h`, `msplink.cpp` with loud payload-size guard;
+  - **L2 / L3 / L4 / L6**: No armed-reboot re-engage latch (L2), non-finite NN input/output & stale-MSP guard (L3), neutral zero-rate / motor-off stop frames + `stopAutoc` before file close on disarm (L4, `BACKLOG.md` B6), 1 s control-loop watchdog (L6);
+  - **F-13b**: Update `aircraft_state.setOrientation(...)` alongside `setPosition(...)` before `resetHistory()`;
+  - **F-17 & robustness**: Add `-fno-finite-math-only` in `xiao/platformio.ini`; fix BLE `while (1);` boot hang (`bluetooth.cpp:186`); sync `embedded_pathgen_selector.h` 0.05 rad loop step; fix swapped `(roll, pitch)` comment in `flight_log_format.h` and false reflection comment in `inav_quat_convention.h`;
+  - **F-09 bench parity**: Update `xiao/inav-bench.cfg` `smix` weights `±50 → ±100` to match `inav-hb1.cfg` (do NOT touch `inav-hb1.cfg` hardware cal values!)
+- [ ] T108 [US9] **Flight log v7 (`inav_timestamp_us` + semantic `status_flags`)**:
+  Bump `xiao/include/flight_log_format.h` v6 → v7 (`kFormatVersion = 7`, `kMinSupportedVersion = 6`, `TickRecord` = 156 B appending `uint32_t inav_timestamp_us` + `uint32_t status_flags` after `step_score`, plus `TickRecordV6` = 148 B and `kEventRebootBlocked = 12`, `kReasonNnOutputInvalid = 9`, `kReasonMspStale = 10`); update `xiao/src/flight_log.cpp`, `xiao/src/msplink.cpp`, `xiao/web/flight_logger.html` (v6 + v7), `tools/renderer.cc` (T102), `src/analytics/flightlog_decode.py`, and `tests/flightlog_roundtrip_tests.cc`
+- [ ] T109 [US9] **Embedded compile gate**: `pio run -e xiaoblesense_arduinocore_mbed -d xiao` SUCCESS (record RAM/flash in MANIFEST) and INAV ARM target builds SUCCESS; host unit tests verify semantic flag decode, L2/L3/L4/L6 latches, and v7 log decode
+- [ ] T110 [US9] (operator) **⛔ Mars Climate Orbiter Hardware Bench Verification Gate (BEFORE any flight on new firmware)**:
+  Verify every hardware-facing tweak on bench FC (`MAMBAF722_2022A`) first, then flight article (`MATEKF722MINI`, GPS disconnected before flashing, motor disconnected / props off except restrained prop check), recording results in `bench-results-YYYYMMDD.md` and `bench-checklist.md` § H:
+  - [ ] **Ground Verification Protocol (`docs/COORDINATE_CONVENTIONS.md` §10 #1–#6):** Verify raw INAV FLU (`gyroADC`, `accSmooth`) AND post-msplink Xiao FRD (`gyrP/Q/R`, `acX/Y/Z`, `quat`) signs for level, +roll (RWD), +pitch (nose UP), +yaw (N→E), plus elevon surface directions (`+roll` = RWD, `+pitch` = both elevons UP);
+  - [ ] **F-01 Failsafe TX-off test:** Armed bench run, turn TX OFF → confirm INAV asserts `FAILSAFE`, Xiao semantic `isFailsafe()` trips immediately, `stopAutoc()` fires, neutral zero-rate / motor-off frames (L4) are sent, and v7 log records `status_flags` + `timestamp_us`;
+  - [ ] **F-02 External compass alignment (T038/T044):** Confirm non-zero `align_mag_*` (`useExternal = true`), verify N/E/S/W headings (< 5°) and ±30° roll/pitch tilts;
+  - [ ] **F-08 / F-09 Throttle & elevon check:** Verify `thr < -0.80` (`< 1100 µs`) stays motor OFF (`1000 µs`), step to idle (`1050 µs`) at `-0.80`, and `smix ±100` elevon travel;
+  - [ ] **F-13b / L2 / L3 / L6 / L8 / C1 bench checks:** Engage tick-0 quat freshness (F-13b), armed-reboot no-re-engage latch (L2), non-finite guard (L3), forced stall watchdog reset (L6), stray non-MSP bytes ignored on companion UART while USB CLI works (L8), C1 (~700 ms override priming window intentionally preserved per `c412bfd76` / T057), and BLE/USB dump decoding v7 `inav_timestamp_us` + `status_flags` cleanly *(L9 INAV IWDG reverted/deferred)*
+
+## Phase 13: User Story 10: Fresh Parity-Verified M1 800-Gen Baseline Bake & Acceptance Flight *(rescoped 2026-11-30, phase 1–1b)*
+
+**Goal**: Produce a fresh, parity-verified M1 800-generation baseline on the fixed simulator + entry dither, pin it as the 046 M2 source, and validate it in the air on Article 1 after remaining hardware calibrations (T037–T044, T049, T051, T054) and bench gate (T110).
+
+- [ ] T111 [US10] (operator) Clean `bash scripts/rebuild-perf.sh` (per Constitution IV, `CMakeLists.txt` touched) + `cd build && ctest --output-on-failure` + regression gate (FR-025, Constitution IX). Verify US1 dmp cache (`AUTOC_DMP_CACHE`) is active
+- [ ] T112 [US10] (operator) **Fresh M1 800-gen baseline bake:** `scripts/train.sh autoc.ini logs/autoc-045-t1-m1-parity.log` on the parity-fixed sim (F-03, F-05–F-11, F-13c + entry position dither). Monitor climb (confirm not in throttle-lock basin). Run fixed eval (`autoc-eval.ini`) + cold-start random acquisition probe (`BACKLOG.md` § patrol-intercept, comparing against 043-t3's 84.7%). Pin the elite run `retain=keep` in `autoc-m1` (sample-verify gen 1, elite gen, final gen) and record S3 prefix + genome hash in MANIFEST
+- [ ] T112b [US10] (operator) **Pre-flight hardware calibration & staged flight gate:** Confirm ALL remaining Article 1 hardware calibrations are complete and committed (`T037` gyro scale, `T038` **F-02 external compass alignment**, `T039`–`T042` mount/EMI/baro, `T043`–`T044` outdoor GNSS/mag cal, `T049` `inav-hb1.cfg` writeback, `T051`/`T054` blackbox rate & sat-block) AND bench gate `T110` is signed off. Stage any structural INAV/Xiao firmware flights per `safety-ladder.md` / operator approval, then generate `nn_program_generated.cpp` from the fresh 045 M1 elite (`nn2cpp`, unrolled default) and flash Xiao (`pio run`, verify boot banner genome hash + v7 log)
+- [ ] T112c [US10] (operator) **Fresh 045 M1 acceptance flight (Article 1; Article 2 optional):** Execute session checklist (erase xiao log, gyro zero, `diff all`, read pilot brief) and fly ≥ 4 engaged spans + box/circle + optional MANUAL doublets. Retrieve BLE v2 / USB flight log v7 and blackbox into `flight-results/flight-YYYYMMDD/`
+- [ ] T112d [US10] **Analysis & 045 Outcome (`specs/045-m2-tracking/outcome.md`):** Run `nav_span_scan.py` (blackbox + v7 `status_flags`), `flight_gates.py`, `nav_heading_check.py`, `nav_accel_fit.py`, and `bench_join.py` using flight log v7's per-tick `timestamp_us` to resolve the real command transport delay. Record the pinned 045 M1 S3 prefix, genome hash, and flight verdict in `outcome.md` as the clean handoff to **[`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md)**
 
 ---
 
@@ -751,18 +753,21 @@ comparison point.
 ### Phase dependencies
 
 ```
-Setup (T001–T004)
- ├─▶ US1 dmp cache (T005–T013)       FIRST, standalone: read-through + mini run A, then write-through + mini run B
- ├─▶ US2 BLE (T014–T023)             measure (T017) before any fix; ground-only paths
- ├─▶ US3 drift report (T024–T029)    offline; needs T003's CSVs
- ├─▶ US4 config + role (T030–T050)   bench and outdoor sessions; T033 takes T029's pinned values
- ├─▶ US5 blackbox side (T051–T055)   T053 builds on T026 and T029; no firmware change
- └─▶ US7-A safety prep (T056–T060)   bench before record + documents; no behaviour change
-G1 (T061) ◀── US3, US4, US5, US7-A, and US2 for the field download
- └─▶ US7-B re-fly (T062–T067) ─▶ G2 (T068)  ⛔ end of the first pass
-        ├─▶ US6 shadow IMU (T069–T079)       decided on T028 + T066; if adopted, built and flown as its own step
-        ├─▶ US7-C safety ladder (T080–T099)  one step per flight; order vs US6 in safety-ladder.md
-        └─▶ post-G2 sim work: US8 (G3) ─▶ US9 (G4) ─▶ US10 ─▶ outcome   (no flights; runs alongside the ladder)
+Setup (T001–T004) [DONE]
+ ├─▶ US1 dmp cache (T005–T013)            [code DONE; operator mini-runs T009/T013]
+ ├─▶ US2 BLE v2 + USB dump (T014–T023)    [DONE]
+ ├─▶ US3 drift report (T024–T029)         [DONE]
+ ├─▶ US4 config + Article 1 cal (T030–T050) [accel/board DONE; T037–T044, T049 BEFORE flight — esp. T038 F-02 compass!]
+ ├─▶ US5 blackbox side (T051–T055)        [tools DONE; T051/T054 BEFORE flight]
+ ├─▶ US7-A safety prep (T056–T060)        [DONE except T058 final measured cells]
+ └─▶ Phase 0c M1 Parity & Safety Sweep (2026-11-30):
+       ├─▶ US8 M1 parity, .ini sync, dither, renderer, docs (T100–T103) ─▶ T105 (Mars Climate Orbiter ctest gate)
+       └─▶ US9 INAV/Xiao safety (F-01, L2/L3/L4/L6/L8, C1; L9 deferred) + log v7 (T106–T108) ─▶ T109 (compile gate) ─▶ T110 (Bench verification gate)
+G1 (T061: hardware cal + blackbox + safety docs) & G1b (T105 + T109 green)
+ └─▶ US10 Fresh M1 800-gen bake (T111–T112) ─▶ pin retain=keep in autoc-m1
+       └─▶ Staged flights (US7-B/C per operator) + Fresh 045 M1 acceptance flight (T112b–T112d) ─▶ outcome.md
+             ├─▶ US6 shadow IMU (T069–T079)         (optional, decided with flight data)
+             └─▶ 046-m2-tracking/README.md          (camera, PERFECT sim, M2 bake on 045 M1 baseline, realistic signal)
 ```
 
 ### Within the stories
@@ -823,12 +828,11 @@ T057       ANGLE trace                (research.md R17)
    more satellites), a better blackbox and the improved field download, with **no structural safety change and no shadow IMU**
    (T062–T067). Then G2 (T068). **Stop and re-plan** phases 2–4 with the flight data in hand.
 
-### After G2
+### After G1b & Article 1 calibration
 
-6. The shadow IMU (T069–T079), decided with the re-fly's data and flown as its own step if adopted.
-7. The safety ladder, one change per flight, at the pace the flying allows (T080–T099).
-8. Dusting off M2 training, alongside it: US8 → G3 → US9 → G4 → US10 → `outcome.md`. Regenerate these tasks after the post-G2
-   plan revision.
+6. Run clean `scripts/rebuild-perf.sh` + regression gate (T111) and bake the fresh parity-verified **M1 800-gen baseline** (`autoc.ini`, T112), pinning `retain=keep` in `autoc-m1`.
+7. Complete remaining Article 1 hardware calibrations (`T037` gyro scale, `T038` **F-02 external compass alignment**, `T039`–`T044`, `T049`, `T051`, `T054`) and pass the **Mars Climate Orbiter bench verification gate (`T110`)** on bench FC then flight article BEFORE flight.
+8. Stage firmware/safety flights per `safety-ladder.md` / operator order and fly the fresh 045 M1 acceptance flight (T112b–T112d), handing the pinned M1 baseline off to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md). Shadow IMU (US6, T069–T079) remains an optional post-flight decision.
 
 ## Notes
 

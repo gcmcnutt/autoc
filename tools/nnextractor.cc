@@ -34,6 +34,8 @@ void printUsage(const char* progName) {
   std::cout << "                           `-g 9995`-style invocations must be revisited.\n";
   std::cout << "  -o, --output FILE        Output NN weight file (default: nn_weights.dat)\n";
   std::cout << "  -i, --config FILE        Use specified config file (default: autoc.ini)\n";
+  std::cout << "  --allow-s3-fetch         Allow AWS S3 GET on local dmp cache miss (or set\n";
+  std::cout << "                           AUTOC_ALLOW_S3_FETCH=1). Default: fail fast.\n";
   std::cout << "  -h, --help               Show this help message\n";
   std::cout << "\n";
   std::cout << "Extracts the best NN genome from an S3 evolution archive.\n";
@@ -51,11 +53,13 @@ void printUsage(const char* progName) {
 // autoc::s3_run_selector (autoc/util/s3_run_selector.h); local copy removed.
 
 int main(int argc, char** argv) {
+  enum { kOptAllowS3Fetch = 1000 };
   static struct option long_options[] = {
     {"keyname", required_argument, 0, 'k'},
     {"generation", required_argument, 0, 'g'},
     {"output", required_argument, 0, 'o'},
     {"config", required_argument, 0, 'i'},
+    {"allow-s3-fetch", no_argument, 0, kOptAllowS3Fetch},
     {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
   };
@@ -73,6 +77,7 @@ int main(int argc, char** argv) {
       case 'g': specifiedGeneration = std::stoi(optarg); break;
       case 'o': outputFile = optarg; break;
       case 'i': configFile = optarg; break;
+      case kOptAllowS3Fetch: autoc::setDmpCacheAllowS3Fetch(true); break;
       case 'h': printUsage(argv[0]); return 0;
       case '?': printUsage(argv[0]); return 1;
       default: break;

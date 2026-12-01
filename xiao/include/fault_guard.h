@@ -43,3 +43,11 @@ void faultGuardArmWatchdog();
 
 // Feed. Called once per loop() and from inside long blocking flash ops.
 void faultGuardFeed();
+
+// Previous-boot nRF52840 POWER->RESETREAS snapshot (for L2 reboot logging).
+uint32_t faultGuardResetReason();
+
+// 045 L6: record a control-loop stall breadcrumb in .noinit RAM and reset.
+// Safe to call from an mbed::Ticker ISR when no 20 Hz tick completes for >= 1 s
+// while engaged; L2's EngageLatch then blocks re-engage on reboot.
+void faultGuardTriggerStallReset(uint32_t last_tick_ms, uint32_t now_ms);

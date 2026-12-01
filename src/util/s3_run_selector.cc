@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -137,6 +138,9 @@ std::vector<std::string> listRunGenKeys(const Aws::S3::S3Client& s3, const std::
 namespace {
 namespace fs = std::filesystem;
 
+// -1 = unset (read AUTOC_ALLOW_S3_FETCH env), 0 = disallowed, 1 = allowed.
+std::atomic<int> gAllowS3FetchOverride{-1};
+
 std::string inflateIfZstd(const std::string& key, const std::string& raw) {
     return isZstdKey(key) ? zstdDecompress(raw) : raw;  // FR-P09 inflate legacy-safe
 }
@@ -172,27 +176,67 @@ void dmpCacheWriteAtomic(const fs::path& p, const std::string& bytes) {
 }
 }  // namespace
 
+bool dmpCacheAllowS3FetchFromEnvValue(const char* value) {
+    if (value == nullptr) return false;
+    std::string lower(value);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return lower == "1" || lower == "true" || lower == "yes" || lower == "on";
+}
+
+void setDmpCacheAllowS3Fetch(bool allow) {
+    gAllowS3FetchOverride.store(allow ? 1 : 0, std::memory_order_relaxed);
+}
+
+void resetDmpCacheAllowS3FetchOverride() {
+    gAllowS3FetchOverride.store(-1, std::memory_order_relaxed);
+}
+
+bool dmpCacheAllowS3Fetch() {
+    const int ov = gAllowS3FetchOverride.load(std::memory_order_relaxed);
+    if (ov >= 0) return ov != 0;
+    return dmpCacheAllowS3FetchFromEnvValue(std::getenv("AUTOC_ALLOW_S3_FETCH"));
+}
+
 DmpCacheConfig dmpCacheConfigFromEnvValue(const char* value) {
     DmpCacheConfig c;
-    if (value != nullptr) c.dir = value;
+    if (value == nullptr) {
+        c.dir = kDefaultDmpCacheDir;
+        return c;
+    }
+    std::string s(value);
+    std::string lower = s;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (lower.empty() || lower == "0" || lower == "off" || lower == "false" || lower == "none") {
+        return c;  // explicitly disabled
+    }
+    c.dir = std::move(s);
+    return c;
+}
+
+DmpCacheConfig dmpCacheInitFromEnvValue(const char* value, std::ostream& log) {
+    const bool isDefault = (value == nullptr);
+    DmpCacheConfig c = dmpCacheConfigFromEnvValue(value);
+    if (!c.enabled()) {
+        const std::string label = (value != nullptr && *value != '\0') ? value : "<empty>";
+        log << "dmp cache: disabled (AUTOC_DMP_CACHE=" << label << ")\n";
+        return c;
+    }
+    std::error_code ec;
+    fs::create_directories(c.dir, ec);
+    if (ec || !fs::is_directory(c.dir, ec)) {
+        const std::string prefix = isDefault ? "dmp cache: default " : "dmp cache: AUTOC_DMP_CACHE=";
+        throw std::runtime_error(prefix + c.dir + " cannot be created: " +
+                                 (ec ? ec.message() : "not a directory"));
+    }
+    log << "dmp cache: " << c.dir << (isDefault ? " (default)" : "") << "\n";
     return c;
 }
 
 const DmpCacheConfig& dmpCacheConfigFromEnv() {
     static const DmpCacheConfig cfg = [] {
-        DmpCacheConfig c = dmpCacheConfigFromEnvValue(std::getenv("AUTOC_DMP_CACHE"));
-        if (!c.enabled()) {
-            std::cerr << "dmp cache: disabled (AUTOC_DMP_CACHE unset)\n";
-            return c;
-        }
-        std::error_code ec;
-        fs::create_directories(c.dir, ec);
-        if (ec) {
-            throw std::runtime_error("dmp cache: AUTOC_DMP_CACHE=" + c.dir +
-                                     " cannot be created: " + ec.message());
-        }
-        std::cerr << "dmp cache: " << c.dir << "\n";
-        return c;
+        return dmpCacheInitFromEnvValue(std::getenv("AUTOC_DMP_CACHE"), std::cerr);
     }();
     return cfg;
 }
@@ -209,7 +253,24 @@ std::string dmpCachePath(const DmpCacheConfig& cfg, const std::string& bucket,
 std::string dmpFetchBlobCached(const DmpCacheConfig& cfg, const std::string& bucket,
                                const std::string& key,
                                const std::function<std::string()>& fetchRaw) {
-    if (!cfg.enabled()) return inflateIfZstd(key, fetchRaw());
+    return dmpFetchBlobCached(cfg, bucket, key, fetchRaw, std::cerr);
+}
+
+std::string dmpFetchBlobCached(const DmpCacheConfig& cfg, const std::string& bucket,
+                               const std::string& key,
+                               const std::function<std::string()>& fetchRaw,
+                               std::ostream& log) {
+    if (!cfg.enabled()) {
+        if (!cfg.allowS3Fetch) {
+            throw DmpCacheMissError(
+                "[dmp-cache] S3 fetch refused (local cache disabled) for s3://" +
+                bucket + "/" + key +
+                ". Pass --allow-s3-fetch or set AUTOC_ALLOW_S3_FETCH=1 to allow AWS S3 GET.");
+        }
+        log << "[dmp-cache] DISABLED -> S3 GET s3://" << bucket << "/" << key
+            << " (not cached)\n";
+        return inflateIfZstd(key, fetchRaw());
+    }
 
     const fs::path p = dmpCachePath(cfg, bucket, key);
     std::error_code ec;
@@ -225,6 +286,15 @@ std::string dmpFetchBlobCached(const DmpCacheConfig& cfg, const std::string& buc
         }
     }
 
+    if (!cfg.allowS3Fetch) {
+        throw DmpCacheMissError(
+            "[dmp-cache] MISS (local cache file not found: " + p.string() +
+            ") for s3://" + bucket + "/" + key +
+            ". Pass --allow-s3-fetch or set AUTOC_ALLOW_S3_FETCH=1 to allow AWS S3 GET.");
+    }
+
+    log << "[dmp-cache] MISS -> S3 GET s3://" << bucket << "/" << key
+        << " (caching to " << p.string() << ")\n";
     const std::string raw = fetchRaw();
     std::string blob;
     try {
@@ -245,7 +315,9 @@ void dmpCacheStore(const DmpCacheConfig& cfg, const std::string& bucket,
 
 std::string s3GetDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,
                          const std::string& key) {
-    return dmpFetchBlobCached(dmpCacheConfigFromEnv(), bucket, key, [&]() -> std::string {
+    DmpCacheConfig cfg = dmpCacheConfigFromEnv();
+    cfg.allowS3Fetch = dmpCacheAllowS3Fetch();
+    return dmpFetchBlobCached(cfg, bucket, key, [&]() -> std::string {
         Aws::S3::Model::GetObjectRequest req;
         req.SetBucket(bucket);
         req.SetKey(key);
@@ -257,7 +329,7 @@ std::string s3GetDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,
         std::ostringstream oss;
         oss << outcome.GetResult().GetBody().rdbuf();
         return oss.str();
-    });
+    }, std::cerr);
 }
 
 void s3PutDmpBlob(const Aws::S3::S3Client& s3, const std::string& bucket,

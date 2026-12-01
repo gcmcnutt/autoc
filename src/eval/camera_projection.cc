@@ -149,11 +149,7 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     if (obstruction.blocked) {
         return sentinelObservation();
     }
-    // obstruction.attenuation is computed and available but not yet consumed:
-    // it feeds the Stage-E signal budget (FR-014/015), which does not exist
-    // yet. Deliberately not folded into the placeholder CEP below — that would
-    // mix a real physical term into a geometric stand-in and make the Stage-E
-    // replacement harder to attribute.
+    // obstruction.attenuation feeds the link-budget quality calculation in Step 6 below.
 
     // Step 4d — bearing, in the equidistant (f-theta) angular plane. 038 t9
     // established the angular mapping (NDC ∝ ANGLE off the optical axis, not
