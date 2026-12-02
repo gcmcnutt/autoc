@@ -140,6 +140,16 @@ bool accelScaleGValid(double accelScaleG) {
            std::abs(accelScaleG - static_cast<double>(kAccelScale_g)) <= 1e-6;
 }
 
+bool simParityConfigValid(int computeLatencyMsec,
+                          double computeLatencyJitterSigmaMsec,
+                          double craftGyroBiasSigmaDps,
+                          double craftCompassYawSigmaDeg) {
+    return computeLatencyMsec >= 0 && computeLatencyMsec <= 45 &&
+           std::isfinite(computeLatencyJitterSigmaMsec) && computeLatencyJitterSigmaMsec >= 0.0 &&
+           std::isfinite(craftGyroBiasSigmaDps) && craftGyroBiasSigmaDps >= 0.0 &&
+           std::isfinite(craftCompassYawSigmaDeg) && craftCompassYawSigmaDeg >= 0.0;
+}
+
 void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
     if (initialized) {
         return;
@@ -217,6 +227,21 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << " is invalid; use -1 (the weights file's stored variation_scale) "
             << "or a strength in [0, 1]. Per specs/044-m1-craft-history/"
             << "contracts/config-keys.md." << std::endl;
+        exit(1);
+    }
+
+    // === 045 parity upgrade — latency/jitter/gyro-bias/compass-yaw ========
+    if (!simParityConfigValid(config->computeLatencyMsec,
+                              config->computeLatencyJitterSigmaMsec,
+                              config->craftGyroBiasSigmaDps,
+                              config->craftCompassYawSigmaDeg)) {
+        out << "FATAL ERROR: Invalid 045 parity parameters: "
+            << "ComputeLatencyMsec=" << config->computeLatencyMsec
+            << " (must be in [0, 45]), "
+            << "ComputeLatencyJitterSigmaMsec=" << config->computeLatencyJitterSigmaMsec
+            << ", CraftGyroBiasSigmaDps=" << config->craftGyroBiasSigmaDps
+            << ", CraftCompassYawSigmaDeg=" << config->craftCompassYawSigmaDeg
+            << " (all sigmas must be finite >= 0)." << std::endl;
         exit(1);
     }
 

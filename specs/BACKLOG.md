@@ -167,8 +167,9 @@ acknowledged offset after a drop instead of restarting. (2) **Harden / speed up 
 connection interval, notifications vs read-per-chunk, write-with-response round trips, QSPI read size, any per-chunk delay or
 flush — then fix the dominant cost. Applies to `xiao/web/flight_logger.html` and the xiao BLE service.
 
-### [044 flight analysis, filed 2026-11-08 · small · ✅ ACTIVE → 045 Phase 0c (US9 / log v7)] Log the INAV sample time on every tick — measure the real command transport delay
-> ✅ **Promoted 2026-11-30 → 045 Phase 0c (US9, T108)**: `autoc_state.timestamp_us` added to flight log v7 alongside semantic `status_flags` (decoded in `tools/renderer.cc`, `flight_logger.html`, `flightlog_decode.py`).
+### [044 flight analysis, filed 2026-11-08 · small · ✅ LOGGING DONE (045 log v7) · 🔶 PARITY FOLLOW-UP OPEN (~24–25 ms vs 10 ms sim)] Log the INAV sample time on every tick — measure the real command transport delay
+> ✅ **Logging DONE (2026-11-30 → 045 Phase 0c, US9 / T108)**: `inav_timestamp_us` (`autoc_state.timestamp_us`) landed in flight log v7 alongside semantic `status_flags` (decoded in `tools/renderer.cc`, `flight_logger.html`, `flightlog_decode.py`; verified clean 341/341 ticks in `eval-results/bench-20261201/`).
+> 🔶 **Latency settled (2026-12-01, `eval-results/bench-20261201/`) — follow-up parity item OPEN (future bake only, NOT mid-current-bake):** Powered bench cross-correlation using v7 `inav_timestamp_us` settled the real closed-loop MSP command delay at **`24.3 ± 6.1 ms`** (`Roll 23.5–25.0 ms`, `Pitch 23.0–25.6 ms`, `Thr 25.1–25.5 ms`) vs CRRCSim's `10 ms` (`COMPUTE_LATENCY_MSEC_DEFAULT`), with **`10 ms` `TASK_SERIAL` (100 Hz) quantization** on the INAV side. Follow-up parity options for a future bake (do **not** change mid-current 045 M1 bake): either raise INAV's `TASK_SERIAL` loop rate or match CRRCSim's command delay/quantization to the measured `~24–25 ms` hardware reality.
 `bench_join.py` finds the xiao PWM → FC `rcCommand` correlation peaking with the xiao clock shifted +60–70 ms (bench and flight), but
 the clock map cannot resolve it: the tick timestamp is taken after the fetch and the `INAV_CLOCK` anchors carry the last fetch's INAV
 time (up to a tick stale), so the map is biased by up to 50 ms. The sim models 10 ms (`COMPUTE_LATENCY_MSEC_DEFAULT`). Add

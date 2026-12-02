@@ -45,6 +45,12 @@ struct AutocConfig {
     // priming (workers have no ConfigManager). Per contracts/cadence-config.md
     // + research.md R6.
     int controlIntervalMsec = SIM_TIME_STEP_MSEC;
+    // 045 latency/jitter parity upgrade: end-to-end MSP+NN compute latency
+    // (Article 1 flight measured 24.3 ± 6.1 ms at 115200 baud). Safe compiled
+    // defaults (10 ms, 0 jitter) match pre-upgrade behavior; production .inis
+    // set 25 / 6.0. Threaded to workers via WorkerInit.
+    int computeLatencyMsec = 10;
+    double computeLatencyJitterSigmaMsec = 0.0;
     int simNumPathsPerGen = 1;
     std::string generatorMethod = "classic";
     int evalThreads = 1;
@@ -219,6 +225,11 @@ struct AutocConfig {
     double craftAccelBiasSigma   = 0.04; // g; from 041-t7 audit (accel_y ~1.7σ; provisional on acc_1G scale)
     double craftCmQSigma         = 0.6;  // Cm_q width; 043 t6: center -1.0, clamp [-2.0,-0.2] (2.5σ reaches the clamps)
     double craftClPSigma         = 0.10; // 044 FR-006: roll damping Cl_p width; center -0.36 (~3 Hz roll corner), clamp [-0.60,-0.18]
+    // 045 gyro-bias + compass-yaw parity upgrade (drawn worker-side from
+    // ClassSubSeeds::simNoise so craft PRNG stream is untouched). Safe compiled
+    // defaults (0.0, 0.0); production .inis set 0.6 deg/s and 4.0 deg.
+    double craftGyroBiasSigmaDps   = 0.0; // deg/s, 3-axis gyro zero-rate bias (NN + ACRO)
+    double craftCompassYawSigmaDeg = 0.0; // deg, world-Z heading offset (qObs only)
 
     // --- 044 FR-011: explicit evaluation strength ---
     // -1 = evaluate at the variation_scale stored in the weights file (the
@@ -461,6 +472,8 @@ struct AutocConfig {
     X(std::string,    nnWeightFile,              "NNWeightFile") \
     X(std::string,    nnInitMethod,              "NNInitMethod") \
     X(int,            controlIntervalMsec,       "ControlIntervalMsec") \
+    X(int,            computeLatencyMsec,        "ComputeLatencyMsec") \
+    X(double,         computeLatencyJitterSigmaMsec, "ComputeLatencyJitterSigmaMsec") \
     X(int,            simNumPathsPerGen,         "SimNumPathsPerGeneration") \
     X(std::string,    generatorMethod,           "PathGeneratorMethod") \
     X(int,            evalThreads,               "EvalThreads") \
@@ -527,6 +540,8 @@ struct AutocConfig {
     X(double,         craftAccelBiasSigma,       "CraftAccelBiasSigma") \
     X(double,         craftCmQSigma,             "CraftCmQSigma") \
     X(double,         craftClPSigma,             "CraftClPSigma") \
+    X(double,         craftGyroBiasSigmaDps,     "CraftGyroBiasSigmaDps") \
+    X(double,         craftCompassYawSigmaDeg,   "CraftCompassYawSigmaDeg") \
     X(double,         evalVariationScale,        "EvalVariationScale") \
     X(int,            variationRampStep,         "VariationRampStep") \
     X(std::string,    selectionMode,             "SelectionMode") \
@@ -640,6 +655,14 @@ bool accelScaleGValid(double accelScaleG);
 inline bool evalVariationScaleValid(double v) {
     return v == -1.0 || (v >= 0.0 && v <= 1.0);
 }
+
+// 045 parity upgrade — latency/jitter/gyro-bias/compass-yaw validation helpers.
+// ComputeLatencyMsec must fit within a single 50 ms frame ([0, 45] ms so the
+// single-slot gPendingCommand never overwrites); sigmas must be finite >= 0.
+bool simParityConfigValid(int computeLatencyMsec,
+                          double computeLatencyJitterSigmaMsec,
+                          double craftGyroBiasSigmaDps,
+                          double craftCompassYawSigmaDeg);
 
 class ConfigManager {
 public:

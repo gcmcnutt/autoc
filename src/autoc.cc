@@ -1189,6 +1189,12 @@ static WorkerInit buildWorkerInit() {
     init.flightArena.floor_agl_m   = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
     init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
 
+    // 045 latency/jitter + gyro-bias + compass-yaw parity upgrade (mode-independent).
+    init.computeLatencyMsec            = cfg.computeLatencyMsec;
+    init.computeLatencyJitterSigmaMsec = cfg.computeLatencyJitterSigmaMsec;
+    init.craftGyroBiasSigmaDps         = cfg.craftGyroBiasSigmaDps;
+    init.craftCompassYawSigmaDeg       = cfg.craftCompassYawSigmaDeg;
+
     if (init.mode != Mode::TRACKER) {
         return init;
     }
@@ -1290,6 +1296,9 @@ static EvalData buildEvalData(const EvalJob& job) {
 
     // Bug 4 fix: StandaloneEval and EliteReeval both get elite treatment
     evalData.isEliteReeval = (job.purpose != EvalPurpose::Training);
+    // 045 perf #1: request compact EvalResultsLite for training pop evals;
+    // EliteReeval and StandaloneEval keep full EvalResults for .dmp.zst / tools.
+    evalData.liteResults = (job.purpose == EvalPurpose::Training);
 
     // Bug 3 fix: ALWAYS set rabbitSpeedConfig from the global (was missing in eval path).
     // rabbitSpeedConfig is gen-varying (sigma scaled by computeVariationScale)
@@ -1430,6 +1439,9 @@ static void runNNEvaluation(
   });
   threadPool->wait_for_tasks();
 
+  // Stamp provenance/runConfig BEFORE scoring so egress_kind uses the configured
+  // flightArena (matching worker-side EvalResultsLite ScoringParams).
+  stampEvalResultsProvenance(evalResults);  // 033 §2.A + §2.B
   // Compute decomposed fitness then aggregate
   auto evalScenarioScores = computeScenarioScores(evalResults);
   // 038 T001 — same crash penalty as training (eval reuses the stored variation_scale via
@@ -1628,17 +1640,19 @@ static void runNNEvolution(
       auto evalDataPtr = std::make_shared<EvalData>(std::move(evalData));
       threadPool->enqueue([&genome, evalDataPtr](WorkerContext& context) {
         sendRPC(*context.socket, *evalDataPtr);
-        context.evalResults = receiveRPC<EvalResults>(*context.socket);
-        globalSimRunCounter.fetch_add(context.evalResults.pathList.size(), std::memory_order_relaxed);
-        {
-          uint64_t ticks = 0;
-          for (const auto& st : context.evalResults.tickList) ticks += st.ticks.size();
-          gGenTickCounter.fetch_add(ticks, std::memory_order_relaxed);
-          gGenSimCounter.fetch_add(context.evalResults.tickList.size(), std::memory_order_relaxed);
+        context.evalResultsLite = receiveRPC<EvalResultsLite>(*context.socket);
+        if (context.evalResultsLite.gpHash != 0 &&
+            context.evalResultsLite.gpHash != evalDataPtr->gpHash) {
+          throw std::runtime_error("EvalResultsLite gpHash mismatch on worker reply");
         }
+        const size_t numScenarios = context.evalResultsLite.scenarioScores.size();
+        globalSimRunCounter.fetch_add(numScenarios, std::memory_order_relaxed);
+        gGenTickCounter.fetch_add(context.evalResultsLite.totalTicks, std::memory_order_relaxed);
+        gGenSimCounter.fetch_add(numScenarios, std::memory_order_relaxed);
 
-        // Compute decomposed fitness then aggregate
-        genome.scenario_scores = computeScenarioScores(context.evalResults);
+        // 045 perf #1: consume worker-precomputed per-scenario scores directly
+        // (computed via shared computeSingleScenarioScore for bitwise parity).
+        genome.scenario_scores = std::move(context.evalResultsLite.scenarioScores);
         // 038 T001 — member-level crash penalty (see applyCrashPenalty + t12-retro.md).
         // MUST also be applied identically in the elite re-eval + eval-mode paths.
         applyCrashPenalty(genome.scenario_scores);
@@ -1690,6 +1704,8 @@ static void runNNEvolution(
       threadPool->wait_for_tasks();
 
       // 035 FR-P05 — per-step data.dat retired; the dmp is the training trace.
+      // Stamp runConfig.flightArena BEFORE scoring so egress_kind matches worker lite scoring.
+      stampEvalResultsProvenance(bestResults);  // 033 §2.A + §2.B
       // Determinism check: re-eval fitness must match stored fitness exactly (T106)
       auto reevalScores = computeScenarioScores(bestResults);
       // 038 T001 — apply the SAME crash penalty as the population eval, else a penalized
@@ -2324,6 +2340,10 @@ int main(int argc, char** argv)
                  << "wind=" << cfg.windDirectionSigma << "° "
                  << "posR=" << cfg.entryPositionRadiusSigma << "m "
                  << "posAlt=" << cfg.entryPositionAltSigma << "m" << endl;
+  *logger.info() << "SimParity: ComputeLatencyMsec=" << cfg.computeLatencyMsec
+                 << " ComputeLatencyJitterSigmaMsec=" << cfg.computeLatencyJitterSigmaMsec
+                 << " CraftGyroBiasSigmaDps=" << cfg.craftGyroBiasSigmaDps
+                 << " CraftCompassYawSigmaDeg=" << cfg.craftCompassYawSigmaDeg << endl;
   logPrefetchedVariations(static_cast<int>(totalScenarioCount), seed);
 
   // 035 FR-P05 — data.dat output file retired; the dmp (S3) is the single

@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include "autoc/nn/evaluator.h"
 #include "autoc/nn/topology.h"
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 #include <numeric>
 
@@ -383,6 +385,193 @@ TEST(NNInputLayout, InputCountMatchesTopology) {
     // NN_INPUT_COUNT must equal the first layer of NN_TOPOLOGY
     EXPECT_EQ(NN_INPUT_COUNT, NN_TOPOLOGY[0]);
     EXPECT_EQ(NN_INPUT_COUNT, 53);   // 044: 25 M1 target + 28 CraftCommonInputs (45 at 041 P2-2)
+}
+
+// ============================================================
+// 045 perf #4: branchless fast_tanh & vectorized nn_forward_recurrent parity
+// ============================================================
+
+namespace {
+
+// Reference scalar GEMV + activation (independent of NEON code path).
+void ref_nn_forward_recurrent(const float* weights,
+                              const std::vector<int>& topology,
+                              const std::vector<uint8_t>& recurrent,
+                              const float* inputs, float* outputs,
+                              float* hidden_state,
+                              bool use_fast_tanh,
+                              RecurrentTelemetry* telemetry) {
+    int max_layer = *std::max_element(topology.begin(), topology.end());
+    std::vector<float> buf_a(max_layer, 0.0f), buf_b(max_layer, 0.0f);
+    for (int i = 0; i < topology[0]; ++i) buf_a[i] = inputs[i];
+
+    int ff_total = 0;
+    for (size_t i = 0; i + 1 < topology.size(); ++i) {
+        ff_total += topology[i] * topology[i + 1] + topology[i + 1];
+    }
+    const float* whh_base = weights + ff_total;
+    int hs_offset = 0;
+    int whh_offset = 0;
+    const float* w_ptr = weights;
+    float* cur_in = buf_a.data();
+    float* cur_out = buf_b.data();
+
+    for (size_t layer = 0; layer + 1 < topology.size(); ++layer) {
+        const int in_size = topology[layer];
+        const int out_size = topology[layer + 1];
+        const bool is_rec = (layer + 1 < recurrent.size()) && recurrent[layer + 1];
+        const float* W = w_ptr;
+        const float* B = w_ptr + in_size * out_size;
+
+        for (int j = 0; j < out_size; ++j) {
+            float xh = B[j];
+            for (int i = 0; i < in_size; ++i) xh += W[j * in_size + i] * cur_in[i];
+            float hh = 0.0f;
+            if (is_rec) {
+                const float* Whh_row = whh_base + whh_offset + j * out_size;
+                const float* h_prev = hidden_state + hs_offset;
+                for (int i = 0; i < out_size; ++i) hh += Whh_row[i] * h_prev[i];
+            }
+            const float sum = xh + hh;
+            cur_out[j] = use_fast_tanh ? static_cast<float>(testFastTanh(sum)) : std::tanh(sum);
+            if (telemetry && is_rec) {
+                telemetry->xh_mag_sum += std::fabs(static_cast<double>(xh));
+                telemetry->hh_mag_sum += std::fabs(static_cast<double>(hh));
+                telemetry->sample_count++;
+            }
+        }
+        if (is_rec) {
+            for (int j = 0; j < out_size; ++j) hidden_state[hs_offset + j] = cur_out[j];
+            hs_offset += out_size;
+            whh_offset += out_size * out_size;
+        }
+        w_ptr += in_size * out_size + out_size;
+        std::swap(cur_in, cur_out);
+    }
+    for (int i = 0; i < topology.back(); ++i) outputs[i] = cur_in[i];
+}
+
+}  // namespace
+
+TEST(FastTanh, BranchlessExactZeroClampSymmetryAndAccuracy_045) {
+    EXPECT_EQ(testFastTanh(0.0f), 0.0f) << "fast_tanh(0) must be exact 0.0f";
+
+    // Domain clamps cleanly for +/-5, +/-10, +/-100, +/-inf, and NaN (no UB).
+    const float pos_sat = testFastTanh(10.0f);
+    const float neg_sat = testFastTanh(-10.0f);
+    EXPECT_EQ(testFastTanh(5.0f), pos_sat);
+    EXPECT_EQ(testFastTanh(100.0f), pos_sat);
+    EXPECT_EQ(testFastTanh(std::numeric_limits<float>::infinity()), pos_sat);
+    EXPECT_EQ(testFastTanh(-5.0f), neg_sat);
+    EXPECT_EQ(testFastTanh(-100.0f), neg_sat);
+    EXPECT_EQ(testFastTanh(-std::numeric_limits<float>::infinity()), neg_sat);
+    EXPECT_NEAR(pos_sat, std::tanh(5.0f), 1e-6f);
+    EXPECT_NEAR(neg_sat, std::tanh(-5.0f), 1e-6f);
+    const float nan_out = testFastTanh(std::numeric_limits<float>::quiet_NaN());
+    EXPECT_TRUE(std::isfinite(nan_out));
+    EXPECT_GE(nan_out, -1.0f);
+    EXPECT_LE(nan_out, 1.0f);
+
+    // Fine sweep over [-10, 10]: check symmetry and accuracy vs std::tanhf.
+    float max_err_domain = 0.0f;
+    float max_err_wide = 0.0f;
+    for (int k = -10000; k <= 10000; ++k) {
+        const float x = static_cast<float>(k) * 0.001f;
+        const float y = testFastTanh(x);
+        const float ref = std::tanh(x);
+        const float err = std::fabs(y - ref);
+        if (std::fabs(x) <= 5.0f) max_err_domain = std::max(max_err_domain, err);
+        max_err_wide = std::max(max_err_wide, err);
+        EXPECT_GE(y, -1.0f);
+        EXPECT_LE(y, 1.0f);
+        if (k >= 0) {
+            EXPECT_NEAR(y, -testFastTanh(-x), 1e-6f) << "odd symmetry violated at x=" << x;
+        }
+    }
+    EXPECT_LT(max_err_domain, 5e-5f) << "512-interval LUT max error in [-5, 5]";
+    EXPECT_LT(max_err_wide, 1e-4f) << "LUT max error in [-10, 10]";
+}
+
+TEST(NNRecurrentForward, VectorizedMatchesScalarReferenceAndRecurrence_045) {
+    struct Case {
+        std::vector<int> topology;
+        std::vector<uint8_t> recurrent;
+    };
+    const std::vector<Case> cases = {
+        // Production M1 topology: 53 -> 32 -> 16r -> 3 (in_size % 4 != 0, out_size % 4 == 0 & 3)
+        {{NN_TOPOLOGY, NN_TOPOLOGY + NN_NUM_LAYERS},
+         std::vector<uint8_t>(NN_RECURRENT, NN_RECURRENT + NN_NUM_LAYERS)},
+        // Odd widths + two stacked recurrent layers (exercises NEON 4-wide + scalar tail everywhere)
+        {{13, 10, 7, 5}, {0, 1, 1, 0}},
+    };
+
+    uint32_t lcg = 0x045BEEF1u;
+    auto nextFloat = [&lcg](float scale) {
+        lcg = lcg * 1664525u + 1013904223u;
+        return ((static_cast<float>((lcg >> 8) & 0xFFFF) / 65535.0f) * 2.0f - 1.0f) * scale;
+    };
+
+    for (const auto& c : cases) {
+        const int wc = nn_weight_count(c.topology, c.recurrent);
+        const int hs = nn_hidden_state_count(c.topology, c.recurrent);
+        std::vector<float> weights(wc);
+        for (int i = 0; i < wc; ++i) weights[i] = nextFloat(0.45f);
+
+        std::vector<float> h_opt(hs, 0.0f), h_ref_fast(hs, 0.0f), h_ref_std(hs, 0.0f);
+        RecurrentTelemetry tlm_opt, tlm_ref;
+        std::vector<float> in(c.topology.front());
+        std::vector<float> out_opt(c.topology.back()), out_ref_fast(c.topology.back()),
+            out_ref_std(c.topology.back());
+
+        float max_abs_err_fast = 0.0f;
+        float max_abs_err_std = 0.0f;
+        float max_hidden_err = 0.0f;
+
+        for (int tick = 0; tick < 20; ++tick) {
+            for (int i = 0; i < c.topology.front(); ++i) in[i] = nextFloat(1.0f);
+
+            nn_forward_recurrent(weights.data(), c.topology, c.recurrent,
+                                 in.data(), out_opt.data(), h_opt.data(), &tlm_opt);
+            ref_nn_forward_recurrent(weights.data(), c.topology, c.recurrent,
+                                     in.data(), out_ref_fast.data(), h_ref_fast.data(),
+                                     /*use_fast_tanh=*/true, &tlm_ref);
+            ref_nn_forward_recurrent(weights.data(), c.topology, c.recurrent,
+                                     in.data(), out_ref_std.data(), h_ref_std.data(),
+                                     /*use_fast_tanh=*/false, nullptr);
+
+            for (int j = 0; j < c.topology.back(); ++j) {
+                max_abs_err_fast = std::max(max_abs_err_fast,
+                                            std::fabs(out_opt[j] - out_ref_fast[j]));
+                max_abs_err_std = std::max(max_abs_err_std,
+                                           std::fabs(out_opt[j] - out_ref_std[j]));
+            }
+            for (int j = 0; j < hs; ++j) {
+                max_hidden_err = std::max(max_hidden_err,
+                                          std::fabs(h_opt[j] - h_ref_fast[j]));
+            }
+        }
+
+        EXPECT_LT(max_abs_err_fast, 1e-5f)
+            << "vectorized nn_forward_recurrent diverged from scalar GEMV + fast_tanh";
+        EXPECT_LT(max_hidden_err, 1e-5f)
+            << "recurrent hidden state diverged from scalar reference";
+        EXPECT_LT(max_abs_err_std, 5e-4f)
+            << "vectorized nn_forward_recurrent diverged from scalar std::tanhf reference";
+        EXPECT_EQ(tlm_opt.sample_count, tlm_ref.sample_count);
+        EXPECT_NEAR(tlm_opt.xh_mag_sum, tlm_ref.xh_mag_sum, 1e-4);
+        EXPECT_NEAR(tlm_opt.hh_mag_sum, tlm_ref.hh_mag_sum, 1e-4);
+
+        // Also verify plain feedforward nn_forward against scalar reference.
+        std::vector<uint8_t> no_rec(c.topology.size(), 0);
+        std::vector<float> ff_opt(c.topology.back()), ff_ref(c.topology.back());
+        nn_forward(weights.data(), c.topology, in.data(), ff_opt.data());
+        ref_nn_forward_recurrent(weights.data(), c.topology, no_rec,
+                                 in.data(), ff_ref.data(), nullptr,
+                                 /*use_fast_tanh=*/true, nullptr);
+        for (int j = 0; j < c.topology.back(); ++j) {
+            EXPECT_LT(std::fabs(ff_opt[j] - ff_ref[j]), 1e-5f);
+        }
+    }
 }
 
 // Note: Full gather_pathgen_inputs test requires AircraftState + PathProvider.

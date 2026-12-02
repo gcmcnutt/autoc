@@ -12,11 +12,12 @@
 //   per scenario K (worker side, every time scenario K runs):
 //
 //   ScenarioRootPRNG(scenarioSeed[K])
-//     ├── .next() → windPRNG seed   (slot 0; FROZEN APPEND-ONLY ORDER)
-//     ├── .next() → rabbitPRNG seed (slot 1)
-//     ├── .next() → entryPRNG seed  (slot 2)
-//     ├── .next() → craftPRNG seed  (slot 3; SEEDED but unused in 033)
-//     └── .next() → cameraPRNG seed (slot 4; SEEDED but unused in 033)
+//     ├── .next() → windPRNG seed     (slot 0; FROZEN APPEND-ONLY ORDER)
+//     ├── .next() → rabbitPRNG seed   (slot 1)
+//     ├── .next() → entryPRNG seed    (slot 2)
+//     ├── .next() → craftPRNG seed    (slot 3; 034 craft variations)
+//     ├── .next() → cameraPRNG seed   (slot 4; 030/034 camera variations)
+//     └── .next() → simNoisePRNG seed (slot 5; 045 latency jitter, gyro bias, compass yaw)
 //
 //   ClassPRNG(subSeed) — independent stream per variation class
 //     .next() / .nextDouble() / .nextGaussian() — feeds variation appliers
@@ -71,8 +72,9 @@ struct ClassSubSeeds {
     uint32_t wind;     // slot 0 — wind class
     uint32_t rabbit;   // slot 1 — rabbit class (M1 speed segments, M2 crash-hull)
     uint32_t entry;    // slot 2 — entry-pose class
-    uint32_t craft;    // slot 3 — future 025; SEEDED but unused in 033
-    uint32_t camera;   // slot 4 — future 034; SEEDED but unused in 033
+    uint32_t craft;    // slot 3 — craft aero/IMU/actuator variations
+    uint32_t camera;   // slot 4 — camera mount/sensor variations
+    uint32_t simNoise; // slot 5 — 045 latency jitter, gyro bias, compass/yaw offset
 };
 
 // (deriveClassSubSeeds inline helper is defined AFTER the ScenarioRootPRNG
@@ -152,18 +154,19 @@ inline uint32_t mixClassSubSeed(uint32_t rootDraw) {
     return h == 0u ? kSeedZeroSentinel : h;
 }
 
-// Derive the 5 class sub-seeds from a scenarioSeed. Pure function;
+// Derive the 6 class sub-seeds from a scenarioSeed. Pure function;
 // deterministic; identical output for identical input across processes
 // (autoc-side prefetch + crrcsim worker (all workers) see the
 // same tuple given the same scenarioSeed). Per spec.md §2.A.
 inline ClassSubSeeds deriveClassSubSeeds(uint64_t scenarioSeed) {
     ScenarioRootPRNG root(scenarioSeed);
     ClassSubSeeds s;
-    s.wind   = mixClassSubSeed(root.next());
-    s.rabbit = mixClassSubSeed(root.next());
-    s.entry  = mixClassSubSeed(root.next());
-    s.craft  = mixClassSubSeed(root.next());
-    s.camera = mixClassSubSeed(root.next());
+    s.wind     = mixClassSubSeed(root.next());
+    s.rabbit   = mixClassSubSeed(root.next());
+    s.entry    = mixClassSubSeed(root.next());
+    s.craft    = mixClassSubSeed(root.next());
+    s.camera   = mixClassSubSeed(root.next());
+    s.simNoise = mixClassSubSeed(root.next());
     return s;
 }
 

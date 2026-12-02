@@ -302,6 +302,14 @@ struct WorkerInit {
   // ablated dmp readable by the same analytics as an unablated one.
   std::vector<uint8_t> nnInputMask;  // raw-ok: per-slot flag buffer
 
+  // 045 latency/jitter + gyro-bias + compass-yaw parity upgrade (RPC-only,
+  // never persisted in .dmp.zst). Safe compiled defaults match pre-upgrade
+  // behavior; production .ini files set live 25 / 6.0 / 0.6 / 4.0 values.
+  int computeLatencyMsec = 10;
+  double computeLatencyJitterSigmaMsec = 0.0;
+  double craftGyroBiasSigmaDps = 0.0;
+  double craftCompassYawSigmaDeg = 0.0;
+
   template<class Archive>
   void serialize(Archive& ar) {
     int m = static_cast<int>(mode);
@@ -323,7 +331,10 @@ struct WorkerInit {
        // 041 T049 -- ablation mask, appended, no version bump
        nnInputMask,
        // 043 t4 T087 -- wind envelope ranges, appended, no version bump
-       windVariation);
+       windVariation,
+       // 045 parity upgrade -- latency/jitter + gyro-bias + compass-yaw
+       computeLatencyMsec, computeLatencyJitterSigmaMsec,
+       craftGyroBiasSigmaDps, craftCompassYawSigmaDeg);
     mode = static_cast<Mode>(m);
   }
 };
@@ -349,13 +360,19 @@ struct EvalData {
   gp_scalar pCrashThisGen = static_cast<gp_scalar>(0.0);  // 030 M7d.b — gen-varying ramp
   gp_scalar variationScale = static_cast<gp_scalar>(1.0); // 030 V1.5 — gen-varying ramp [0..1]
 
+  // 045 perf #1 — when true, worker computes per-scenario ScenarioScore
+  // in-worker (via computeSingleScenarioScore) and replies with EvalResultsLite
+  // instead of full EvalResults. False for EliteReeval and EvaluateMode=1 so
+  // .dmp.zst persistence and tools are 100% unchanged.
+  bool liteResults = false;
+
   template<class Archive>
   void serialize(Archive& ar, const std::uint32_t version) {
     ar(gp, gpHash, isEliteReeval);
     int ct = static_cast<int>(controllerType);
     ar(ct);
     controllerType = static_cast<ControllerType>(ct);
-    ar(rabbitSpeedConfig, scenarioSequence, pCrashThisGen, variationScale);
+    ar(rabbitSpeedConfig, scenarioSequence, pCrashThisGen, variationScale, liteResults);
   }
 };
 CEREAL_CLASS_VERSION(EvalData, 1)
@@ -880,10 +897,125 @@ static_assert(EvalResults::kSchemaVersion == 6,
               "EvalResults::kSchemaVersion and CEREAL_CLASS_VERSION(EvalResults, N) "
               "must agree — bump both or neither.");
 
+// 030 M11.wrap T088 — tracker-mode per-scenario diagnostics (moved here from
+// fitness_decomposition.h in 045 perf #1 so EvalResultsLite can serialize
+// ScenarioScore over RPC without circular includes). All fields observation-only.
+struct TrackerDiag {
+  int loss_geom_too_far = 0;     // computeStepScore < threshold, distTermSq dominates
+  int loss_geom_angle = 0;       // computeStepScore < threshold, angleTermSq dominates
+  int loss_geom_overshoot = 0;   // along > 0 (chase forward of rabbit, sharp ahead-ramp)
+  int loss_hull = 0;             // hull strike fired this tick (scenario-terminating; max 1)
+
+  // Visibility + ramp eligibility (per-scenario fractions, [0,1]).
+  float vis_frac = 0.0f;         // ticks with >=1 beacon visible / total ticks
+  float in_fit_ramp_frac = 0.0f; // ticks computeStepScore >= threshold / total ticks
+
+  // Range / closure / overrun stats (chase->target).
+  float range_min = 0.0f;        // m, min chase->target distance over scenario
+  float range_med = 0.0f;        // m, median
+  float range_p95 = 0.0f;        // m, 95th percentile
+  int closure_flips = 0;         // sign reversals of d(range)/dt (overshoot-recover count)
+  float max_closure_rate = 0.0f; // m/s, peak signed closure rate (+= closing)
+
+  // Forward-looking diagnostics (327-330 backlog entry).
+  int max_lost_sight_run = 0;    // ticks, longest run of "both beacons sentinel"
+  float spiral_ratio = 0.0f;     // mean per-tick |gyro| / max(|vel|, 1) — high = spiraling
+  float thrash_rate_pt = 0.0f;   // pitch-axis transitions per second (|d(out_pt)| > 0.5)
+  float thrash_rate_rl = 0.0f;   // roll-axis transitions per second
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    ar(loss_geom_too_far, loss_geom_angle, loss_geom_overshoot, loss_hull,
+       vis_frac, in_fit_ramp_frac,
+       range_min, range_med, range_p95, closure_flips, max_closure_rate,
+       max_lost_sight_run, spiral_ratio, thrash_rate_pt, thrash_rate_rl);
+  }
+};
+
+// Per-scenario fitness score (022 + 027 v4 + 043 T102; moved here in 045 perf #1
+// so EvalResultsLite can carry compact precomputed scores over RPC).
+// Re-exported via fitness_decomposition.h (which includes protocol.h).
+struct ScenarioScore {
+  gp_fitness score;            // Tracking (negated accumulated points, lower = better)
+  gp_fitness stability_score;  // Per-tick (|out_pt|-1) + (|out_rl|-1) summed; lower = better
+  gp_fitness energy_score;     // Convex throttle-power integral (>= 0; lower = better)
+  gp_fitness excess_rotation = 0;  // 043 T102: craft_rotation - path_rotation (rad)
+  gp_fitness craft_rotation = 0;
+  gp_fitness path_rotation = 0;
+  gp_fitness prediction_score; // 038 US3: tracker aux span/closure-predictor error
+  bool crashed;
+  CrashReason crashReason;
+  autoc::eval::ArenaEgressKind egress_kind;  // 041 P2-4: bound attribution for Eval crashes
+  int steps_completed;
+  int steps_total;
+
+  // Streak diagnostics (tracking-only, for diagnostics not selection)
+  int maxStreak;
+  int totalStreakSteps;
+  gp_fitness maxMultiplier;
+
+  // 030 M11.wrap — tracker-mode diagnostics; zero in pathgen mode.
+  TrackerDiag tracker_diag;
+
+  ScenarioScore()
+      : score(0.0), stability_score(0.0), energy_score(0.0),
+        prediction_score(0.0),
+        crashed(false), crashReason(CrashReason::None),
+        egress_kind(autoc::eval::ArenaEgressKind::NONE),
+        steps_completed(0), steps_total(0),
+        maxStreak(0), totalStreakSteps(0), maxMultiplier(1.0) {}
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    int cr = static_cast<int>(crashReason);
+    int ek = static_cast<int>(egress_kind);
+    ar(score, stability_score, energy_score,
+       excess_rotation, craft_rotation, path_rotation,
+       prediction_score,
+       crashed, cr, ek,
+       steps_completed, steps_total,
+       maxStreak, totalStreakSteps, maxMultiplier,
+       tracker_diag);
+    crashReason = static_cast<CrashReason>(cr);
+    egress_kind = static_cast<autoc::eval::ArenaEgressKind>(ek);
+  }
+};
+
+// 045 perf #1 — Compact worker->autoc RPC reply when EvalData::liteResults == true.
+// RPC-only (NEVER persisted to .dmp.zst; elite reeval and EvaluateMode=1 use full
+// EvalResults unchanged). Carries precomputed ScenarioScore[N] (computed in-worker
+// via computeSingleScenarioScore for 100% bitwise parity with full scoring) plus
+// summary counters, cutting per-individual wire payload ~2,000x (~44 KB vs ~80 MB)
+// and eliminating parent 12.8 GB RSS / deserialization overhead.
+struct EvalResultsLite {
+  uint64_t gpHash = 0;
+  std::vector<ScenarioScore> scenarioScores;
+  uint64_t totalTicks = 0;
+  int workerId = -1;
+  int workerPid = 0;
+  int workerEvalCounter = 0;
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    ar(gpHash, scenarioScores, totalTicks,
+       workerId, workerPid, workerEvalCounter);
+  }
+
+  void clear() {
+    gpHash = 0;
+    scenarioScores.clear();
+    totalTicks = 0;
+    workerId = -1;
+    workerPid = 0;
+    workerEvalCounter = 0;
+  }
+};
+
 struct WorkerContext {
   std::unique_ptr<TcpSocket> socket;
   pid_t childPid = 0;
   EvalResults evalResults;
+  EvalResultsLite evalResultsLite;
   int workerId = -1;
 };
 

@@ -77,6 +77,21 @@ struct InavFwRateState {                       // raw-ok: FDM-native state block
     double msSinceTargetHigh = 1e9;             // ms since |rateTarget| last > 0.2·maxRate
     bool   primed = false;                       // first call seeds gyroPt1 + prevGyroRate (no transient / D spike)
 
+    // 045 perf #5 — per-state caches for constant dt/cutoff PT1 gains and
+    // piecewise-constant setpoint Gaussian damping (eliminates redundant
+    // divisions and 90% of exp() calls across constant-command 5 ms substeps;
+    // 100% bitwise identical to recomputing every call).
+    double cachedDt = -1.0;
+    double cachedGyroLpfHz = -1.0;
+    double cachedGyroPt1Gain = 1.0;
+    double cachedDtermLpfHz = -1.0;
+    double cachedDtermPt1Gain = 1.0;
+    double cachedRateTarget = 0.0;
+    double cachedMaxRate = -1.0;
+    double cachedLockThresholdPct = -1.0;
+    double cachedDamping = 1.0;
+    bool   dampingCached = false;
+
     void reset() { *this = InavFwRateState{}; }
 };
 
@@ -114,13 +129,25 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
     // matching INAV's gyro.c -> pid.c pipeline (045 F-10). Setpoint is NOT
     // low-pass filtered. First call seeds both gyroPt1 and prevGyroRate so
     // scenario start injects no startup transient or D spike.
+    const bool dtChanged = (dt != s.cachedDt);
+    if (dtChanged || g.gyroLpfHz != s.cachedGyroLpfHz) {
+        s.cachedGyroLpfHz = g.gyroLpfHz;
+        s.cachedGyroPt1Gain = pt1Gain(dt, g.gyroLpfHz);
+    }
+    if (dtChanged || g.dtermLpfHz != s.cachedDtermLpfHz) {
+        s.cachedDtermLpfHz = g.dtermLpfHz;
+        s.cachedDtermPt1Gain = pt1Gain(dt, g.dtermLpfHz);
+    }
+    if (dtChanged) {
+        s.cachedDt = dt;
+    }
+
     if (!s.primed) {
         s.gyroPt1 = gyroRateDps;
         s.prevGyroRate = gyroRateDps;
         s.primed = true;
     } else {
-        const double gg = pt1Gain(dt, g.gyroLpfHz);
-        s.gyroPt1 += (gyroRateDps - s.gyroPt1) * gg;
+        s.gyroPt1 += (gyroRateDps - s.gyroPt1) * s.cachedGyroPt1Gain;
     }
     const double filteredGyro = s.gyroPt1;
 
@@ -129,7 +156,16 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
     const double rateError = rateTarget - filteredGyro;
 
     // Gaussian setpoint attenuation: aP=aD=damping (highest at zero rate).
-    const double damping = inavFwRateDamping(g, rateTarget);
+    if (!s.dampingCached || rateTarget != s.cachedRateTarget ||
+        g.maxRate != s.cachedMaxRate ||
+        g.itermLockRateThresholdPct != s.cachedLockThresholdPct) {
+        s.cachedRateTarget = rateTarget;
+        s.cachedMaxRate = g.maxRate;
+        s.cachedLockThresholdPct = g.itermLockRateThresholdPct;
+        s.cachedDamping = inavFwRateDamping(g, rateTarget);
+        s.dampingCached = true;
+    }
+    const double damping = s.cachedDamping;
     const double aP = damping;
     const double aD = damping;
 
@@ -148,7 +184,7 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
     // D — on filtered measurement (prevGyro − filteredGyro), PT2-filtered at
     // dterm_lpf_hz, ×kD/dt.
     const double dRaw = (s.prevGyroRate - filteredGyro) * g.kD / dt;
-    const double dg = pt1Gain(dt, g.dtermLpfHz);
+    const double dg = s.cachedDtermPt1Gain;
     s.dtermPt2a += (dRaw - s.dtermPt2a) * dg;      // PT2 = two cascaded PT1
     s.dtermPt2b += (s.dtermPt2a - s.dtermPt2b) * dg;
     const double D = s.dtermPt2b * aD;
@@ -244,6 +280,7 @@ struct ImuImperfections {                                  // raw-ok: FDM-native
     double gyroScaleX       = 1.0;
     double gyroScaleY       = 1.0;
     double gyroScaleZ       = 1.0;
+    double gyroBiasRadS[3]  = {0.0, 0.0, 0.0};  // rad/s, constant zero-rate bias (045)
     double accelScaleX      = 1.0;
     double accelScaleY      = 1.0;
     double accelScaleZ      = 1.0;
@@ -313,9 +350,9 @@ inline void applyImuGyroImperfections(const ImuImperfections& imp,
     double rx, ry, rz;
     rotateBodyToImu(imp.misalignRollDeg, imp.misalignPitchDeg, imp.misalignYawDeg,
                     gx, gy, gz, rx, ry, rz);
-    outGx = rx * imp.gyroScaleX;
-    outGy = ry * imp.gyroScaleY;
-    outGz = rz * imp.gyroScaleZ;
+    outGx = rx * imp.gyroScaleX + imp.gyroBiasRadS[0];
+    outGy = ry * imp.gyroScaleY + imp.gyroBiasRadS[1];
+    outGz = rz * imp.gyroScaleZ + imp.gyroBiasRadS[2];
 }
 
 inline void applyImuAccelImperfections(const ImuImperfections& imp,
@@ -327,6 +364,198 @@ inline void applyImuAccelImperfections(const ImuImperfections& imp,
     outAx = rx * imp.accelScaleX + imp.accelBiasX;
     outAy = ry * imp.accelScaleY + imp.accelBiasY;
     outAz = rz * imp.accelScaleZ + imp.accelBiasZ;
+}
+
+// ============================================================================
+// 045 perf #5 + compass/yaw heading offset — Precomputed per-scenario IMU
+// rotation matrix R_{imu<-body}, board-alignment quaternion q_{body<-imu}, and
+// world-Z (NED Down) compass yaw quaternion q_z(compassYawRad).
+// Rebuilt ONCE per scenario reset instead of recomputing sin/cos every 5 ms.
+// ============================================================================
+struct CachedImuTransform {                                // raw-ok: FDM-native
+    ImuImperfections imp{};
+    double m[3][3] = {
+        {1.0, 0.0, 0.0},
+        {0.0, 1.0, 0.0},
+        {0.0, 0.0, 1.0}
+    };
+    bool   rotIsIdentity    = true;
+    double qBodyFromImu[4]  = {1.0, 0.0, 0.0, 0.0};  // w, x, y, z
+    double compassYawRad    = 0.0;
+    double qCompassYawW     = 1.0;                   // cos(compassYawRad / 2)
+    double qCompassYawZ     = 0.0;                   // sin(compassYawRad / 2)
+    bool   hasCompassYaw    = false;
+
+    void build(const ImuImperfections& inImp, double inCompassYawRad = 0.0) {
+        imp = inImp;
+        compassYawRad = inCompassYawRad;
+        rotIsIdentity = (imp.misalignRollDeg == 0.0 &&
+                         imp.misalignPitchDeg == 0.0 &&
+                         imp.misalignYawDeg == 0.0);
+        if (rotIsIdentity) {
+            m[0][0] = 1.0; m[0][1] = 0.0; m[0][2] = 0.0;
+            m[1][0] = 0.0; m[1][1] = 1.0; m[1][2] = 0.0;
+            m[2][0] = 0.0; m[2][1] = 0.0; m[2][2] = 1.0;
+            qBodyFromImu[0] = 1.0;
+            qBodyFromImu[1] = 0.0;
+            qBodyFromImu[2] = 0.0;
+            qBodyFromImu[3] = 0.0;
+        } else {
+            constexpr double kDeg2Rad = M_PI / 180.0;
+            const double r = imp.misalignRollDeg  * kDeg2Rad;
+            const double p = imp.misalignPitchDeg * kDeg2Rad;
+            const double y = imp.misalignYawDeg   * kDeg2Rad;
+            const double cr = std::cos(r), sr = std::sin(r);
+            const double cp = std::cos(p), sp = std::sin(p);
+            const double cy = std::cos(y), sy = std::sin(y);
+
+            // R_{imu <- body} = Rx(-roll) * Ry(-pitch) * Rz(-yaw)
+            m[0][0] =  cp * cy;
+            m[0][1] =  cp * sy;
+            m[0][2] = -sp;
+
+            m[1][0] =  sr * sp * cy - cr * sy;
+            m[1][1] =  sr * sp * sy + cr * cy;
+            m[1][2] =  sr * cp;
+
+            m[2][0] =  cr * sp * cy + sr * sy;
+            m[2][1] =  cr * sp * sy - sr * cy;
+            m[2][2] =  cr * cp;
+
+            imuMisalignQuatWxyz(imp.misalignRollDeg, imp.misalignPitchDeg, imp.misalignYawDeg,
+                                qBodyFromImu[0], qBodyFromImu[1], qBodyFromImu[2], qBodyFromImu[3]);
+        }
+
+        hasCompassYaw = (compassYawRad != 0.0);
+        if (hasCompassYaw) {
+            qCompassYawW = std::cos(0.5 * compassYawRad);
+            qCompassYawZ = std::sin(0.5 * compassYawRad);
+        } else {
+            qCompassYawW = 1.0;
+            qCompassYawZ = 0.0;
+        }
+    }
+
+    inline void rotateBodyToImu(double vx, double vy, double vz,
+                                double& outX, double& outY, double& outZ) const {
+        if (rotIsIdentity) {
+            outX = vx; outY = vy; outZ = vz;
+            return;
+        }
+        outX = m[0][0] * vx + m[0][1] * vy + m[0][2] * vz;
+        outY = m[1][0] * vx + m[1][1] * vy + m[1][2] * vz;
+        outZ = m[2][0] * vx + m[2][1] * vy + m[2][2] * vz;
+    }
+
+    inline void applyGyro(double gx, double gy, double gz,
+                          double& outGx, double& outGy, double& outGz) const {
+        double rx, ry, rz;
+        rotateBodyToImu(gx, gy, gz, rx, ry, rz);
+        outGx = rx * imp.gyroScaleX + imp.gyroBiasRadS[0];
+        outGy = ry * imp.gyroScaleY + imp.gyroBiasRadS[1];
+        outGz = rz * imp.gyroScaleZ + imp.gyroBiasRadS[2];
+    }
+
+    inline void applyAccel(double ax, double ay, double az,
+                           double& outAx, double& outAy, double& outAz) const {
+        double rx, ry, rz;
+        rotateBodyToImu(ax, ay, az, rx, ry, rz);
+        outAx = rx * imp.accelScaleX + imp.accelBiasX;
+        outAy = ry * imp.accelScaleY + imp.accelBiasY;
+        outAz = rz * imp.accelScaleZ + imp.accelBiasZ;
+    }
+
+    // Apply compass heading offset (WORLD-Z NED Down LEFT-multiply) and board
+    // alignment (body-frame RIGHT-multiply) to true attitude quaternion:
+    //   qObs = q_z(compassYawRad) * qTrue * qBodyFromImu
+    // Zero compass yaw + zero board misalignment is a bit-exact pass-through.
+    inline void applyObservedAttitudeWxyz(double qw, double qx, double qy, double qz,
+                                          double& outW, double& outX,
+                                          double& outY, double& outZ) const {
+        if (rotIsIdentity && !hasCompassYaw) {
+            outW = qw; outX = qx; outY = qy; outZ = qz;
+            return;
+        }
+        double w1 = qw, x1 = qx, y1 = qy, z1 = qz;
+        if (!rotIsIdentity) {
+            const double bw = qBodyFromImu[0];
+            const double bx = qBodyFromImu[1];
+            const double by = qBodyFromImu[2];
+            const double bz = qBodyFromImu[3];
+            w1 = qw * bw - qx * bx - qy * by - qz * bz;
+            x1 = qw * bx + qx * bw + qy * bz - qz * by;
+            y1 = qw * by - qx * bz + qy * bw + qz * bx;
+            z1 = qw * bz + qx * by - qy * bx + qz * bw;
+        }
+        if (hasCompassYaw) {
+            // Left-multiply by q_z = (qCompassYawW, 0, 0, qCompassYawZ)
+            const double cw = qCompassYawW;
+            const double cz = qCompassYawZ;
+            outW = cw * w1 - cz * z1;
+            outX = cw * x1 - cz * y1;
+            outY = cw * y1 + cz * x1;
+            outZ = cw * z1 + cz * w1;
+        } else {
+            outW = w1; outX = x1; outY = y1; outZ = z1;
+        }
+        const double n = std::sqrt(outW * outW + outX * outX + outY * outY + outZ * outZ);
+        if (n > 0.0) {
+            const double invN = 1.0 / n;
+            outW *= invN; outX *= invN; outY *= invN; outZ *= invN;
+        }
+    }
+};
+
+// ============================================================================
+// 045 latency + jitter model — per-tick compute latency draw.
+// ============================================================================
+// Clamps to [5, 45] ms so the single-slot gPendingCommand never overwrites
+// across 50 ms frames, and quantizes to the nearest 5 ms physics substep.
+inline unsigned long clampAndRoundLatencyMsec(double rawMsec) {  // raw-ok
+    const double clamped = std::clamp(rawMsec, 5.0, 45.0);
+    const long rounded = std::lround(clamped / 5.0) * 5L;
+    return static_cast<unsigned long>(std::clamp(rounded, 5L, 45L));
+}
+
+template <typename Prng>
+inline unsigned long sampleComputeLatencyMsec(unsigned long meanMsec,
+                                              double jitterSigmaMsec,
+                                              Prng& prng) {      // raw-ok
+    const double sigma = (jitterSigmaMsec > 0.0) ? jitterSigmaMsec : 0.0;
+    const double draw = prng.nextGaussian(sigma);
+    return clampAndRoundLatencyMsec(static_cast<double>(meanMsec) + draw);
+}
+
+// ============================================================================
+// 045 perf #3 — Direct diagonal evaluation of Dryden turbulence tensor
+// transform: diag(L * W * diag(d0, d1, d2) * W^T * L^T), where W is the
+// wind-to-local matrix [[wx, -wy, 0], [wy, wx, 0], [0, 0, 1]].
+// Exact even when normalized airmass has nonzero vertical component (wx^2+wy^2!=1).
+// ============================================================================
+inline void transformDrydenDiagonals(
+    const double L[3][3], double wx, double wy,
+    double Lu_in, double Lv_in, double Lw_in,
+    double sigu_in, double sigw_in,  // sigv_in == sigu_in
+    double& Lu_out, double& Lv_out, double& Lw_out,
+    double& sigu_out, double& sigv_out, double& sigw_out) {      // raw-ok
+    const double m00 = L[0][0] * wx + L[0][1] * wy;
+    const double m01 = L[0][1] * wx - L[0][0] * wy;
+    const double m10 = L[1][0] * wx + L[1][1] * wy;
+    const double m11 = L[1][1] * wx - L[1][0] * wy;
+    const double m20 = L[2][0] * wx + L[2][1] * wy;
+    const double m21 = L[2][1] * wx - L[2][0] * wy;
+
+    const double m00_2 = m00 * m00, m01_2 = m01 * m01, l02_2 = L[0][2] * L[0][2];
+    const double m10_2 = m10 * m10, m11_2 = m11 * m11, l12_2 = L[1][2] * L[1][2];
+    const double m20_2 = m20 * m20, m21_2 = m21 * m21, l22_2 = L[2][2] * L[2][2];
+
+    Lu_out = m00_2 * Lu_in + m01_2 * Lv_in + l02_2 * Lw_in;
+    Lv_out = m10_2 * Lu_in + m11_2 * Lv_in + l12_2 * Lw_in;
+    Lw_out = m20_2 * Lu_in + m21_2 * Lv_in + l22_2 * Lw_in;
+
+    sigu_out = (m00_2 + m01_2) * sigu_in + l02_2 * sigw_in;
+    sigv_out = (m10_2 + m11_2) * sigu_in + l12_2 * sigw_in;
+    sigw_out = (m20_2 + m21_2) * sigu_in + l22_2 * sigw_in;
 }
 
 // ============================================================================

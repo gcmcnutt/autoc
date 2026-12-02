@@ -119,7 +119,7 @@ the training box of keys it wrote itself.
   then reports twice. Expect zero GET.OBJECT from the training box on that run's keys (`s3_egress_check.py`). Record in MANIFEST.
   The month-end egress figure is T113
 
-**Checkpoint**: US1 merged and in use (no CMake edit, no format change).
+**Checkpoint**: US1 merged and in use (no CMake edit, no format change). *(2026-12-01, `ba9052e`: `/tmp/autoc-dmp-cache` default + fail-fast `--allow-s3-fetch` / `AUTOC_ALLOW_S3_FETCH=1` landed, `31/31` `s3_run_selector_tests`, verified 0 S3 GETs across 11/11 live cache-only PNGs; T009/T013 remain open for admin S3 access-log confirmation.)*
 
 ---
 
@@ -265,9 +265,10 @@ reviewable against the configuration of record.
 - [X] T034 [US4] (operator) [USB] Checklist A7 + A8. *(A7 2026-11-13: no pulses on loss; A8 2026-11-18: `firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`, log v6, 50 ms tick — read from the flight-log header, identical to the 11-08 flight; poll rate 20.0–20.1 Hz (B10). [results](bench-results-20261118.md))* Record the SBUS receiver's own failsafe mode: it must be "no pulses" or a
   flagged failsafe, never "hold" (R17). Record the xiao boot banner (build, genome `a5ed3521ea1e70b7`, log format version, MSP poll
   rate) by listening only, without racing the 8 s boot window. Results in `bench-results-YYYYMMDD.md`
-- [X] T035 [US4] (operator) [USB] C3 *(2026-11-18: INAV's 6-point failed (IMU-frame positions) ⇒ fitted from 17 poses through the frame chain (`acc_cal_fit.py`); after: 12 poses worst 1.2 mg, offsets < 0.4 mg; board re-solved 1740 / 20; `ins_gravity_cmss` re-record goes with T036; [results](bench-results-20261118.md))*: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
+- [X] T035 [US4] (operator) [USB] C3 *(2026-11-18: INAV's 6-point failed (IMU-frame positions) ⇒ fitted from 17 poses through the frame chain (`acc_cal_fit.py`); after: 12 poses worst 1.2 mg, offsets < 0.4 mg; board re-solved 1740 / 20; `ins_gravity_cmss` re-record goes with T036; [results](bench-results-20261118.md). ⚠️ **2026-12-01 pre-flight drift alert:** stationary level bench reads on `64c4ee39` show persistent **−46 to −53 mg Z offset** — USB `0.945–0.949 g` and battery `0.953 g` in `eval-results/bench-20261201/` — tracked in T035b)*: a 6-point accel calibration on the level reference, then ≥ 12 static poses (blackbox ACC,
   10 s each) through `cal_verify.py`. Pass: |f| = 1.000 ± 0.005 g; cross-axis < 1 % (else record it). Then re-record
   `ins_gravity_cmss` level and still (bench-results 11-12 read |a| 0.986 g). Rows in `config-changeset-art1.md`
+- [ ] T035b [US4] (operator) [USB] **Fresh 6-axis accel calibration & multi-day MPU6000 Z-offset drift stability check (Article 1):** run a fresh 6-axis accel calibration on Article 1 and track multi-day static Z-offset stability against the persistent **−46 to −53 mg** MPU6000 Z-axis offset drift observed on clean mass-erased flash `64c4ee39` (seen on both USB `0.945–0.949 g` and battery `0.953 g` in `eval-results/bench-20261201/`). **Stop-gate:** swap the FC (`MATEKF722MINI`) if the Z-offset keeps walking across days after recalibration. Record results in `config-changeset-art1.md`
 - [X] T036 [US4] (operator) [USB] C4 + FR-007a. *(2026-11-18: two still, level boots: gyro zero −31 / 31 / 8 both times, gravity 980.62 / 980.55; pinned −31 / 31 / 8, 980.621, `init_gyro_cal` OFF; 943.52 explained in R5; [results](bench-results-20261118.md))* Record the gyro zero and gravity level and still, with `init_gyro_cal = ON` for one
   boot. Then set them with `inav_cli_apply.py`, with `init_gyro_cal = OFF` and `inav_w_acc_bias = 0` (both already on the FC), and
   read them back. Write the explanation of the stored 943.52 cm/s² into research.md R5 and `config-changeset-art1.md`: a boot
@@ -285,7 +286,7 @@ reviewable against the configuration of record.
 - [ ] T040 [US4] (operator) [PROP] D1 mount survey (quickstart § 5): denom 1, GYRO_RAW + ACC, a throttle sweep, then three steady
   points; analyse with `mount_survey.py`; results in `bench-results-YYYYMMDD.md`
 - [ ] T041 [US4] (operator) [PROP] D2: heading drift across the throttle range, and with the servos sweeping and the motor off (MAG
-  logged); the I2C error count under motor load (`msp_bench_read.py --watch`, A10). Results in `bench-results-YYYYMMDD.md`
+  logged); the I2C error count under motor load (`msp_bench_read.py --watch`, A10). Results in `bench-results-YYYYMMDD.md` *(2026-12-01 no-prop bench, `eval-results/bench-20261201/`: no-prop throttle sweep **PASS** — `|Δmag| = 0.70%`, `Δheading = -0.03°`, clears ESC PWM switching EMI; loaded **15–25 A prop-current EMI test**, servo-sweep MAG check & under-load I2C watch still owed)*
 - [ ] T042 [US4] (operator) [PROP] D3 + D4: the baro's prop-wash step and a 10 min static baro drift; per-satellite C/N0 via the CLI `gpssats` command (disarmed; leaving the CLI with `exit` reboots the FC) or u-center through `gpspassthrough`. INAV 8.0's `MSP_GPSSVINFO` is a stub that reports no satellites (found 2026-11-12); `msp_bench_read.py --svinfo` falls back to sats / HDOP / EPH, with the
   xiao powered vs unpowered and the motor off vs running. Results in `bench-results-YYYYMMDD.md`
 - [ ] T043 [US4] (operator) [OUT] E1 + E2 + E3, outdoors:
@@ -344,7 +345,7 @@ firmware change.
 **Independent test**: outdoors, with autoc engaged on the bench, block the GPS antenna. The offline tool flags the interval in the
 blackbox, and the policy keeps flying exactly as before.
 
-- [ ] T051 [US5] (operator) B1 and the blackbox rate (FR-014; class E), applied with `inav_cli_apply.py` and read back:
+- [X] T051 [US5] (operator) B1 and the blackbox rate (FR-014; class E), applied with `inav_cli_apply.py` and read back *(2026-12-01 Article 1 bench: `blackbox MAG`, `blackbox NAV_ACC`, and `set blackbox_rate_denom = 32` applied, saved, and verified post-reboot; `debug_mode = VIBE` retained; `SPIFLASH` 32 MiB with 24.47 MiB / 76.5% free; Xiao re-linked `mspOK=Y nav=XZ`. Powered no-prop bench run `eval-results/bench-20261201/` confirmed `blackbox_rate_denom = 32` [`59.65 Hz`] + `MAG` + `NAV_ACC` with **zero dropped loop iterations** [`2049/2049` exact `dloop == 32`, `accClipCount = 0`]; record rate in `config-changeset-art1.md` with T049)*:
   - enable the `MAG` and `NAV_ACC` field groups;
   - keep `debug_mode = VIBE`: it is the blackbox's only source of accWeight (research R9);
   - set `blackbox_rate_denom` from the write bandwidth. Bench-log with the motor running at 8, 16 and 32 and take the fastest with
@@ -368,6 +369,7 @@ blackbox, and the policy keeps flying exactly as before.
 - [ ] T054 [US5] (operator) [OUT] SC-005, the satellite-block test (quickstart § 7, checklist E5): 3D fix and ≥ 8 sats, armed in
   bench mode, autoc engaged, motor disconnected, blackbox at the T051 settings. Cover the antenna for ~15 s. Then the tool flags
   LOW_SATS, the EPH growth, the freeze and the step on reacquire, and engagement is unchanged. Record in `bench-results-YYYYMMDD.md`
+- [ ] T054b [US5] (operator) [OUT] **Outdoor GPS gap investigation under active 20 Hz MSP override (`MATEKF722MINI`):** investigate the `2.197 s` GPS gap observed on the indoor powered bench (`eval-results/bench-20261201/`, `535.203–537.399 s` right at `mspOv 3→2` override engage despite 17 sats, which pulled bench AHRS pitch `-2.5°` via `imuCalculateGPSacceleration`). Reproduce outdoors with open sky + active 20 Hz MSP override (`blackbox` + `*.gps.csv`) to separate indoor multipath from UART/serial contention on `MATEKF722MINI`. Record verdict in `bench-results-YYYYMMDD.md`
 - [X] T055 [P] [US5] `specs/BACKLOG.md`: per-tick companion fault flags deferred (state message v2, flight log v7 tick fields, an
   on-board derivation). The contracts are the design of record. A revived v2 also needs `failsafe_phase`, receiver-signal flags and
   box bits 32–63 (R16 B-5; bench A3: MSP RC OVERRIDE is bit 40)
@@ -560,12 +562,12 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L1: mode bits by permanent id (B-3; also gives B-5 through the real FAILSAFE bit, with no state-message change)
 
-- [ ] T080 [US7] Test first. Write a pure `xiao/include/box_map.h` that maps permanent ids (ARM, FAILSAFE, NAV RTH, NAV POSHOLD, NAV
+- [ ] T080 [US7] *(superseded by F-01 deterministic semantic `status_flags` in T106/T107, 2026-11-30; no `MSP_BOXIDS`/`box_map.h` needed)* Test first. Write a pure `xiao/include/box_map.h` that maps permanent ids (ARM, FAILSAFE, NAV RTH, NAV POSHOLD, NAV
   ALTHOLD; ids from `~/inav/src/main/fc/fc_msp_box.c`) to bit positions from an `MSP_BOXIDS` reply. Test it in the new
   `tests/xiao_safety_tests.cc` with the article 1 reply captured on the bench (ARM = bit 0, FAILSAFE = bit 29, ALTHOLD = bit 19)
   as `tests/fixtures/boxids_art1.bin`. A reply without ARM or FAILSAFE ⇒ the map is invalid. Register `xiao_safety_tests` in
   `CMakeLists.txt` (⇒ clean `rebuild-perf.sh`, operator)
-- [ ] T081 [US7] Implement it in `xiao/src/msplink.cpp` (+ `xiao/src/MSP.cpp`). Request `MSP_BOXIDS` at boot. If the map is
+- [ ] T081 [US7] *(superseded by F-01 in T106/T107, 2026-11-30)* Implement it in `xiao/src/msplink.cpp` (+ `xiao/src/MSP.cpp`). Request `MSP_BOXIDS` at boot. If the map is
   invalid, refuse engagement and say so on the console. Replace the fixed `MSP_MODE_ARM` / `MSP_MODE_FAILSAFE` bits
   (`xiao/include/MSP.h:77,96`) with the mapped bits, so the failsafe stop watches the real FAILSAFE bit, not NAV ALTHOLD
 - [ ] T082 [US7] (operator) After record (B3, H1: the xiao now stops on a real failsafe and not on ALTHOLD), then the L1 flight,
@@ -573,10 +575,10 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L2: no resume after an in-flight xiao reboot (B-2a)
 
-- [ ] T083 [US7] Test first, in `tests/xiao_safety_tests.cc`. Write a pure state machine `xiao/include/engage_latch.h`. If the
+- [X] T083 [US7] *(2026-11-30, `ba9052e`: `safety::EngageLatch` in `xiao/include/safety_guards.h`, `testL2EngageLatch` in `xiao/test/test_safety_and_log_v7.cc`, 8/8 Xiao safety tests PASS)* Test first, in `tests/xiao_safety_tests.cc`. Write a pure state machine `xiao/include/engage_latch.h`. If the
   first valid state after boot reports armed, this is an in-flight reboot: engagement is blocked until a disarm → arm cycle is
   seen, whatever RC9 does. A cold boot while disarmed is normal
-- [ ] T084 [US7] Implement it in `xiao/src/msplink.cpp` (~lines 761–781) and `xiao/src/main.cpp`. Report the reboot with RESETREAS
+- [X] T084 [US7] *(2026-11-30, `ba9052e`: integrated in `xiao/src/msplink.cpp` + `fault_guard.cpp` with `RESETREAS` & log v7 `kEventRebootBlocked=12`, 2/2 pio envs PASS)* Implement it in `xiao/src/msplink.cpp` (~lines 761–781) and `xiao/src/main.cpp`. Report the reboot with RESETREAS
   and the fault breadcrumb on the console, and in the log through the existing event record if `flightlog_decode.py` accepts a new
   event code without a layout change (otherwise it is a format change for its own step, Constitution V)
 - [ ] T085 [US7] (operator) After record (H3: an xiao reset with RC9 high does not re-engage), then the L2 flight, then the note.
@@ -584,14 +586,14 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L3: bounded run on bad output (B-4, first half)
 
-- [ ] T086 [US7] Test first, in `tests/xiao_safety_tests.cc`: an NN-output validity check (NaN or out of range ⇒ invalid)
-- [ ] T087 [US7] In `xiao/src/msplink.cpp`: fix the `flight_path.empty()` early return (~line 409) that skips the 60 s run
+- [X] T086 [US7] *(2026-11-30, `ba9052e`: `nnInputsValid`/`nnOutputsValid`/`MspStalenessGuard` in `xiao/include/safety_guards.h`, `testL3ValidationAndStaleness` under `-fno-finite-math-only`, 8/8 Xiao safety tests PASS)* Test first, in `tests/xiao_safety_tests.cc`: an NN-output validity check (NaN or out of range ⇒ invalid)
+- [X] T087 [US7] *(2026-11-30, `ba9052e`: `flight_path.empty()` timeout fix + `kReasonNnOutputInvalid=9` / `kReasonMspStale=10` in `xiao/src/msplink.cpp` & all v7 decoders, 56/56 ctest & 2/2 pio envs PASS)* In `xiao/src/msplink.cpp`: fix the `flight_path.empty()` early return (~line 409) that skips the 60 s run
   timeout, and stop on invalid output with a new reason `kReasonNnOutputInvalid` (decoders updated in the same change)
 - [ ] T088 [US7] (operator) After record, then the L3 flight, then the note
 
 ### L4: neutral, motor-off frames on every stop (B-1); this changes every disengage
 
-- [ ] T089 [US7] In `stopAutoc` (`xiao/src/msplink.cpp` ~line 181), on every stop send zero-rate (roll = pitch = yaw = 1500),
+- [ ] T089 [US7] *(code + unit test done 2026-11-30 in `ba9052e`/T107 via `StopFrameSender` 4-tick 200 ms burst & `stopAutoc` before disarm log close; `pilot-brief.md` update before flight still open)* In `stopAutoc` (`xiao/src/msplink.cpp` ~line 181), on every stop send zero-rate (roll = pitch = yaw = 1500),
   **minimum-throttle** (1000) `MSP_SET_RAW_RC` frames for ≥ 3 ticks (150 ms) so at least one lands, then go quiet. INAV then holds
   that neutral command, with the motor off through `motorstop_on_low`, until its override times out and hands the pilot's
   channels back. RC9 low needs none. Surface behaviour after the hold stays as decided in FR-015b (2) and T057. Update
@@ -611,7 +613,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L6: control-loop watchdog (B-4, second half)
 
-- [ ] T093 [US7] Test first, in `tests/xiao_safety_tests.cc`: a pure stall detector (no completed 20 Hz tick for 1 s while engaged
+- [X] T093 [US7] *(2026-11-30, `ba9052e`: `ControlLoopStallWatchdog` in `xiao/include/safety_guards.h`, `mbed::Ticker` + `faultGuardTriggerStallReset()` in `msplink.cpp`/`fault_guard.cpp`, `#ifdef BENCH_STALL_HOOK` `STALL` command in `bluetooth.cpp`, 8/8 Xiao safety tests & 2/2 pio envs PASS)* Test first, in `tests/xiao_safety_tests.cc`: a pure stall detector (no completed 20 Hz tick for 1 s while engaged
   ⇒ trip). Then implement it in `xiao/src/msplink.cpp` / `xiao/src/main.cpp`: an mbed `Ticker` runs the check, and a trip writes a
   breadcrumb through `xiao/include/fault_guard.h` and calls `NVIC_SystemReset()`. L2's latch then blocks a re-engage. The 30 s
   board watchdog stays. Add a bench-only stall hook behind a build flag
@@ -629,7 +631,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L8, L9: INAV fork changes, each its own step
 
-- [ ] T096 [US7] L8 (R-7) in `~/inav` branch `autoc`: simplified 1-file `src/main/msp/msp_serial.c` — unconditionally skip
+- [ ] T096 [US7] *(code + 3/3 ARM builds done 2026-11-30 in `inav` `64c4ee392`/T106; 2026-12-01: Article 1 `MATEKF722MINI` flashed to `64c4ee39` with GPS disconnected, `diff all` restored byte-identical, USB VCP `#` CLI verified working alongside L8; companion-UART stray-byte check & flight still open)* L8 (R-7) in `~/inav` branch `autoc`: simplified 1-file `src/main/msp/msp_serial.c` — unconditionally skip
   non-MSP bytes (`reboot_character`, CLI `#`) on hardware UARTs (`SERIAL_PORT_USART1..SERIAL_PORT_USART8`), even while disarmed.
   Zero `PG_SERIAL_CONFIG` / CLI / EEPROM changes; `SERIAL_PORT_USB_VCP` and softserial retain normal CLI/bootloader behaviour
   (aligns with INAV 9 removing `reboot_character`). Build `MATEKF722MINI`, `HGLRCF722LITE`, `MAMBAF722_2022A`. (operator) Flash
@@ -650,7 +652,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 **Goal**: Close all M1 sim-real parity, config hygiene, entry dither, renderer/protocol, and documentation findings from [`coordinate-audit.md`](coordinate-audit.md), with an automated sign + magnitude unit/sim cross-check test for every coordinate/sign/unit/polarity tweak (Mars Climate Orbiter rule).
 
-- [ ] T100 [P] [US8] **CRRCSim & ACRO controller parity** (`crrcsim/`, `include/autoc/control/inav_fw_rate.h`, `include/autoc/autoc.h`, `include/autoc/eval/scenario_meta_apply.h`):
+- [X] T100 [P] [US8] *(2026-11-30, `crrcsim` `6bdd748` + `autoc` `ba9052e`, 56/56 ctest; #9 rate-lock sourced from `Cntrl_InavFwRate`)* **CRRCSim & ACRO controller parity** (`crrcsim/`, `include/autoc/control/inav_fw_rate.h`, `include/autoc/autoc.h`, `include/autoc/eval/scenario_meta_apply.h`):
   - **F-10**: Move 25 Hz PT1 gyro filter upstream of P/I/D in `inav_fw_rate.h` / `cntrl_inavfwrate.cpp` so setpoint steps are unfiltered and D/I match INAV's 25 Hz PT1 lag; fix stale `maxRate` default (`120 → 240`) and `hb1_streamer.xml` comments;
   - **F-09**: Model elevon `smix ±100` saturation (`left = clamp(elev+ail, -0.5, 0.5)`, `right = clamp(elev-ail, -0.5, 0.5)`) in `cntrl_inavfwrate.cpp`;
   - **F-08**: Match INAV's `min_check=1100` / `motorstop_on_low=ON` / `throttle_idle=5%` throttle curve (`thr < -0.80 → 0.0`, else `0.05 + 0.95*(thr+0.80)/1.80`) in `inputdev_autoc.cpp`, and fix `craftThrustTau` in `fdm_larcsim.cpp` to apply a 1st-order thrust/throttle lag;
@@ -661,67 +663,75 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   - **F-11**: Remove hardcoded `CD_stall = 0.05` overwrite in `fdm_larcsim.cpp::initAirplaneState()`;
   - **F-13c**: Fix 5 ms `a_world`/`q` substep ordering (`autoc_sensor_substep` after `ls_accel()`);
   - **F-16 / F-17**: Fix `DebugSample` units (`SLUGS_TO_KG`, `FEET_TO_METERS`, `LBF_TO_N`), `capturePhysicsTrace` input arguments (`elevator`, `aileron`), `PidInternals` `360/240` rates, and scenario-reset `inputs->elevator`
-- [ ] T101 [P] [US8] **Config hygiene, `.ini` sync, entry position dither & `inih` hardening** (`autoc*.ini`, `include/autoc/util/config.h`, `src/util/config.cc`, `CMakeLists.txt`, `tests/ini_pair_consistency_tests.cc`, `tests/contract_config_tests.cc`):
+- [X] T101 [P] [US8] *(2026-11-30, `ba9052e`, `contract_config_tests` & `ini_pair_consistency_tests` PASS; entry dither verified live Gen 40→41)* **Config hygiene, `.ini` sync, entry position dither & `inih` hardening** (`autoc*.ini`, `include/autoc/util/config.h`, `src/util/config.cc`, `CMakeLists.txt`, `tests/ini_pair_consistency_tests.cc`, `tests/contract_config_tests.cc`):
   - **F-04**: Sync all 043/044 craft-variation (`CraftCmQSigma = 0.5`, `CraftClPSigma`, IMU sigmas), wind-envelope, and lexicase keys across all 8 `autoc*.ini` files; update `ini_pair_consistency_tests.cc`;
   - **Entry position dither** (`BACKLOG.md` § 043 close / patrol-intercept): enable `EntryPositionRadiusSigma = 10.0` (2.5σ = 25 m) and `EntryPositionAltSigma = 5.0` (2.5σ = ±12.5 m) in `autoc.ini`, `autoc-eval.ini`, `autoc-eval-visual.ini`, and tracker INIs (keep `0.0` in `autoc-basic-m1*.ini`);
   - **F-07**: Fail-loud in `config.cc` if `cfg.accelScaleG != kAccelScale_g`; fix `config.h` default `beaconLeft/RightMountY` to `-0.386 / +0.386`;
   - **`inih` hardening** (`BACKLOG.md` § config format): audit every `#` across all `.ini` files, keep `LexicaseEpsilonMode = mad` across all `autoc*.ini` (activating MAD now that inline `#` comments strip cleanly), enable `INI_INLINE_COMMENT_PREFIXES ";#"`, fail-loud on unknown `.ini` keys, report parse error line numbers, raise `INI_MAX_LINE` (≥ 2048)
-- [ ] T102 [P] [US8] **Renderer, protocol diagnostics & dead-code cleanup** (`tools/renderer.cc`, `include/autoc/rpc/protocol.h`, `CMakeLists.txt`, dead files):
+- [X] T102 [P] [US8] *(2026-11-30, `ba9052e`, 56/56 ctest)* **Renderer, protocol diagnostics & dead-code cleanup** (`tools/renderer.cc`, `include/autoc/rpc/protocol.h`, `CMakeLists.txt`, dead files):
   - **F-14**: Negate pitch stick on Xiao log playback (`-(rc_sent[1] - 1500.0f) / 500.0f`), add missing `× kTargetDistScale_m (26)` and `× kClosingRateScale_mps (16)` unscaling in text Xiao loader, populate speed from `AIRSPEED * kCruiseSpeed_mps`, remove stale `M9b` TODO stderr spam, and add **flight log v7** decoding alongside v6;
   - **F-15**: Replace Eigen `eulerAngles(2,1,0)` in `EvalResults::dump()` (`protocol.h`) with direct Tait-Bryan `[roll, pitch, yaw]` extraction;
   - Delete unused `include/autoc/math_utils.h`, dead `eval_logger.{h,cc}`, unused `generateVariationsFromGPrand`, and fix wrong-direction helper in `tests/msplink_quat_convention_tests.cc` + stale comments
 - [X] T103 [P] [US8] **Docs, specs & backlog update**:
   - Rewrite `docs/COORDINATE_CONVENTIONS.md` fixing all 9 audit findings + F-12 (`AIRSPEED` = 3D groundspeed) + exact Ground Verification Protocol signs (§10);
   - Rescope `specs/045-m2-tracking/{README.md,spec.md,plan.md,tasks.md}`, seed `specs/046-m2-tracking/README.md`, and update `specs/BACKLOG.md` & `AGENTS.md` (including `σ = 40.77 °/s` pitch at `240 °/s`)
-- [ ] T105 [US8] **⛔ Mars Climate Orbiter Automated Sign & Magnitude Verification Gate** (`build/`, `ctest --output-on-failure`):
+- [X] T105 [US8] *(2026-11-30, `ba9052e`/`6bdd748`, clean `rebuild-perf.sh`, 56/56 ctest PASS)* **⛔ Mars Climate Orbiter Automated Sign & Magnitude Verification Gate** (`build/`, `ctest --output-on-failure`):
   Verify clean build of `autoc`, `crrcsim`, and `tools/renderer` and confirm automated unit/sim cross-check tests PASS asserting **BOTH sign and physical magnitude** for every tweak:
-  - [ ] F-03: IMU misalign / gyro scale / accel scale & bias shift both NN inputs and ACRO gyro feed with exact sign & magnitude;
-  - [ ] F-05: `entryNorthOffset` (+N) and `entryAltOffset` (+Down NED) shift tick-0 `AircraftState::position` with exact NED sign & magnitude;
-  - [ ] F-06: thermal wind drift uses `ft/s` directly (no double `M_TO_FT`);
-  - [ ] F-07: arena-derived `ENTRY_SAFE_ALT` clamps, `AccelScaleG` fail-loud, `beaconMountY ±0.386`;
-  - [ ] F-08: throttle `< -0.80` → `0.0`, `-0.80` → `0.05`, `0.0` → `0.4722`, `+1.0` → `1.0`, plus 1st-order `craftThrustTau` lag;
-  - [ ] F-09: elevon `smix ±100` saturation clipping when `|elev| + |ail| > 0.5`;
-  - [ ] F-10: 25 Hz PT1 gyro filter runs upstream of P/I/D with unfiltered setpoint step;
-  - [ ] F-11: `CD_stall` from XML survives `initAirplaneState()` reset;
-  - [ ] F-13c: `a_world` / `q` substep consistency after `ls_accel()`;
-  - [ ] F-14: Xiao renderer pitch sign negation, 26×/16× text unscaling, and v6/v7 binary decoding;
-  - [ ] F-15: direct Tait-Bryan `[roll, pitch, yaw]` across negative yaw without branch flip;
-  - [ ] `inih`: all 8 `autoc*.ini` files parse clean under unknown-key fail-loud & `;#` inline comments
+  - [X] F-03: IMU misalign / gyro scale / accel scale & bias shift both NN inputs and ACRO gyro feed with exact sign & magnitude (`SimParity_045.ImuImperfectionsMisalignScaleBiasAndAcro_F03`);
+  - [X] F-05: `entryNorthOffset` (+N) and `entryAltOffset` (+Down NED) shift tick-0 `AircraftState::position` with exact NED sign & magnitude (`SimParity_045.EntryPositionNedOffsetsEndToEnd_F05`);
+  - [X] F-06: thermal wind drift uses `ft/s` directly (no double `M_TO_FT`, `SimParity_045.ThermalDriftFtpsNoDoubleConversion_F06`);
+  - [X] F-07: arena-derived `ENTRY_SAFE_ALT` clamps, `AccelScaleG` fail-loud, `beaconMountY ±0.386` (`SimParity_045.EntrySafeAltitudeClampsDerivedFromArena_F07`, `ContractConfig.*_F07`);
+  - [X] F-08: throttle `< -0.80` → `0.0`, `-0.80` → `0.05`, `0.0` → `0.4722`, `+1.0` → `1.0`, plus 1st-order `craftThrustTau` lag (`SimParity_045.ThrottleCurveAndFirstOrderThrustLag_F08`);
+  - [X] F-09: elevon `smix ±100` saturation clipping when `|elev| + |ail| > 0.5` (`InavFwRate.ElevonMixSaturationMatchesSmix100_F09`);
+  - [X] F-10: 25 Hz PT1 gyro filter runs upstream of P/I/D with unfiltered setpoint step (`InavFwRate.*_F10`);
+  - [X] F-11: `CD_stall` from XML survives `initAirplaneState()` reset (`SimParity_045.CdStallSurvivesResetAndSubstepOrder_F11_F13c`);
+  - [X] F-13c: `a_world` / `q` substep consistency after `ls_accel()` (`SimParity_045.CdStallSurvivesResetAndSubstepOrder_F11_F13c`);
+  - [X] F-14: Xiao renderer pitch sign negation, 26×/16× text unscaling, and v6/v7 binary decoding (`XiaoPlaybackDecode.*`, `flightlog_roundtrip_tests`);
+  - [X] F-15: direct Tait-Bryan `[roll, pitch, yaw]` across negative yaw without branch flip (`EvalResultsDumpRPY.TaitBryanOrderAndNegativeYawNoBranchFlip`);
+  - [X] `inih`: all 8 `autoc*.ini` files parse clean under unknown-key fail-loud & `;#` inline comments (`ContractConfig.*_045`)
 
 ## Phase 12: User Story 9: INAV & Xiao Safety Hardening + Flight Log v7 *(rescoped 2026-11-30, phase 0c / bench-gated)*
 
 **Goal**: Eliminate the critical F-01 failsafe truncation bug, implement coded INAV/Xiao safety ladder items and flight log v7 (`timestamp_us` + `status_flags`), compile-verify all embedded targets, and gate every hardware-facing tweak on an explicit bench verification check before flight.
 
-- [ ] T106 [P] [US9] **INAV fork (`~/inav` branch `autoc` — 3 tiny files only; compile-check only, NEVER flash without bench sign-off)**:
+- [X] T106 [P] [US9] *(2026-11-30, `inav` `64c4ee392`, 3/3 ARM targets PASS)* **INAV fork (`~/inav` branch `autoc` — 3 tiny files only; compile-check only, NEVER flash without bench sign-off)**:
   - **F-01**: Replace truncated 32-bit `packBoxModeFlags` in `MSP2_INAV_LOCAL_STATE` (`fc_msp.c`) with deterministic semantic `uint32_t` status flags (`ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, `NAV_POS_VALID`; bit 24 reserved = 0 while L9 IWDG is deferred);
   - **L8**: Simplified 1-file `msp_serial.c` unconditionally skips non-MSP bytes (`reboot_character`, CLI `#`) on hardware UARTs (`SERIAL_PORT_USART1..SERIAL_PORT_USART8`), zero `PG_SERIAL_CONFIG`/CLI change, USB VCP & softserial unaffected;
   - **L9 (REVERTED / DEFERRED 2026-11-30)**: STM32F7 IWDG reverted due to false-reboot hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro recal; upstream INAV 8/9/10 omits IWDG; watchdog lives on Xiao L6 only);
   - **C1**: `mspOverrideInit` recovery window (`rxDataRecoveryPeriod` in `msp_override.c`) audited & deliberately preserved per `c412bfd76` / T057 (load-bearing ~700 ms handoff window primes NN 0.8 s history, matching `EngageDelayMsec = 750`; documented in code comment);
   - Compile-check `MAMBAF722_2022A`, `MATEKF722MINI`, and `HGLRCF722LITE`
-- [ ] T107 [P] [US9] **Xiao firmware (`xiao/`, `include/autoc/util/inav_quat_convention.h`)**:
+- [X] T107 [P] [US9] *(2026-11-30, `ba9052e`, 2/2 pio envs & 8/8 Xiao safety tests PASS)* **Xiao firmware (`xiao/`, `include/autoc/util/inav_quat_convention.h`)**:
   - **F-01**: Decode deterministic semantic `status_flags` in `MSP.h`, `state.h`, `msplink.cpp` with loud payload-size guard;
   - **L2 / L3 / L4 / L6**: No armed-reboot re-engage latch (L2), non-finite NN input/output & stale-MSP guard (L3), neutral zero-rate / motor-off stop frames + `stopAutoc` before file close on disarm (L4, `BACKLOG.md` B6), 1 s control-loop watchdog (L6);
   - **F-13b**: Update `aircraft_state.setOrientation(...)` alongside `setPosition(...)` before `resetHistory()`;
   - **F-17 & robustness**: Add `-fno-finite-math-only` in `xiao/platformio.ini`; fix BLE `while (1);` boot hang (`bluetooth.cpp:186`); sync `embedded_pathgen_selector.h` 0.05 rad loop step; fix swapped `(roll, pitch)` comment in `flight_log_format.h` and false reflection comment in `inav_quat_convention.h`;
   - **F-09 bench parity**: Update `xiao/inav-bench.cfg` `smix` weights `±50 → ±100` to match `inav-hb1.cfg` (do NOT touch `inav-hb1.cfg` hardware cal values!)
-- [ ] T108 [US9] **Flight log v7 (`inav_timestamp_us` + semantic `status_flags`)**:
+- [X] T108 [US9] *(2026-11-30, `ba9052e`, `flightlog_roundtrip_tests`, `flightlog_decode_py` & 8/8 Xiao tests PASS)* **Flight log v7 (`inav_timestamp_us` + semantic `status_flags`)**:
   Bump `xiao/include/flight_log_format.h` v6 → v7 (`kFormatVersion = 7`, `kMinSupportedVersion = 6`, `TickRecord` = 156 B appending `uint32_t inav_timestamp_us` + `uint32_t status_flags` after `step_score`, plus `TickRecordV6` = 148 B and `kEventRebootBlocked = 12`, `kReasonNnOutputInvalid = 9`, `kReasonMspStale = 10`); update `xiao/src/flight_log.cpp`, `xiao/src/msplink.cpp`, `xiao/web/flight_logger.html` (v6 + v7), `tools/renderer.cc` (T102), `src/analytics/flightlog_decode.py`, and `tests/flightlog_roundtrip_tests.cc`
-- [ ] T109 [US9] **Embedded compile gate**: `pio run -e xiaoblesense_arduinocore_mbed -d xiao` SUCCESS (record RAM/flash in MANIFEST) and INAV ARM target builds SUCCESS; host unit tests verify semantic flag decode, L2/L3/L4/L6 latches, and v7 log decode
+- [X] T109 [US9] *(2026-11-30, `ba9052e`/`64c4ee392`: pio 2/2 PASS RAM 53.9% 127,948 B / Flash 46.4% 376,252 B; INAV 3/3 PASS incl. `MATEKF722MINI` FLASH1 96.33% / RAM 52.25%; 8/8 Xiao host safety tests PASS)* **Embedded compile gate**: `pio run -e xiaoblesense_arduinocore_mbed -d xiao` SUCCESS (record RAM/flash in MANIFEST) and INAV ARM target builds SUCCESS; host unit tests verify semantic flag decode, L2/L3/L4/L6 latches, and v7 log decode
 - [ ] T110 [US9] (operator) **⛔ Mars Climate Orbiter Hardware Bench Verification Gate (BEFORE any flight on new firmware)**:
   Verify every hardware-facing tweak on bench FC (`MAMBAF722_2022A`) first, then flight article (`MATEKF722MINI`, GPS disconnected before flashing, motor disconnected / props off except restrained prop check), recording results in `bench-results-YYYYMMDD.md` and `bench-checklist.md` § H:
-  - [ ] **Ground Verification Protocol (`docs/COORDINATE_CONVENTIONS.md` §10 #1–#6):** Verify raw INAV FLU (`gyroADC`, `accSmooth`) AND post-msplink Xiao FRD (`gyrP/Q/R`, `acX/Y/Z`, `quat`) signs for level, +roll (RWD), +pitch (nose UP), +yaw (N→E), plus elevon surface directions (`+roll` = RWD, `+pitch` = both elevons UP);
-  - [ ] **F-01 Failsafe TX-off test:** Armed bench run, turn TX OFF → confirm INAV asserts `FAILSAFE`, Xiao semantic `isFailsafe()` trips immediately, `stopAutoc()` fires, neutral zero-rate / motor-off frames (L4) are sent, and v7 log records `status_flags` + `timestamp_us`;
-  - [ ] **F-02 External compass alignment (T038/T044):** Confirm non-zero `align_mag_*` (`useExternal = true`), verify N/E/S/W headings (< 5°) and ±30° roll/pitch tilts;
-  - [ ] **F-08 / F-09 Throttle & elevon check:** Verify `thr < -0.80` (`< 1100 µs`) stays motor OFF (`1000 µs`), step to idle (`1050 µs`) at `-0.80`, and `smix ±100` elevon travel;
-  - [ ] **F-13b / L2 / L3 / L6 / L8 / C1 bench checks:** Engage tick-0 quat freshness (F-13b), armed-reboot no-re-engage latch (L2), non-finite guard (L3), forced stall watchdog reset (L6), stray non-MSP bytes ignored on companion UART while USB CLI works (L8), C1 (~700 ms override priming window intentionally preserved per `c412bfd76` / T057), and BLE/USB dump decoding v7 `inav_timestamp_us` + `status_flags` cleanly *(L9 INAV IWDG reverted/deferred)*
+  - [X] **2026-12-01 Article 1 unpowered USB/GPS bring-up (`64c4ee39` + Xiao Sense Gen-89 NN):** `MATEKF722MINI` flashed to `64c4ee39` (GPS disconnected) and `diff all` restored byte-identical; staged 64B→68B payload mismatch check PASS; live 68B v2 handshake (`mspOK=Y`, `drops=0`, `lver=2`, zero `SHORT REPLY`); F-01 static `sflags=0x000001e2` (`fs=Y rxOK=N`, no RX); live GPS+MAG (`GYRO/ACC/MAG/BARO/GPS=OK`, `I2C=50`, 3D fix 13–17 sats, EPH 2.4–2.6 m, EPV 3.4–3.8 m) → Xiao `nav=XZ` transport & stationary level FRD sign parity (`accel_z=-0.95 g`, `quat=[0.999,-0.005,-0.001,0.041]`); USB VCP `#` CLI verified working alongside L8.
+  - [X] **2026-12-01 Article 1 powered no-prop bench (`eval-results/bench-20261201/`):**
+    - **F-08 / F-09 Throttle & elevon mix:** Verified throttle `min_check=1100` → `1050` idle step & `motorstop_on_low` cut (F-08), and `smix ±100` rail clipping (`953/960` frames, F-09);
+    - **Powered polarity & elevon table-bump cross-check (`docs/COORDINATE_CONVENTIONS.md` §10):** `Roll r=+0.9969`, `Pitch r=-0.9995`, `Gyro q slope=-1.001`, `359.3/239.5 °/s` ACRO scaling, and 7 table-bump episodes matching FRD signs;
+    - **F-13b / L4 / v7 log decode:** `resetHistory()` fresh tick-0 quat (F-13b), L4 `1500/1500/1000` stop burst (`+39 ms`), and clean flight log v7 decode (`341/341` ticks, `0` drops, `SpanSummary` clean).
+  - [ ] **Bench FC (`MAMBAF722_2022A`) check:** Verify new firmware and parity/safety checks on bench `MAMBAF722_2022A` (alongside flight article `MATEKF722MINI`);
+  - [ ] **F-01 Failsafe TX-off transition & mid-span disarm:** Armed bench run, turn TX OFF → confirm `rxOK=Y → rxOK=N → fs=Y` + immediate `stopAutoc()` + L4 stop burst + v7 `status_flags`/`inav_timestamp_us` capture; also verify **mid-span disarm** (`stopAutoc()` + clean `SpanSummary` before log close);
+  - [ ] **F-02 External compass alignment & outdoor cal (T038/T044):** Confirm non-zero `align_mag_*` (`useExternal = true`), verify outdoor N/E/S/W headings (< 5°) and ±30° roll/pitch tilts;
+  - [ ] **L2 / L3 / L6 / L8 / C1 remaining bench checks:** **L2** armed-reboot no-re-engage latch, **L3** non-finite/stale-MSP guard, **L6** forced stall watchdog reset (`STALL` hook), **L8** stray UART byte injection ignored on companion UART (USB VCP `#` CLI already verified working), and **C1** (~700 ms override priming window intentionally preserved per `c412bfd76` / T057) *(L9 INAV IWDG reverted/deferred)*
 
 ## Phase 13: User Story 10: Fresh Parity-Verified M1 800-Gen Baseline Bake & Acceptance Flight *(rescoped 2026-11-30, phase 1–1b)*
 
 **Goal**: Produce a fresh, parity-verified M1 800-generation baseline on the fixed simulator + entry dither, pin it as the 046 M2 source, and validate it in the air on Article 1 after remaining hardware calibrations (T037–T044, T049, T051, T054) and bench gate (T110).
 
-- [ ] T111 [US10] (operator) Clean `bash scripts/rebuild-perf.sh` (per Constitution IV, `CMakeLists.txt` touched) + `cd build && ctest --output-on-failure` + regression gate (FR-025, Constitution IX). Verify US1 dmp cache (`AUTOC_DMP_CACHE`) is active
-- [ ] T112 [US10] (operator) **Fresh M1 800-gen baseline bake:** `scripts/train.sh autoc.ini logs/autoc-045-t1-m1-parity.log` on the parity-fixed sim (F-03, F-05–F-11, F-13c + entry position dither). Monitor climb (confirm not in throttle-lock basin). Run fixed eval (`autoc-eval.ini`) + cold-start random acquisition probe (`BACKLOG.md` § patrol-intercept, comparing against 043-t3's 84.7%). Pin the elite run `retain=keep` in `autoc-m1` (sample-verify gen 1, elite gen, final gen) and record S3 prefix + genome hash in MANIFEST
-- [ ] T112b [US10] (operator) **Pre-flight hardware calibration & staged flight gate:** Confirm ALL remaining Article 1 hardware calibrations are complete and committed (`T037` gyro scale, `T038` **F-02 external compass alignment**, `T039`–`T042` mount/EMI/baro, `T043`–`T044` outdoor GNSS/mag cal, `T049` `inav-hb1.cfg` writeback, `T051`/`T054` blackbox rate & sat-block) AND bench gate `T110` is signed off. Stage any structural INAV/Xiao firmware flights per `safety-ladder.md` / operator approval, then generate `nn_program_generated.cpp` from the fresh 045 M1 elite (`nn2cpp`, unrolled default) and flash Xiao (`pio run`, verify boot banner genome hash + v7 log)
+- [X] T111 [US10] *(2026-12-01, `ba9052e`+`d523f35`/`6bdd748`: clean `rebuild-perf.sh` PASS, 56/56 ctest PASS, 16- & 294-scenario train-vs-eval bitwise parity `Δ=0.000000`, `/tmp/autoc-dmp-cache` default + fail-fast `--allow-s3-fetch` verified 0 S3 GETs, `xvfb-2.service` + linger active)* (operator) Clean `bash scripts/rebuild-perf.sh` (per Constitution IV, `CMakeLists.txt` touched) + `cd build && ctest --output-on-failure` + regression gate (FR-025, Constitution IX). Verify US1 dmp cache (`AUTOC_DMP_CACHE`) is active
+- [X] T111b [US10] *(2026-12-02, verified in [`perf-and-latency-upgrade.md`](perf-and-latency-upgrade.md))* **Latency/IMU parity & ~2× CRRCSim/`autoc` speedup upgrade + parallel build**: After Article 1 bench settled real `115200`-baud transport latency at `24.3 ± 6.1 ms` (`230400`/`460800` failed CRC) and Gen-171 eval showed `-8.3%` score / `+20%` pitch & `+31%` roll `3–5 Hz` RMS at `25 ms`, aborted `045-t1` cleanly at Gen 173/800 and landed:
+  - **Sim-real parity (zero `.dmp` v6 schema break, `WorkerInit` + `ClassSubSeeds::simNoise`):** `ComputeLatencyMsec = 25`, `ComputeLatencyJitterSigmaMsec = 6.0` (5 ms substep rounded, `[5, 45] ms` clamped), `CraftGyroBiasSigmaDps = 0.6` (shared NN + ACRO), `CraftCompassYawSigmaDeg = 4.0` (world-Z left-multiply on `qObs` only) across all 8 `autoc*.ini` files;
+  - **~2.1× training speedup (`#1`–`#8`) + parallel `rebuild-perf.sh` (`-j$(nproc)`):** `EvalResultsLite` in-worker scoring, headless `SDL_PollEvent` skip, collapsed Dryden `calculate_gust`, AArch64 NEON `nn_forward_recurrent` + branchless `fast_tanh` (with Cortex-M4 portable fallback), cached IMU 3×3/PT1/lag alphas, gated `verboseString`/visual updates, lazy EOM01 Euler + FDM/scenery transcendentals, elite trace guards;
+  - **Verified gates & unloaded GB10 benchmarks:** Parallel `rebuild-perf.sh` **`47.12 s`** vs `303 s` serial (**`6.43×`**); `ctest` **56/56 PASS**; Xiao `pio run` **2/2 PASS** + host safety **8/8 PASS**; Bench A (`pop=500`, `EvalThreads=20`) `evalSec` **`5.78–5.80 s`** vs `12.14 s` (**`2.09–2.10×`**, `21,851–22,005 sims/s`, `9.10–9.15 µs/tick`, parent RSS **`653–664 MiB`** vs `12.8 GB`); Bench B P-core Gen-171 (full RPC) **`1.523–1.545 s`** vs `2.519 s` (**`1.63–1.65×`**), E-core **`2.479 s`** vs `4.181 s` (**`1.69×`**); projected 800-gen bake **`~586 s/gen` (~5.4 d) → `~279–280 s/gen` (~2.58 d)**; 2-gen train-vs-eval (`EvalResultsLite` vs full `EvalResults`), replay determinism (0/294 diffs), and serial-vs-parallel build parity all **`Δ = 0.000000`**; visual-mode `Global::gui` guard verified
+- [ ] T112 [US10] (operator) **Fresh M1 800-gen baseline bake:** `scripts/train.sh autoc.ini logs/autoc-045-t2-m1-parity.log` on the parity-fixed + latency/IMU/perf-upgraded sim (F-03, F-05–F-11, F-13c + entry position dither + `25 ± 6 ms` latency jitter + `0.6 °/s` gyro bias + `4.0°` compass yaw). Monitor climb (confirm not in throttle-lock basin). Run fixed eval (`autoc-eval.ini`) + cold-start random acquisition probe (`BACKLOG.md` § patrol-intercept, comparing against 043-t3's 84.7%). Pin the elite run `retain=keep` in `autoc-m1` (sample-verify gen 1, elite gen, final gen) and record S3 prefix + genome hash in MANIFEST *(initial `045-t1` `autoc-9223370240710190678-2026-12-01T17:03:05.129Z` aborted cleanly at Gen 173/800 on 2026-12-02 to land `T111b`; ready to launch clean `045-t2` rebake)*
+- [ ] T112b [US10] (operator) **Pre-flight hardware calibration & staged flight gate:** Confirm ALL remaining Article 1 hardware calibrations are complete and committed (`T035b` fresh 6-axis accel cal & Z-offset stability check, `T037` gyro scale, `T038` **F-02 external compass alignment**, `T039`–`T042` mount/EMI/baro, `T043`–`T044` outdoor GNSS/mag cal, `T049` `inav-hb1.cfg` writeback, `T054`/`T054b` outdoor sat-block & GPS-gap check; `T051` DONE) AND bench gate `T110` is signed off. Stage any structural INAV/Xiao firmware flights per `safety-ladder.md` / operator approval, then generate `nn_program_generated.cpp` from the fresh 045 M1 elite (`nn2cpp`, unrolled default) and flash Xiao (`pio run`, verify boot banner genome hash + v7 log)
 - [ ] T112c [US10] (operator) **Fresh 045 M1 acceptance flight (Article 1; Article 2 optional):** Execute session checklist (erase xiao log, gyro zero, `diff all`, read pilot brief) and fly ≥ 4 engaged spans + box/circle + optional MANUAL doublets. Retrieve BLE v2 / USB flight log v7 and blackbox into `flight-results/flight-YYYYMMDD/`
 - [ ] T112d [US10] **Analysis & 045 Outcome (`specs/045-m2-tracking/outcome.md`):** Run `nav_span_scan.py` (blackbox + v7 `status_flags`), `flight_gates.py`, `nav_heading_check.py`, `nav_accel_fit.py`, and `bench_join.py` using flight log v7's per-tick `timestamp_us` to resolve the real command transport delay. Record the pinned 045 M1 S3 prefix, genome hash, and flight verdict in `outcome.md` as the clean handoff to **[`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md)**
 
@@ -754,18 +764,18 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ```
 Setup (T001–T004) [DONE]
- ├─▶ US1 dmp cache (T005–T013)            [code DONE; operator mini-runs T009/T013]
+ ├─▶ US1 dmp cache (T005–T013)            [code + /tmp default + fail-fast DONE; T009/T013 admin S3 log check OPEN]
  ├─▶ US2 BLE v2 + USB dump (T014–T023)    [DONE]
  ├─▶ US3 drift report (T024–T029)         [DONE]
- ├─▶ US4 config + Article 1 cal (T030–T050) [accel/board DONE; T037–T044, T049 BEFORE flight — esp. T038 F-02 compass!]
- ├─▶ US5 blackbox side (T051–T055)        [tools DONE; T051/T054 BEFORE flight]
+ ├─▶ US4 config + Article 1 cal (T030–T050) [board/gyro0 DONE; T035b accel drift, T037–T044, T049 BEFORE flight — esp. T038 F-02 compass!]
+ ├─▶ US5 blackbox side (T051–T055)        [tools + T051 DONE; T054/T054b BEFORE flight]
  ├─▶ US7-A safety prep (T056–T060)        [DONE except T058 final measured cells]
  └─▶ Phase 0c M1 Parity & Safety Sweep (2026-11-30):
-       ├─▶ US8 M1 parity, .ini sync, dither, renderer, docs (T100–T103) ─▶ T105 (Mars Climate Orbiter ctest gate)
-       └─▶ US9 INAV/Xiao safety (F-01, L2/L3/L4/L6/L8, C1; L9 deferred) + log v7 (T106–T108) ─▶ T109 (compile gate) ─▶ T110 (Bench verification gate)
-G1 (T061: hardware cal + blackbox + safety docs) & G1b (T105 + T109 green)
- └─▶ US10 Fresh M1 800-gen bake (T111–T112) ─▶ pin retain=keep in autoc-m1
-       └─▶ Staged flights (US7-B/C per operator) + Fresh 045 M1 acceptance flight (T112b–T112d) ─▶ outcome.md
+       ├─▶ US8 M1 parity, .ini sync, dither, renderer, docs (T100–T103) [DONE] ─▶ T105 (Mars Climate Orbiter ctest gate) [DONE]
+       └─▶ US9 INAV/Xiao safety (F-01, L2/L3/L4/L6/L8, C1; L9 deferred) + log v7 (T106–T108) [DONE] ─▶ T109 (compile gate) [DONE] ─▶ T110 (Bench verification gate) [OPEN]
+G1 (T061: hardware cal + blackbox + safety docs) [OPEN] & G1b (T105 + T109 green) [DONE]
+ └─▶ US10 Fresh M1 800-gen bake: T111 [DONE] ─▶ T111b (latency/IMU parity + ~2.1× speedup + parallel build) [DONE] ─▶ T112 [READY for clean 045-t2 rebake] ─▶ pin retain=keep in autoc-m1
+       └─▶ Staged flights (US7-B/C per operator) + Fresh 045 M1 acceptance flight (T112b–T112d) [OPEN] ─▶ outcome.md
              ├─▶ US6 shadow IMU (T069–T079)         (optional, decided with flight data)
              └─▶ 046-m2-tracking/README.md          (camera, PERFECT sim, M2 bake on 045 M1 baseline, realistic signal)
 ```
@@ -789,10 +799,10 @@ G1 (T061: hardware cal + blackbox + safety docs) & G1b (T105 + T109 green)
 
 | session | setup | tasks |
 |---|---|---|
-| 1 | [USB], level reference | T034, T035, T036, T037, T038, T039 |
+| 1 | [USB], level reference | T034, T035, T035b, T036, T037, T038, T039 |
 | 2 | [SERVO], motor disconnected | T056 (before record, failsafe candidates in RAM) |
-| 3 | [PROP], restrained | T040, T041, T042, T051 (blackbox rate under motor) |
-| 4 | [OUT] | T043, T044, T054 |
+| 3 | [PROP], restrained | T040, T041, T042, T051 (done no-prop) |
+| 4 | [OUT] | T043, T044, T054, T054b |
 | 5 | flying field | T063–T065 (the re-fly) |
 | US6 flight, if adopted | [USB] + a flight | T077, T078 |
 | per ladder step | [SERVO] + a flight | T082, T085, T088, T090, T092, T094, T095, T096, T098 |

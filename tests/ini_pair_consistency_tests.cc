@@ -88,8 +88,8 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "FitStreakThreshold", "FitStreakRampSec", "FitStreakMultiplierMax",
     "LexicaseEpsilonMode", "OobCrashPenaltyWeight", "HullCrashPenaltyFactor",
     "VariationRampStep",
-    // Cadence + actuation: both change what the policy experiences per tick.
-    "ControlIntervalMsec", "ServoModelEnabled",
+    // Cadence + actuation + 045 compute latency/jitter: change what the policy experiences per tick.
+    "ControlIntervalMsec", "ComputeLatencyMsec", "ComputeLatencyJitterSigmaMsec", "ServoModelEnabled",
     // 043 t4 wind envelope + 045 entry position dither.
     "WindDirectionSigma",
     "WindSpeedMinMps", "WindSpeedMaxMps",
@@ -97,10 +97,11 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "WindGustLengthScaleMin", "WindGustLengthScaleMax",
     "ThermalStrengthScaleMin", "ThermalStrengthScaleMax", "ThermalCountMax",
     "EntryPositionRadiusSigma", "EntryPositionAltSigma",
-    // 043 US5 / 044 craft IMU & damping variation axes.
+    // 043 US5 / 044 / 045 craft IMU, gyro-bias, compass-yaw & damping variation axes.
     "CraftImuMisalignSigma", "CraftGyroScaleSigma",
     "CraftAccelScaleSigma", "CraftAccelBiasSigma",
     "CraftCmQSigma", "CraftClPSigma",
+    "CraftGyroBiasSigmaDps", "CraftCompassYawSigmaDeg",
     // 043 T100 M1 path-3 switch (present in M1 full pairs, absent in basic/tracker).
     "AeroStandardPath3",
     // 038 US3 tracker predictor gate (present in tracker pairs, absent in M1).

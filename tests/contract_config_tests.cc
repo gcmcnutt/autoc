@@ -262,7 +262,9 @@ TEST(ContractConfig, ConfigFieldsMacroCount) {
     // (independent | conditional, required when the axis is on) → 166.
     // 044 added CraftClPSigma (the roll-damping craft axis, FR-006) and
     // EvalVariationScale (explicit eval strength, FR-011) → 168.
-    EXPECT_EQ(n, 168u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
+    // 045 parity upgrade added ComputeLatencyMsec, ComputeLatencyJitterSigmaMsec,
+    // CraftGyroBiasSigmaDps, CraftCompassYawSigmaDeg → 172.
+    EXPECT_EQ(n, 172u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
                          "expected count and confirm parse+print still match";
 }
 
@@ -467,6 +469,42 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
             << name << " LexicaseEpsilonMode must parse cleanly as 'mad' (inline '#' stripped)";
         EXPECT_TRUE(accelScaleGValid(reader.GetReal("", "AccelScaleG", 8.0)))
             << name << " AccelScaleG must match kAccelScale_g";
+        EXPECT_EQ(reader.GetInteger("", "ComputeLatencyMsec", -1), 25)
+            << name << " must set ComputeLatencyMsec = 25";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "ComputeLatencyJitterSigmaMsec", -1.0), 6.0)
+            << name << " must set ComputeLatencyJitterSigmaMsec = 6.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftGyroBiasSigmaDps", -1.0), 0.6)
+            << name << " must set CraftGyroBiasSigmaDps = 0.6";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCompassYawSigmaDeg", -1.0), 4.0)
+            << name << " must set CraftCompassYawSigmaDeg = 4.0";
     }
 }
 #endif
+
+TEST(ContractConfig, SimParityDefaultsAndValidation_045) {
+    AutocConfig cfg;
+    EXPECT_EQ(cfg.computeLatencyMsec, 10);
+    EXPECT_DOUBLE_EQ(cfg.computeLatencyJitterSigmaMsec, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.craftGyroBiasSigmaDps, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.craftCompassYawSigmaDeg, 0.0);
+
+    std::set<std::string> keys;
+#define X(type, field, key) keys.insert(key);
+    AUTOC_CONFIG_FIELDS(X)
+#undef X
+    EXPECT_EQ(keys.count("ComputeLatencyMsec"), 1u);
+    EXPECT_EQ(keys.count("ComputeLatencyJitterSigmaMsec"), 1u);
+    EXPECT_EQ(keys.count("CraftGyroBiasSigmaDps"), 1u);
+    EXPECT_EQ(keys.count("CraftCompassYawSigmaDeg"), 1u);
+
+    EXPECT_TRUE(simParityConfigValid(10, 0.0, 0.0, 0.0));
+    EXPECT_TRUE(simParityConfigValid(25, 6.0, 0.6, 4.0));
+    EXPECT_TRUE(simParityConfigValid(0, 0.0, 0.0, 0.0));
+    EXPECT_TRUE(simParityConfigValid(45, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(-1, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(46, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(25, -0.1, 0.6, 4.0));
+    EXPECT_FALSE(simParityConfigValid(25, 6.0, -0.1, 4.0));
+    EXPECT_FALSE(simParityConfigValid(25, 6.0, 0.6, -0.1));
+    EXPECT_FALSE(simParityConfigValid(25, std::nan(""), 0.6, 4.0));
+}

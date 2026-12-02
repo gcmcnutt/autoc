@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <fstream>
 #include <sstream>
+#include <cereal/archives/binary.hpp>
 #include "autoc/rpc/protocol.h"
 #include "autoc/eval/fitness_decomposition.h"
 #include "autoc/eval/aircraft_state.h"
@@ -979,4 +981,188 @@ TEST_F(FitnessDecomp022Test, T036_RecordedSeriesMatchesThePostHocReference) {
         << ". A non-zero value is not automatically a failure — the gate is "
            "'materially the same or better' — but it MUST be explained, not "
            "absorbed by widening this tolerance.";
+}
+
+// ===========================================================================
+// 045 perf #1 — EvalResultsLite in-worker scoring bitwise parity & RPC roundtrip
+// ===========================================================================
+
+namespace {
+
+void expectScenarioScoreBitwiseEqual(const ScenarioScore& a, const ScenarioScore& b) {
+    auto eqD = [](double x, double y) {
+        return std::memcmp(&x, &y, sizeof(double)) == 0;
+    };
+    auto eqF = [](float x, float y) {
+        return std::memcmp(&x, &y, sizeof(float)) == 0;
+    };
+    EXPECT_TRUE(eqD(a.score, b.score));
+    EXPECT_TRUE(eqD(a.stability_score, b.stability_score));
+    EXPECT_TRUE(eqD(a.energy_score, b.energy_score));
+    EXPECT_TRUE(eqD(a.excess_rotation, b.excess_rotation));
+    EXPECT_TRUE(eqD(a.craft_rotation, b.craft_rotation));
+    EXPECT_TRUE(eqD(a.path_rotation, b.path_rotation));
+    EXPECT_TRUE(eqD(a.prediction_score, b.prediction_score));
+    EXPECT_EQ(a.crashed, b.crashed);
+    EXPECT_EQ(a.crashReason, b.crashReason);
+    EXPECT_EQ(a.egress_kind, b.egress_kind);
+    EXPECT_EQ(a.steps_completed, b.steps_completed);
+    EXPECT_EQ(a.steps_total, b.steps_total);
+    EXPECT_EQ(a.maxStreak, b.maxStreak);
+    EXPECT_EQ(a.totalStreakSteps, b.totalStreakSteps);
+    EXPECT_TRUE(eqD(a.maxMultiplier, b.maxMultiplier));
+
+    const auto& da = a.tracker_diag;
+    const auto& db = b.tracker_diag;
+    EXPECT_EQ(da.loss_geom_too_far, db.loss_geom_too_far);
+    EXPECT_EQ(da.loss_geom_angle, db.loss_geom_angle);
+    EXPECT_EQ(da.loss_geom_overshoot, db.loss_geom_overshoot);
+    EXPECT_EQ(da.loss_hull, db.loss_hull);
+    EXPECT_TRUE(eqF(da.vis_frac, db.vis_frac));
+    EXPECT_TRUE(eqF(da.in_fit_ramp_frac, db.in_fit_ramp_frac));
+    EXPECT_TRUE(eqF(da.range_min, db.range_min));
+    EXPECT_TRUE(eqF(da.range_med, db.range_med));
+    EXPECT_TRUE(eqF(da.range_p95, db.range_p95));
+    EXPECT_EQ(da.closure_flips, db.closure_flips);
+    EXPECT_TRUE(eqF(da.max_closure_rate, db.max_closure_rate));
+    EXPECT_EQ(da.max_lost_sight_run, db.max_lost_sight_run);
+    EXPECT_TRUE(eqF(da.spiral_ratio, db.spiral_ratio));
+    EXPECT_TRUE(eqF(da.thrash_rate_pt, db.thrash_rate_pt));
+    EXPECT_TRUE(eqF(da.thrash_rate_rl, db.thrash_rate_rl));
+}
+
+}  // namespace
+
+TEST_F(FitnessDecomp022Test, EvalResultsLiteMatchesFullScoringBitwise_PathgenAndTracker) {
+    const AutocConfig& cfg = ConfigManager::getConfig();
+
+    // Build a WorkerInit matching ConfigManager so ScoringParams::fromWorkerInit
+    // reproduces the parent's scoring parameters identically.
+    WorkerInit init{};
+    init.fitDistScaleBehind = cfg.fitDistScaleBehind;
+    init.fitDistScaleAhead = cfg.fitDistScaleAhead;
+    init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+    init.fitStreakThreshold = cfg.fitStreakThreshold;
+    init.fitStreakRampSec = cfg.fitStreakRampSec;
+    init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;
+    init.enableAccelInputs = cfg.enableAccelInputs;
+    init.accelScaleG = cfg.accelScaleG;
+    init.envelopeSpanLo = cfg.envelopeSpanLo;
+    init.envelopeSpanHi = cfg.envelopeSpanHi;
+    init.envelopeCentroidRadius = cfg.envelopeCentroidRadius;
+    init.flightArena.radius_m = static_cast<gp_scalar>(cfg.flightArenaRadius);
+    init.flightArena.floor_agl_m = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
+    init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+    init.computeLatencyMsec = 25;
+    init.computeLatencyJitterSigmaMsec = 6.0;
+    init.craftGyroBiasSigmaDps = 0.6;
+    init.craftCompassYawSigmaDeg = 4.0;
+
+    // Verify WorkerInit + EvalData new fields round-trip cleanly through cereal.
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        {
+            cereal::BinaryOutputArchive oa(ss);
+            oa(init);
+        }
+        WorkerInit decoded;
+        {
+            cereal::BinaryInputArchive ia(ss);
+            ia(decoded);
+        }
+        EXPECT_EQ(decoded.computeLatencyMsec, 25);
+        EXPECT_DOUBLE_EQ(decoded.computeLatencyJitterSigmaMsec, 6.0);
+        EXPECT_DOUBLE_EQ(decoded.craftGyroBiasSigmaDps, 0.6);
+        EXPECT_DOUBLE_EQ(decoded.craftCompassYawSigmaDeg, 4.0);
+    }
+    {
+        EvalData ed;
+        ed.gp = {'N', 'N', '0', '1'};
+        ed.gpHash = hashByteVector(ed.gp);
+        ed.liteResults = true;
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        {
+            cereal::BinaryOutputArchive oa(ss);
+            oa(ed);
+        }
+        EvalData decoded;
+        {
+            cereal::BinaryInputArchive ia(ss);
+            ia(decoded);
+        }
+        EXPECT_TRUE(decoded.liteResults);
+        EXPECT_EQ(decoded.gpHash, ed.gpHash);
+    }
+
+    // Build a multi-scenario EvalResults mixing pathgen (OK + Eval crash) and tracker.
+    EvalResults full = makeStraightPath(30, -2.5, 1.2, true, 22, 0.0);
+    full.runConfig.flightArena = init.flightArena;
+    // Populate NN outputs + gyro on pathgen ticks so stability/energy/rotation are non-zero.
+    for (size_t k = 0; k < full.tickList[0].ticks.size(); ++k) {
+        float out[NN_OUTPUT_COUNT] = {0.25f, -0.4f, 0.6f};
+        full.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+        full.tickList[0].ticks[k].state.setGyroRates(gp_vec3(0.1f, -0.2f, 0.05f));
+    }
+
+    // Add a tracker scenario (scenario 1) with visibility, range, and predictor outputs.
+    TickFixture tf(16);
+    for (int k = 1; k <= 16; ++k) {
+        const auto t = targetAtTick(k);
+        tf.setTargetAtTick(k, t);
+        tf.setChaseAtTick(k, t.trail_rabbit_position +
+                                 gp_vec3(0.0f, static_cast<gp_scalar>((k % 3) * 1.5), 0.0f));
+        tf.setViewAtTick(k, (k <= 10) ? visibleView() : blindView());
+        float out[TRACKER_NN_OUTPUT_COUNT] = {0.1f, -0.2f, 0.3f, 0.05f, 0.06f, 0.07f, 0.01f};
+        tf.states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
+        tf.states[k].setGyroRates(gp_vec3(0.2f, 0.1f, -0.15f));
+    }
+    tf.states[0].setPosition(targetAtTick(1).trail_rabbit_position);
+    EvalResults trackerRes = tf.build();
+    full.pathList.push_back(trackerRes.pathList[0]);
+    full.tickList.push_back(trackerRes.tickList[0]);
+    full.crashReasonList.push_back(CrashReason::HullStrike);
+    full.scenarioList.push_back(ScenarioMetadata());
+
+    // Full path scoring (parent-side).
+    const std::vector<ScenarioScore> fullScores = computeScenarioScores(full);
+    ASSERT_EQ(fullScores.size(), 2u);
+
+    // Lite path scoring (worker-side using ScoringParams::fromWorkerInit + cereal wire round-trip).
+    const ScoringParams sp = ScoringParams::fromWorkerInit(init);
+    EvalResultsLite liteOut;
+    liteOut.gpHash = 0x123456789abcdef0ULL;
+    liteOut.workerId = 3;
+    liteOut.workerPid = 4242;
+    liteOut.workerEvalCounter = 17;
+    for (size_t i = 0; i < full.pathList.size(); ++i) {
+        liteOut.totalTicks += full.tickList[i].ticks.size();
+        liteOut.scenarioScores.push_back(computeSingleScenarioScore(
+            full.pathList[i], full.tickList[i].ticks, full.crashReasonList[i], sp));
+    }
+
+    std::stringstream wire(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        cereal::BinaryOutputArchive oa(wire);
+        oa(liteOut);
+    }
+    EvalResultsLite liteIn;
+    {
+        cereal::BinaryInputArchive ia(wire);
+        ia(liteIn);
+    }
+
+    EXPECT_EQ(liteIn.gpHash, liteOut.gpHash);
+    EXPECT_EQ(liteIn.workerId, liteOut.workerId);
+    EXPECT_EQ(liteIn.workerPid, liteOut.workerPid);
+    EXPECT_EQ(liteIn.workerEvalCounter, liteOut.workerEvalCounter);
+    EXPECT_EQ(liteIn.totalTicks,
+              full.tickList[0].ticks.size() + full.tickList[1].ticks.size());
+    ASSERT_EQ(liteIn.scenarioScores.size(), fullScores.size());
+    for (size_t i = 0; i < fullScores.size(); ++i) {
+        expectScenarioScoreBitwiseEqual(liteIn.scenarioScores[i], fullScores[i]);
+    }
+    const double fullAgg = aggregateRawFitness(fullScores);
+    const double liteAgg = aggregateRawFitness(liteIn.scenarioScores);
+    EXPECT_EQ(std::memcmp(&fullAgg, &liteAgg, sizeof(double)), 0)
+        << "lite aggregate fitness must be bitwise identical to full aggregate fitness";
 }

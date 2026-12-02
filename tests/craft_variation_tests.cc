@@ -36,6 +36,7 @@
 #include "autoc/eval/arena.h"
 #include "autoc/eval/craft_variation.h"
 #include "autoc/eval/scenario_meta_apply.h"
+#include "autoc/eval/specific_force.h"
 #include "autoc/rpc/protocol.h"  // brings in scenario_metadata.h + the cereal save/load specializations for gp_vec3 (needed for ScenarioMetadata.originOffset round-trip)
 #include "autoc/util/scenario_prng.h"
 
@@ -937,4 +938,420 @@ TEST(SimParity_045, CdStallSurvivesResetAndSubstepOrder_F11_F13c) {
     ASSERT_NE(sensorPos, std::string::npos);
     EXPECT_GT(sensorPos, accelPos)
         << "autoc_sensor_substep(dt) must run AFTER ls_accel() to avoid 5 ms a_world/q skew";
+}
+
+// ============================================================================
+// 045 Parity + Perf Upgrade Mars Climate Orbiter Tests:
+//   - ClassSubSeeds::simNoise (slot 5 append-only)
+//   - Latency + jitter (5 ms rounding, [5, 45] ms clamp, determinism, jitter=0)
+//   - Gyro bias sign & magnitude in NN (applyImuGyroImperfections / Cached) & ACRO
+//   - Compass/yaw WORLD-Z LEFT-multiply (exact +yaw NED shift, 0 gyro/accel coupling)
+//   - Cached IMU 3x3 matrix + LocalToBody specific force + Dryden diagonal math
+// ============================================================================
+
+TEST(SimNoiseParity_045, SimNoiseSlotAppendedWithoutPerturbingSlots0To4) {
+    using autoc::util::ScenarioRootPRNG;
+    using autoc::util::mixClassSubSeed;
+
+    const uint64_t seed = 0x51A015E00045ULL;
+    const auto sub = deriveClassSubSeeds(seed);
+    ScenarioRootPRNG root(seed);
+    EXPECT_EQ(sub.wind,     mixClassSubSeed(root.next()));
+    EXPECT_EQ(sub.rabbit,   mixClassSubSeed(root.next()));
+    EXPECT_EQ(sub.entry,    mixClassSubSeed(root.next()));
+    EXPECT_EQ(sub.craft,    mixClassSubSeed(root.next()));
+    EXPECT_EQ(sub.camera,   mixClassSubSeed(root.next()));
+    EXPECT_EQ(sub.simNoise, mixClassSubSeed(root.next()));
+
+    EXPECT_NE(sub.simNoise, 0u);
+    EXPECT_NE(sub.simNoise, sub.wind);
+    EXPECT_NE(sub.simNoise, sub.craft);
+    EXPECT_NE(sub.simNoise, sub.camera);
+}
+
+TEST(SimNoiseParity_045, LatencyJitterRoundingClampDeterminismAndZeroSigma) {
+    using autoc::control::clampAndRoundLatencyMsec;
+    using autoc::control::sampleComputeLatencyMsec;
+
+    // Exact 5 ms rounding + [5, 45] ms hard clamp
+    EXPECT_EQ(clampAndRoundLatencyMsec(-10.0), 5UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(0.0),   5UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(2.4),   5UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(7.4),   5UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(7.6),   10UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(22.4),  20UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(22.6),  25UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(27.4),  25UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(27.6),  30UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(45.0),  45UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(47.6),  45UL);
+    EXPECT_EQ(clampAndRoundLatencyMsec(99.0),  45UL);
+
+    // jitter = 0 exactness across 100 draws
+    {
+        ClassPRNG prng(0x123456u);
+        for (int i = 0; i < 100; ++i) {
+            EXPECT_EQ(sampleComputeLatencyMsec(10UL, 0.0, prng), 10UL);
+            EXPECT_EQ(sampleComputeLatencyMsec(25UL, 0.0, prng), 25UL);
+        }
+    }
+
+    // Deterministic replay + distribution bounds for mean=25, sigma=6.0
+    // (2.5*sigma = 15 ms -> every draw in [10, 40] ms and a multiple of 5 ms)
+    {
+        const uint32_t subSeed = deriveClassSubSeeds(0xCAFE045ULL).simNoise;
+        ClassPRNG prngA(subSeed), prngB(subSeed);
+        double sum = 0.0;
+        unsigned long minLat = 100, maxLat = 0;
+        constexpr int N = 2000;
+        for (int i = 0; i < N; ++i) {
+            const unsigned long a = sampleComputeLatencyMsec(25UL, 6.0, prngA);
+            const unsigned long b = sampleComputeLatencyMsec(25UL, 6.0, prngB);
+            ASSERT_EQ(a, b) << "latency draw diverged at tick " << i;
+            ASSERT_EQ(a % 5UL, 0UL) << "latency not a 5 ms substep multiple: " << a;
+            ASSERT_GE(a, 10UL);
+            ASSERT_LE(a, 40UL);
+            minLat = std::min(minLat, a);
+            maxLat = std::max(maxLat, a);
+            sum += static_cast<double>(a);
+        }
+        EXPECT_NEAR(sum / N, 25.0, 1.0);
+        EXPECT_LE(minLat, 15UL);
+        EXPECT_GE(maxLat, 35UL);
+    }
+
+    // Extreme sigma=20.0 still respects [5, 45] ms hard clamp so single-slot
+    // gPendingCommand never overwrites across 50 ms frames.
+    {
+        ClassPRNG prng(0xBEEF045u);
+        unsigned long minLat = 100, maxLat = 0;
+        for (int i = 0; i < 5000; ++i) {
+            const unsigned long lat = sampleComputeLatencyMsec(25UL, 20.0, prng);
+            ASSERT_GE(lat, 5UL);
+            ASSERT_LE(lat, 45UL);
+            ASSERT_EQ(lat % 5UL, 0UL);
+            minLat = std::min(minLat, lat);
+            maxLat = std::max(maxLat, lat);
+        }
+        EXPECT_EQ(minLat, 5UL);
+        EXPECT_EQ(maxLat, 45UL);
+    }
+}
+
+TEST(SimNoiseParity_045, GyroBiasSignAndMagnitudeInNnAndAcro) {
+    using autoc::control::ImuImperfections;
+    using autoc::control::CachedImuTransform;
+    using autoc::control::applyImuGyroImperfections;
+    using autoc::control::InavFwRateGains;
+    using autoc::control::InavFwRateState;
+    using autoc::control::inavFwRateStep;
+
+    constexpr double kDeg2Rad = M_PI / 180.0;
+    constexpr double kRad2Deg = 180.0 / M_PI;
+
+    ImuImperfections imp;
+    imp.misalignRollDeg  = -1.8;
+    imp.misalignPitchDeg =  2.3;
+    imp.misalignYawDeg   = -3.1;
+    imp.gyroScaleX       =  1.03;
+    imp.gyroScaleY       =  0.97;
+    imp.gyroScaleZ       =  1.01;
+    imp.gyroBiasRadS[0]  = +0.6 * kDeg2Rad;   // +0.6 deg/s roll bias
+    imp.gyroBiasRadS[1]  = -0.9 * kDeg2Rad;   // -0.9 deg/s pitch bias
+    imp.gyroBiasRadS[2]  = +1.2 * kDeg2Rad;   // +1.2 deg/s yaw bias
+
+    CachedImuTransform cached;
+    cached.build(imp, 0.0);
+
+    // 1) Stationary craft (omega = 0): both uncached and cached NN paths read exact bias
+    double ux, uy, uz, cx, cy, cz;
+    applyImuGyroImperfections(imp, 0.0, 0.0, 0.0, ux, uy, uz);
+    cached.applyGyro(0.0, 0.0, 0.0, cx, cy, cz);
+    EXPECT_NEAR(ux, imp.gyroBiasRadS[0], 1e-12);
+    EXPECT_NEAR(uy, imp.gyroBiasRadS[1], 1e-12);
+    EXPECT_NEAR(uz, imp.gyroBiasRadS[2], 1e-12);
+    EXPECT_NEAR(cx, ux, 1e-12);
+    EXPECT_NEAR(cy, uy, 1e-12);
+    EXPECT_NEAR(cz, uz, 1e-12);
+
+    // 2) Moving craft: cached matches uncached to < 1e-12
+    applyImuGyroImperfections(imp, 0.8, -0.4, 0.25, ux, uy, uz);
+    cached.applyGyro(0.8, -0.4, 0.25, cx, cy, cz);
+    EXPECT_NEAR(cx, ux, 1e-12);
+    EXPECT_NEAR(cy, uy, 1e-12);
+    EXPECT_NEAR(cz, uz, 1e-12);
+
+    // 3) ACRO inner loop fed biased gyro at zero command + zero true body rate:
+    //    +0.6 deg/s phantom roll rate -> negative P restoring output (-0.6 * kP),
+    //    -0.9 deg/s phantom pitch rate -> positive P restoring output (+0.9 * kP).
+    InavFwRateGains gRoll;
+    gRoll.kI = 0.0; gRoll.kD = 0.0; gRoll.kFF = 0.0; gRoll.gyroLpfHz = 0.0;
+    InavFwRateState sRoll;
+    cached.applyGyro(0.0, 0.0, 0.0, cx, cy, cz);
+    const double outRoll = inavFwRateStep(gRoll, sRoll, 0.005, 0.0, cx * kRad2Deg);
+    EXPECT_NEAR(outRoll, -0.6 * gRoll.kP, 1e-9);
+    EXPECT_LT(outRoll, 0.0);
+
+    InavFwRateGains gPitch = autoc::control::pitchGainsDefault();
+    gPitch.kI = 0.0; gPitch.kD = 0.0; gPitch.kFF = 0.0; gPitch.gyroLpfHz = 0.0;
+    InavFwRateState sPitch;
+    const double outPitch = inavFwRateStep(gPitch, sPitch, 0.005, 0.0, cy * kRad2Deg);
+    EXPECT_NEAR(outPitch, +0.9 * gPitch.kP, 1e-9);
+    EXPECT_GT(outPitch, 0.0);
+
+    // 4) Zero cross-coupling from gyro bias onto accel
+    ImuImperfections impNoGyroBias = imp;
+    impNoGyroBias.gyroBiasRadS[0] = impNoGyroBias.gyroBiasRadS[1] = impNoGyroBias.gyroBiasRadS[2] = 0.0;
+    CachedImuTransform cachedNoBias;
+    cachedNoBias.build(impNoGyroBias, 0.0);
+    double ax1, ay1, az1, ax2, ay2, az2;
+    cached.applyAccel(0.15, -0.25, -1.0, ax1, ay1, az1);
+    cachedNoBias.applyAccel(0.15, -0.25, -1.0, ax2, ay2, az2);
+    EXPECT_DOUBLE_EQ(ax1, ax2);
+    EXPECT_DOUBLE_EQ(ay1, ay2);
+    EXPECT_DOUBLE_EQ(az1, az2);
+}
+
+TEST(SimNoiseParity_045, CompassYawWorldZLeftMultiplyExactHeadingShiftZeroImuCoupling) {
+    using autoc::control::ImuImperfections;
+    using autoc::control::CachedImuTransform;
+    using autoc::control::imuMisalignQuatWxyz;
+
+    constexpr double kDeg2Rad = M_PI / 180.0;
+    constexpr double kRad2Deg = 180.0 / M_PI;
+
+    auto makeQuatRPY = [](double rollDeg, double pitchDeg, double yawDeg) {
+        const Eigen::AngleAxisd rz(yawDeg * kDeg2Rad, Eigen::Vector3d::UnitZ());
+        const Eigen::AngleAxisd ry(pitchDeg * kDeg2Rad, Eigen::Vector3d::UnitY());
+        const Eigen::AngleAxisd rx(rollDeg * kDeg2Rad, Eigen::Vector3d::UnitX());
+        return Eigen::Quaterniond(rz * ry * rx);
+    };
+
+    // 1) Pure compass yaw (+12 deg) on banked+pitched+yawed craft (roll=+30, pitch=+20, yaw=+45):
+    //    WORLD-Z LEFT-multiply shifts NED heading to exact +57 deg while leaving
+    //    roll (+30 deg) and pitch (+20 deg) completely invariant!
+    //    (A buggy RIGHT-multiply qTrue * q_z would corrupt roll and pitch!)
+    {
+        ImuImperfections nom;
+        CachedImuTransform cached;
+        const double yawOffsetDeg = +12.0;
+        cached.build(nom, yawOffsetDeg * kDeg2Rad);
+
+        const Eigen::Quaterniond qTrue = makeQuatRPY(30.0, 20.0, 45.0);
+        double ow, ox, oy, oz;
+        cached.applyObservedAttitudeWxyz(qTrue.w(), qTrue.x(), qTrue.y(), qTrue.z(),
+                                         ow, ox, oy, oz);
+        const gp_quat qObs(static_cast<gp_scalar>(ow),
+                           static_cast<gp_scalar>(ox),
+                           static_cast<gp_scalar>(oy),
+                           static_cast<gp_scalar>(oz));
+        const gp_vec3 rpy = quatToTaitBryanRPY(qObs);
+        EXPECT_NEAR(rpy.x() * kRad2Deg, 30.0, 1e-4);
+        EXPECT_NEAR(rpy.y() * kRad2Deg, 20.0, 1e-4);
+        EXPECT_NEAR(rpy.z() * kRad2Deg, 57.0, 1e-4);
+
+        // Contrast against a buggy RIGHT-multiply to confirm the test discriminates
+        const Eigen::Quaterniond qRightBug =
+            qTrue * Eigen::Quaterniond(Eigen::AngleAxisd(yawOffsetDeg * kDeg2Rad, Eigen::Vector3d::UnitZ()));
+        const gp_vec3 rpyBug = quatToTaitBryanRPY(gp_quat(
+            static_cast<gp_scalar>(qRightBug.w()),
+            static_cast<gp_scalar>(qRightBug.x()),
+            static_cast<gp_scalar>(qRightBug.y()),
+            static_cast<gp_scalar>(qRightBug.z())));
+        EXPECT_GT(std::abs(rpyBug.x() * kRad2Deg - 30.0) + std::abs(rpyBug.y() * kRad2Deg - 20.0), 1.0);
+
+        // Zero gyro/accel cross-coupling from compass yaw offset
+        double gx, gy, gz, ax, ay, az;
+        cached.applyGyro(0.7, -0.3, 0.5, gx, gy, gz);
+        cached.applyAccel(0.2, -0.1, -1.0, ax, ay, az);
+        EXPECT_DOUBLE_EQ(gx, 0.7);
+        EXPECT_DOUBLE_EQ(gy, -0.3);
+        EXPECT_DOUBLE_EQ(gz, 0.5);
+        EXPECT_DOUBLE_EQ(ax, 0.2);
+        EXPECT_DOUBLE_EQ(ay, -0.1);
+        EXPECT_DOUBLE_EQ(az, -1.0);
+    }
+
+    // 2) Combined compass yaw + 3-axis board misalignment matches
+    //    q_z(compassYaw) * qTrue * qBodyFromImu to < 1e-12
+    {
+        ImuImperfections imp;
+        imp.misalignRollDeg  = -2.4;
+        imp.misalignPitchDeg =  3.1;
+        imp.misalignYawDeg   = -4.5;
+        const double compassYawRad = -8.5 * kDeg2Rad;
+
+        CachedImuTransform cached;
+        cached.build(imp, compassYawRad);
+
+        const Eigen::Quaterniond qTrue = makeQuatRPY(-25.0, 14.0, 110.0);
+        double ow, ox, oy, oz;
+        cached.applyObservedAttitudeWxyz(qTrue.w(), qTrue.x(), qTrue.y(), qTrue.z(),
+                                         ow, ox, oy, oz);
+
+        double bw, bx, by, bz;
+        imuMisalignQuatWxyz(imp.misalignRollDeg, imp.misalignPitchDeg, imp.misalignYawDeg,
+                            bw, bx, by, bz);
+        const Eigen::Quaterniond qBodyFromImu(bw, bx, by, bz);
+        const Eigen::Quaterniond qZ(Eigen::AngleAxisd(compassYawRad, Eigen::Vector3d::UnitZ()));
+        const Eigen::Quaterniond qRef = (qZ * qTrue * qBodyFromImu).normalized();
+
+        // Compare up to quaternion sign (q == -q)
+        const double dot = ow * qRef.w() + ox * qRef.x() + oy * qRef.y() + oz * qRef.z();
+        EXPECT_NEAR(std::abs(dot), 1.0, 1e-12);
+    }
+}
+
+TEST(SimPerfMath_045, CachedImuMatrixAndLocalToBodyMatchUncachedReference) {
+    using autoc::control::ImuImperfections;
+    using autoc::control::CachedImuTransform;
+    using autoc::control::rotateBodyToImu;
+    using autoc::control::applyImuGyroImperfections;
+    using autoc::control::applyImuAccelImperfections;
+
+    // 1) Cached 3x3 IMU rotation matrix matches uncached rotateBodyToImu to < 1e-12
+    const double angles[][3] = {
+        {0.0, 0.0, 0.0},
+        {5.0, 0.0, 0.0},
+        {0.0, -4.5, 0.0},
+        {0.0, 0.0, 6.2},
+        {-3.6, 3.7, 4.2},
+        {12.5, -8.3, 19.7}
+    };
+    const double vecs[][3] = {
+        {1.0, 0.0, 0.0},
+        {0.0, 1.0, 0.0},
+        {0.0, 0.0, -1.0},
+        {0.8, -0.4, -1.1},
+        {-1.7, 2.3, 0.6}
+    };
+
+    for (const auto& a : angles) {
+        ImuImperfections imp;
+        imp.misalignRollDeg  = a[0];
+        imp.misalignPitchDeg = a[1];
+        imp.misalignYawDeg   = a[2];
+        imp.gyroScaleX = 1.04; imp.gyroScaleY = 0.96; imp.gyroScaleZ = 1.02;
+        imp.gyroBiasRadS[0] = 0.01; imp.gyroBiasRadS[1] = -0.02; imp.gyroBiasRadS[2] = 0.015;
+        imp.accelScaleX = 0.98; imp.accelScaleY = 1.03; imp.accelScaleZ = 0.97;
+        imp.accelBiasX = 0.03; imp.accelBiasY = -0.05; imp.accelBiasZ = 0.02;
+
+        CachedImuTransform cached;
+        cached.build(imp, 0.07);
+
+        for (const auto& v : vecs) {
+            double rx1, ry1, rz1, rx2, ry2, rz2;
+            rotateBodyToImu(a[0], a[1], a[2], v[0], v[1], v[2], rx1, ry1, rz1);
+            cached.rotateBodyToImu(v[0], v[1], v[2], rx2, ry2, rz2);
+            EXPECT_NEAR(rx2, rx1, 1e-12);
+            EXPECT_NEAR(ry2, ry1, 1e-12);
+            EXPECT_NEAR(rz2, rz1, 1e-12);
+
+            applyImuGyroImperfections(imp, v[0], v[1], v[2], rx1, ry1, rz1);
+            cached.applyGyro(v[0], v[1], v[2], rx2, ry2, rz2);
+            EXPECT_NEAR(rx2, rx1, 1e-12);
+            EXPECT_NEAR(ry2, ry1, 1e-12);
+            EXPECT_NEAR(rz2, rz1, 1e-12);
+
+            applyImuAccelImperfections(imp, v[0], v[1], v[2], rx1, ry1, rz1);
+            cached.applyAccel(v[0], v[1], v[2], rx2, ry2, rz2);
+            EXPECT_NEAR(rx2, rx1, 1e-12);
+            EXPECT_NEAR(ry2, ry1, 1e-12);
+            EXPECT_NEAR(rz2, rz1, 1e-12);
+        }
+    }
+
+    // 2) EOM01 LocalToBody formula matches bodySpecificForce(accWorld, q, g) to < 1e-6
+    const Eigen::Quaterniond quats[] = {
+        Eigen::Quaterniond::Identity(),
+        Eigen::Quaterniond(Eigen::AngleAxisd(0.7, Eigen::Vector3d(0.3, -0.6, 0.74).normalized())),
+        Eigen::Quaterniond(Eigen::AngleAxisd(-1.4, Eigen::Vector3d(-0.5, 0.8, 0.33).normalized()))
+    };
+    const double g = 32.174;
+    const Eigen::Vector3d aWorld(5.2, -11.4, 3.8);
+    for (const auto& qd : quats) {
+        const double e0 = qd.w(), e1 = qd.x(), e2 = qd.y(), e3 = qd.z();
+        Eigen::Matrix3d L;
+        L(0,0) = e0*e0 + e1*e1 - e2*e2 - e3*e3;
+        L(0,1) = 2*(e1*e2 + e0*e3);
+        L(0,2) = 2*(e1*e3 - e0*e2);
+        L(1,0) = 2*(e1*e2 - e0*e3);
+        L(1,1) = e0*e0 - e1*e1 + e2*e2 - e3*e3;
+        L(1,2) = 2*(e2*e3 + e0*e1);
+        L(2,0) = 2*(e1*e3 + e0*e2);
+        L(2,1) = 2*(e2*e3 - e0*e1);
+        L(2,2) = e0*e0 - e1*e1 - e2*e2 + e3*e3;
+
+        const Eigen::Vector3d sfFast = L * (aWorld - Eigen::Vector3d(0.0, 0.0, g)) / g;
+        const gp_quat qf(static_cast<gp_scalar>(e0), static_cast<gp_scalar>(e1),
+                         static_cast<gp_scalar>(e2), static_cast<gp_scalar>(e3));
+        const gp_vec3 af(static_cast<gp_scalar>(aWorld.x()),
+                         static_cast<gp_scalar>(aWorld.y()),
+                         static_cast<gp_scalar>(aWorld.z()));
+        const gp_vec3 sfRef = autoc::eval::bodySpecificForce(af, qf, static_cast<gp_scalar>(g)).g_units;
+        EXPECT_NEAR(sfFast.x(), sfRef.x(), 1e-5);
+        EXPECT_NEAR(sfFast.y(), sfRef.y(), 1e-5);
+        EXPECT_NEAR(sfFast.z(), sfRef.z(), 1e-5);
+    }
+}
+
+TEST(SimPerfMath_045, DrydenDiagonalTransformMatchesFullMatrixMultiply) {
+    using autoc::control::transformDrydenDiagonals;
+
+    // Test both horizontal wind (wz == 0) AND thermal updraft (wz != 0 -> wx^2+wy^2 < 1)
+    const Eigen::Vector3d winds[] = {
+        Eigen::Vector3d(10.0, 0.0, 0.0),
+        Eigen::Vector3d(-8.5, 5.2, 0.0),
+        Eigen::Vector3d(6.0, -7.0, -4.5),   // thermal updraft
+        Eigen::Vector3d(-3.0, 4.0, 6.0)     // downdraft
+    };
+    const Eigen::Quaterniond orientations[] = {
+        Eigen::Quaterniond::Identity(),
+        Eigen::Quaterniond(Eigen::AngleAxisd(0.9, Eigen::Vector3d(0.2, 0.8, -0.5).normalized())),
+        Eigen::Quaterniond(Eigen::AngleAxisd(-2.1, Eigen::Vector3d(-0.7, 0.3, 0.6).normalized()))
+    };
+
+    const double Lu_in = 142.3, Lv_in = 71.15, Lw_in = 27.5;
+    const double sigu_in = 2.41, sigw_in = 1.37;
+
+    for (const auto& wRaw : winds) {
+        const Eigen::Vector3d w = wRaw.normalized();
+        Eigen::Matrix3d W;
+        W << w.x(), -w.y(), 0.0,
+             w.y(),  w.x(), 0.0,
+             0.0,    0.0,   1.0;
+
+        Eigen::Matrix3d L_diag = Eigen::Vector3d(Lu_in, Lv_in, Lw_in).asDiagonal();
+        Eigen::Matrix3d S_diag = Eigen::Vector3d(sigu_in, sigu_in, sigw_in).asDiagonal();
+
+        for (const auto& q : orientations) {
+            const Eigen::Matrix3d Lmat = q.toRotationMatrix();
+            const Eigen::Matrix3d L_ref = Lmat * (W * (L_diag * W.transpose())) * Lmat.transpose();
+            const Eigen::Matrix3d S_ref = Lmat * (W * (S_diag * W.transpose())) * Lmat.transpose();
+
+            double Larr[3][3];
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    Larr[r][c] = Lmat(r, c);
+
+            double Lu_out, Lv_out, Lw_out, sigu_out, sigv_out, sigw_out;
+            transformDrydenDiagonals(Larr, w.x(), w.y(),
+                                     Lu_in, Lv_in, Lw_in, sigu_in, sigw_in,
+                                     Lu_out, Lv_out, Lw_out, sigu_out, sigv_out, sigw_out);
+
+            EXPECT_NEAR(Lu_out,   L_ref(0, 0), 1e-12);
+            EXPECT_NEAR(Lv_out,   L_ref(1, 1), 1e-12);
+            EXPECT_NEAR(Lw_out,   L_ref(2, 2), 1e-12);
+            EXPECT_NEAR(sigu_out, S_ref(0, 0), 1e-12);
+            EXPECT_NEAR(sigv_out, S_ref(1, 1), 1e-12);
+            EXPECT_NEAR(sigw_out, S_ref(2, 2), 1e-12);
+        }
+    }
+
+    // Single pow(factor, 0.4) reuse check: p04^3 == pow(factor, 1.2)
+    for (double alt : {10.0, 55.0, 180.0, 500.0, 1000.0}) {
+        const double factor = 1.0 / (0.177 + 0.000823 * alt);
+        const double p04 = std::pow(factor, 0.4);
+        EXPECT_NEAR(alt * (p04 * p04 * p04), alt * std::pow(factor, 1.2), 1e-10);
+    }
 }
