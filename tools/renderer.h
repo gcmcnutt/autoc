@@ -95,7 +95,10 @@ struct TestSpan {
 class Renderer {
 public:
   void initialize();
+  void shutdown();
   bool isRunning();
+  bool loadGenerationData(int genNumber, std::string& loadedKeyName);
+  void populateGenerationScene(int genNumber, const std::string& loadedKeyName);
   bool updateGenerationDisplay(int genNumber);
   void updateTextDisplay(int generation, gp_fitness fitness);
   void jumpToNewestGeneration();

@@ -89,13 +89,21 @@ int main(int argc, char** argv) {
     computedKeyName = argv[optind];
   }
 
-  // Initialize configuration and AWS
+  // Initialize configuration and AWS (RAII guard ensures s3_client is destroyed
+  // BEFORE Aws::ShutdownAPI runs on EVERY exit path, error or success).
   ConfigManager::initialize(configFile);
 
-  Aws::SDKOptions options;
-  Aws::InitAPI(options);
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    AwsSdkGuard() { Aws::InitAPI(options); }
+    ~AwsSdkGuard() { Aws::ShutdownAPI(options); }
+  } awsGuard;
 
   auto s3_client = ConfigManager::getS3Client();
+  if (!s3_client) {
+    std::cerr << "nnextractor: no S3 client available (check ini profile/creds)" << std::endl;
+    return 1;
+  }
   std::string bucket = ConfigManager::getConfig().s3Bucket;
 
   // 035 FR-P07 — run/gen selection via the shared selector (fail-loud).
@@ -147,6 +155,10 @@ int main(int argc, char** argv) {
     std::istringstream iss(retrievedData, std::ios::binary);
     cereal::BinaryInputArchive ia(iss);
     ia(evalResults);
+  }
+  catch (const autoc::DmpCacheMissError& e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
   }
   catch (const std::exception& e) {
     std::cerr << "Error fetching/deserializing " << keyName << ": " << e.what() << std::endl;
@@ -213,6 +225,5 @@ int main(int argc, char** argv) {
   std::cout << "  Sigma:      " << std::fixed << std::setprecision(6) << genome.mutation_sigma << std::endl;
   std::cout << "  File size:  " << evalResults.gp.size() << " bytes" << std::endl;
 
-  Aws::ShutdownAPI(options);
   return 0;
 }

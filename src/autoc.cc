@@ -2115,9 +2115,13 @@ int main(int argc, char** argv)
   // is known. Stash masterPRNG on the global side for that later call.
   gMasterPRNG = std::move(masterPRNG);
 
-  // AWS setup
-  Aws::SDKOptions options;
-  Aws::InitAPI(options);
+  // AWS setup (RAII guard guarantees Aws::ShutdownAPI runs on clean exit and
+  // early error returns such as tracker source dmp cache miss).
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    AwsSdkGuard() { Aws::InitAPI(options); }
+    ~AwsSdkGuard() { Aws::ShutdownAPI(options); }
+  } awsGuard;
 
   // 030 V1 priming (2026-05-08) — ThreadPool construction MOVED below
   // (was here at startup, now after loadSourceDmp). Workers are primed
@@ -2157,7 +2161,16 @@ int main(int argc, char** argv)
   // trajectories handled by TrackerStepper's natural source-exhaustion termination.
   if (cfg.mode == "tracker") {
     *logger.info() << "Loading source dmp for tracker mode: " << cfg.trackerSourceRun << endl;
-    gSourceTrajectoryList = loadSourceDmp(cfg.trackerSourceRun);
+    try {
+      gSourceTrajectoryList = loadSourceDmp(cfg.trackerSourceRun);
+    } catch (const autoc::DmpCacheMissError& e) {
+      std::cerr << e.what() << std::endl;
+      return 1;
+    } catch (const std::exception& e) {
+      *logger.fatal() << "Failed to load tracker source dmp '" << cfg.trackerSourceRun
+                      << "': " << e.what() << endl;
+      return 1;
+    }
     *logger.info() << "  Loaded " << gSourceTrajectoryList.size() << " scenarios" << endl;
     auto pathSubset = parseCsvIndices(cfg.trackerPathSubset);
     auto windSubset = parseCsvIndices(cfg.trackerWindSubset);
@@ -2169,7 +2182,7 @@ int main(int argc, char** argv)
       *logger.info() << "FATAL ERROR: tracker mode requires at least one source "
                         "scenario after filtering; got 0. Check TrackerSourceRun "
                         "and subset config." << endl;
-      exit(1);
+      return 1;
     }
     // 037: short corner-crash sources (< MIN_SCENARIO_TICKS) are kept (1:1 with
     // the 294 slots) and play through -- terminate cleanly via TimeLimit,

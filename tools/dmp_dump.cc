@@ -533,20 +533,34 @@ int main(int argc, char** argv) {
   // --- load the cereal blob (S3 or local) -----------------------------------
   std::string blob;
   std::string srcBucket, srcKey;
-  Aws::SDKOptions awsOptions;
-  bool awsInit = false;
+  // RAII guard ensures all Aws::S3::S3Client instances inside the try block
+  // are destroyed BEFORE Aws::ShutdownAPI runs on EVERY exit path (normal,
+  // --run-summary, --meta-only, or cache-miss/error).
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    bool initialized = false;
+    void init() {
+      if (!initialized) {
+        Aws::InitAPI(options);
+        initialized = true;
+      }
+    }
+    ~AwsSdkGuard() {
+      if (initialized) {
+        Aws::ShutdownAPI(options);
+        initialized = false;
+      }
+    }
+  } awsGuard;
   try {
     std::string bucket, key;
     if (parseS3Uri(input, bucket, key)) {
       ConfigManager::initialize(configFile, std::cerr);   // S3 creds + fitness params (chatter→stderr, keep stdout clean for CSV/YAML)
-      Aws::InitAPI(awsOptions);
-      awsInit = true;
+      awsGuard.init();
       auto s3 = ConfigManager::getS3Client();
       if (!s3) throw std::runtime_error("no S3 client (check ini profile/creds)");
       if (runSummary) {
-        const int rc = doRunSummary(*s3, bucket, key, stride, sinceGen);  // per-gen CSV → stdout
-        Aws::ShutdownAPI(awsOptions);
-        return rc;
+        return doRunSummary(*s3, bucket, key, stride, sinceGen);  // per-gen CSV → stdout
       }
       if (key.empty() || key.back() == '/') {
         // Resolve run + gen. Empty key = "no run given" → pick the LATEST run
@@ -571,9 +585,11 @@ int main(int argc, char** argv) {
       blob = readLocalFile(input);
       srcBucket = "(local)"; srcKey = input;
     }
+  } catch (const autoc::DmpCacheMissError& e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
   } catch (const std::exception& e) {
     std::cerr << "dmp-dump: load failed: " << e.what() << std::endl;
-    if (awsInit) Aws::ShutdownAPI(awsOptions);
     return 1;
   }
 
@@ -586,7 +602,6 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     std::cerr << "dmp-dump: cereal deserialize failed for " << srcKey
               << ": " << e.what() << std::endl;
-    if (awsInit) Aws::ShutdownAPI(awsOptions);
     return 1;
   }
 
@@ -666,7 +681,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (metaOnly) { if (awsInit) Aws::ShutdownAPI(awsOptions); return 0; }
+  if (metaOnly) { return 0; }
 
   // --- CSV per-tick ---------------------------------------------------------
   if (!csvOnly) std::cout << "\n---\n";
@@ -979,6 +994,5 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (awsInit) Aws::ShutdownAPI(awsOptions);
   return 0;
 }

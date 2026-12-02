@@ -418,10 +418,9 @@ vtkSmartPointer<vtkPolyData> Renderer::createTapeSet(vec3 offset, const std::vec
 }
 
 /*
- * re-render the generation number asked for
+ * Fetch + deserialize one generation's dmp (no VTK calls, safe before initialize()).
  */
-bool Renderer::updateGenerationDisplay(int newGen) {
-  // now do initial fetch
+bool Renderer::loadGenerationData(int newGen, std::string& loadedKeyName) {
   // 035 FR-P09 — dmps are zstd-compressed (gen<N>.dmp.zst); s3GetDmpBlob
   // inflates by key suffix. Prefer the compressed key, fall back to the
   // legacy uncompressed .dmp for pre-035 runs.
@@ -430,11 +429,23 @@ bool Renderer::updateGenerationDisplay(int newGen) {
   std::string keyName = keyBase + ".dmp.zst";
   std::string retrievedData;
   try {
-    retrievedData = autoc::s3GetDmpBlob(*getS3Client(), s3Bucket, keyName);
+    auto s3 = getS3Client();
+    if (!s3) {
+      std::cerr << "Error retrieving object " << keyName
+                << ": no S3 client available" << std::endl;
+      return false;
+    }
+    retrievedData = autoc::s3GetDmpBlob(*s3, s3Bucket, keyName);
   } catch (const autoc::DmpCacheMissError& zstMiss) {
     keyName = keyBase + ".dmp";  // check if legacy uncompressed is cached locally
     try {
-      retrievedData = autoc::s3GetDmpBlob(*getS3Client(), s3Bucket, keyName);
+      auto s3 = getS3Client();
+      if (!s3) {
+        std::cerr << "Error retrieving object " << keyBase
+                  << ".dmp[.zst]: " << zstMiss.what() << std::endl;
+        return false;
+      }
+      retrievedData = autoc::s3GetDmpBlob(*s3, s3Bucket, keyName);
     } catch (const std::exception&) {
       std::cerr << "Error retrieving object " << keyBase
                 << ".dmp[.zst]: " << zstMiss.what() << std::endl;
@@ -443,7 +454,13 @@ bool Renderer::updateGenerationDisplay(int newGen) {
   } catch (const std::exception&) {
     keyName = keyBase + ".dmp";  // legacy uncompressed
     try {
-      retrievedData = autoc::s3GetDmpBlob(*getS3Client(), s3Bucket, keyName);
+      auto s3 = getS3Client();
+      if (!s3) {
+        std::cerr << "Error retrieving object " << keyBase
+                  << ".dmp[.zst]: no S3 client available" << std::endl;
+        return false;
+      }
+      retrievedData = autoc::s3GetDmpBlob(*s3, s3Bucket, keyName);
     } catch (const std::exception& e) {
       std::cerr << "Error retrieving object " << keyBase
                 << ".dmp[.zst] from S3: " << e.what() << std::endl;
@@ -452,23 +469,25 @@ bool Renderer::updateGenerationDisplay(int newGen) {
   }
   std::cerr << "Fetched " << keyName << std::endl;
   {
-    // Deserialize the data
+    // Deserialize into a local object first so a failed interactive load never
+    // leaves global evalResults partially overwritten.
     try {
+      EvalResults loaded;
       std::istringstream iss(retrievedData, std::ios::binary);
       cereal::BinaryInputArchive ia(iss);
-      ia(evalResults);
+      ia(loaded);
 
       // Virtual→display offset: paths, rabbit positions, AND aircraft positions
       // all arrive in virtual coordinates (Z≈0). Shift all to display sim altitude
       // (SIM_INITIAL_ALTITUDE) for visualization.
-      for (auto& singlePath : evalResults.pathList) {
+      for (auto& singlePath : loaded.pathList) {
         for (auto& segment : singlePath) {
           segment.start[2] += SIM_INITIAL_ALTITUDE;
         }
       }
       // 041 T024 — shift the SOURCE records; the derived views are rebuilt
       // from them below, so the offset is applied exactly once.
-      for (auto& sc : evalResults.tickList) {
+      for (auto& sc : loaded.tickList) {
         std::vector<AircraftState*> toShift;
         toShift.push_back(&sc.initialState);
         for (auto& tk : sc.ticks) toShift.push_back(&tk.state);
@@ -484,43 +503,16 @@ bool Renderer::updateGenerationDisplay(int newGen) {
         }
       }
 
+      evalResults = std::move(loaded);
+
       // 041 T024 — unpack the grouped record into the display views, AFTER the
       // altitude shift so the shift is applied exactly once, and BEFORE the
       // target/camera shifts below which operate on those views.
       rebuildDerivedViews();
 
       // 030 M9a — Tracker-mode dmp version dispatch (T052, FR-015a).
-      // v=1 dmps (pathgen historical) and v=2-pathgen dmps (post-M8a
-      // schema bump but pathgen-mode runs) load with cameraViewList +
-      // targetTrajectoryList empty — existing pathgen render path runs
-      // unchanged. v=2-tracker dmps (autoc-tracker.ini training output)
-      // load with both populated — sets isTrackerMode_ for downstream
-      // M9b/c/d render-path branching. Constitution V loud-fail on
-      // future-version dmps already handled by cereal's class-version
-      // mechanism in serialize().
       const bool tracker_data_present = derivedHasTrackerData;
       this->isTrackerMode_ = tracker_data_present;
-
-      // 030 M9b color routing 2026-05-08: in tracker mode, actor2
-      // (chase tape from aircraftStateList) is the NEW M2 chase being
-      // trained — give it the new magenta/lime color. targetActor
-      // (source recording = M1 chase replayed) keeps the historical
-      // orange/cyan. In pathgen mode, restore actor2's orange/cyan
-      // since aircraftStateList there IS the M1 chase. Mode-flip is
-      // safe at load time — Render() picks up the property change.
-      if (actor2 && actor2->GetProperty()) {
-        if (tracker_data_present) {
-          actor2->GetProperty()->SetColor(1.0, 0.0, 1.0);  // Magenta front
-          if (actor2->GetBackfaceProperty()) {
-            actor2->GetBackfaceProperty()->SetColor(0.0, 1.0, 0.5);  // Lime back
-          }
-        } else {
-          actor2->GetProperty()->SetColor(1.0, 0.7, 0.0);  // Orange front (M1 default)
-          if (actor2->GetBackfaceProperty()) {
-            actor2->GetBackfaceProperty()->SetColor(0.0, 1.0, 1.0);  // Cyan back (M1 default)
-          }
-        }
-      }
 
       if (tracker_data_present) {
         // Apply virtual→display Z offset to target trajectory positions
@@ -557,6 +549,31 @@ bool Renderer::updateGenerationDisplay(int newGen) {
     catch (const std::exception& e) {
       std::cerr << "Error during deserialization: " << e.what() << std::endl;
       return false;
+    }
+  }
+  loadedKeyName = keyName;
+  return true;
+}
+
+void Renderer::populateGenerationScene(int newGen, const std::string& keyName) {
+  // 030 M9b color routing 2026-05-08: in tracker mode, actor2
+  // (chase tape from aircraftStateList) is the NEW M2 chase being
+  // trained — give it the new magenta/lime color. targetActor
+  // (source recording = M1 chase replayed) keeps the historical
+  // orange/cyan. In pathgen mode, restore actor2's orange/cyan
+  // since aircraftStateList there IS the M1 chase. Mode-flip is
+  // safe at load time — Render() picks up the property change.
+  if (actor2 && actor2->GetProperty()) {
+    if (this->isTrackerMode_) {
+      actor2->GetProperty()->SetColor(1.0, 0.0, 1.0);  // Magenta front
+      if (actor2->GetBackfaceProperty()) {
+        actor2->GetBackfaceProperty()->SetColor(0.0, 1.0, 0.5);  // Lime back
+      }
+    } else {
+      actor2->GetProperty()->SetColor(1.0, 0.7, 0.0);  // Orange front (M1 default)
+      if (actor2->GetBackfaceProperty()) {
+        actor2->GetBackfaceProperty()->SetColor(0.0, 1.0, 1.0);  // Cyan back (M1 default)
+      }
     }
   }
 
@@ -952,7 +969,100 @@ bool Renderer::updateGenerationDisplay(int newGen) {
   // correct rather than showing a stale cylinder for one frame.
   updateArenaCylinder();
   renderWindow->Render();
+}
+
+/*
+ * re-render the generation number asked for
+ */
+bool Renderer::updateGenerationDisplay(int newGen) {
+  std::string loadedKeyName;
+  if (!loadGenerationData(newGen, loadedKeyName)) {
+    return false;
+  }
+  populateGenerationScene(newGen, loadedKeyName);
   return true;
+}
+
+/*
+ * Explicitly tear down VTK / OpenGL resources inside main() so global static
+ * destruction (~Renderer during __cxa_finalize) never touches a live
+ * vtkRenderWindow / OpenGL / X11 context after driver teardown begins.
+ */
+void Renderer::shutdown() {
+  if (isPlaybackActive && renderWindowInteractor && animationTimerId != 0) {
+    renderWindowInteractor->DestroyTimer(animationTimerId);
+    animationTimerId = 0;
+    isPlaybackActive = false;
+  }
+  if (orientationWidget) {
+    orientationWidget->SetEnabled(0);
+    orientationWidget->SetInteractor(nullptr);
+    orientationWidget = nullptr;
+  }
+  if (renderWindowInteractor) {
+    renderWindowInteractor->RemoveAllObservers();
+  }
+  if (renderWindow) {
+    renderWindow->RemoveAllObservers();
+    renderWindow->Finalize();
+  }
+
+  arenaLabelActors.clear();
+  velocityActor = nullptr;
+  attitudeOutlineActor = nullptr;
+  attitudeGroundActor = nullptr;
+  attitudeSkyActor = nullptr;
+  controlSourceActor = nullptr;
+  throttleFillActor = nullptr;
+  controlStickActor = nullptr;
+  controlOutlineActor = nullptr;
+  stopwatchTimeActor = nullptr;
+  stopwatchActor = nullptr;
+  chaseStreakLut = nullptr;
+  chasePlanePolyData = nullptr;
+  chasePlaneActor = nullptr;
+  multValueActor = nullptr;
+  scoreValueActor = nullptr;
+  testValueActor = nullptr;
+  testTextActor = nullptr;
+  fitnessValueActor = nullptr;
+  fitnessTextActor = nullptr;
+  generationValueActor = nullptr;
+  generationTextActor = nullptr;
+  cameraPOVStatusActor = nullptr;
+  cameraPOVBeaconRightDot = nullptr;
+  cameraPOVBeaconLeftDot = nullptr;
+  cameraPOVPanelOutline = nullptr;
+  chaseCameraFovActor = nullptr;
+  targetBeaconRightActor = nullptr;
+  targetBeaconLeftActor = nullptr;
+  targetActor = nullptr;
+  xiaoVecActor = nullptr;
+  blackboxHighlightActor = nullptr;
+  blackboxActor = nullptr;
+  actor3 = nullptr;
+  actor2 = nullptr;
+  directRabbitActor = nullptr;
+  actor1 = nullptr;
+  chaseCameraFov = nullptr;
+  targetBeaconsRight = nullptr;
+  targetBeaconsLeft = nullptr;
+  targetActuals = nullptr;
+  directRabbitData = nullptr;
+  xiaoVecArrows = nullptr;
+  blackboxHighlightTapes = nullptr;
+  blackboxTapes = nullptr;
+  arenaRingActor = nullptr;
+  arenaActor = nullptr;
+  arenaRings = nullptr;
+  arenaCylinders = nullptr;
+  planeData = nullptr;
+  segmentGaps = nullptr;
+  actuals = nullptr;
+  paths = nullptr;
+  renderWindowInteractor = nullptr;
+  renderWindow = nullptr;
+  blackboxTape = nullptr;
 }
 
 // Custom command classes
@@ -2043,89 +2153,153 @@ int main(int argc, char** argv) {
   // Initialize configuration
   ConfigManager::initialize(configFile);
 
-  // AWS setup
-  Aws::SDKOptions options;
-  Aws::InitAPI(options);
-
-  std::shared_ptr<Aws::S3::S3Client> s3_client = getS3Client();
-
-  // Load xiao log data if specified
-  if (!xiaoLogFile.empty()) {
-    // Set xiao-only mode (no simulation data needed)
-    inXiaoOnlyMode = true;
-
-    if (!loadXiaoData()) {
-      std::cerr << "Failed to load xiao log data" << std::endl;
-      return 1;
-    }
-    if (!blackboxAircraftStates.empty()) {
-      std::cout << "Xiao log data loaded: " << blackboxAircraftStates.size() << " states" << std::endl;
-      renderer.inXiaoMode = true;
-      extractXiaoTestSpans();
-
-      if (!renderer.testSpans.empty()) {
-        std::cout << "Found " << renderer.testSpans.size() << " test spans" << std::endl;
-        renderer.currentTestIndex = 0;
-        renderer.showingFullFlight = false;
-        // Filter xiao data to show first test span immediately
-        updateBlackboxForCurrentTest();
-        std::cout << "Showing test 1: " << blackboxAircraftStates.size() << " states" << std::endl;
-      } else {
-        std::cout << "No autoc=Y test spans found, showing full flight" << std::endl;
-        renderer.showingFullFlight = true;
+  // RAII guards guarantee:
+  //  1) All VTK / OpenGL resources are finalized and released before main()
+  //     returns (never during __cxa_finalize static destruction).
+  //  2) All Aws::S3::S3Client instances are destroyed before Aws::ShutdownAPI
+  //     runs on EVERY exit path (cache miss, error, or normal quit).
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    bool initialized = false;
+    void init() {
+      if (!initialized) {
+        Aws::InitAPI(options);
+        initialized = true;
       }
     }
-  }
+    ~AwsSdkGuard() {
+      if (initialized) {
+        Aws::ShutdownAPI(options);
+        initialized = false;
+      }
+    }
+  } awsGuard;
 
-  // Skip S3 operations in xiao-only mode
-  if (inXiaoOnlyMode) {
-    // Initialize renderer without S3 data
-    renderer.initialize();
+  struct RendererShutdownGuard {
+    ~RendererShutdownGuard() { renderer.shutdown(); }
+  } rendererGuard;
 
-    // Update text display (hides generation/fitness, shows test span)
-    renderer.updateTextDisplay(0, 0.0f);
+  try {
+    // Load xiao log data if specified
+    if (!xiaoLogFile.empty()) {
+      // Set xiao-only mode (no simulation data needed)
+      inXiaoOnlyMode = true;
 
-    // Render the initial scene with xiao data
-    renderer.renderFullScene();
+      if (!loadXiaoData()) {
+        std::cerr << "Failed to load xiao log data" << std::endl;
+        return EXIT_FAILURE;
+      }
+      if (!blackboxAircraftStates.empty()) {
+        std::cout << "Xiao log data loaded: " << blackboxAircraftStates.size() << " states" << std::endl;
+        renderer.inXiaoMode = true;
+        extractXiaoTestSpans();
 
-    // Print xiao-specific controls
-    std::cout << "\nXiao Flight Mode Controls:" << std::endl;
-    std::cout << "  t / r        Next / previous test span" << std::endl;
-    std::cout << "  a            Show all flight" << std::endl;
-    std::cout << "  SPACE        Play / pause  (040 T065a: was start/stop)" << std::endl;
-    std::cout << "  . / ,        Step forward / back one tick" << std::endl;
-    std::cout << "  > / <        Step +/- 10 ticks" << std::endl;
-    std::cout << "  Home / End   Jump to start / end" << std::endl;
-    std::cout << "  F            Rapid-finish" << std::endl;
-    std::cout << "  f            Focus mode" << std::endl;
-    std::cout << "  q            Quit" << std::endl;
+        if (!renderer.testSpans.empty()) {
+          std::cout << "Found " << renderer.testSpans.size() << " test spans" << std::endl;
+          renderer.currentTestIndex = 0;
+          renderer.showingFullFlight = false;
+          // Filter xiao data to show first test span immediately
+          updateBlackboxForCurrentTest();
+          std::cout << "Showing test 1: " << blackboxAircraftStates.size() << " states" << std::endl;
+        } else {
+          std::cout << "No autoc=Y test spans found, showing full flight" << std::endl;
+          renderer.showingFullFlight = true;
+        }
+      }
+    }
 
-    // Start the interactor
-    renderer.renderWindowInteractor->Start();
-    return 0;
-  }
+    // Skip S3 operations in xiao-only mode
+    if (inXiaoOnlyMode) {
+      // Initialize renderer without S3 data
+      renderer.initialize();
 
-  // should we look up the latest run?
-  if (computedKeyName.empty()) {
-    Aws::S3::Model::ListObjectsV2Request listFolders;
-    listFolders.SetBucket(ConfigManager::getConfig().s3Bucket);
-    listFolders.SetPrefix("autoc-");
-    listFolders.SetDelimiter("/");
+      // Update text display (hides generation/fitness, shows test span)
+      renderer.updateTextDisplay(0, 0.0f);
 
-    bool isTruncated = false;
-    do {
-      auto outcome = s3_client->ListObjectsV2(listFolders);
-      if (outcome.IsSuccess()) {
-        const auto& result = outcome.GetResult();
+      // Render the initial scene with xiao data
+      renderer.renderFullScene();
 
-        for (const auto& commonPrefix : result.GetCommonPrefixes()) {
-          computedKeyName = commonPrefix.GetPrefix();
+      // Print xiao-specific controls
+      std::cout << "\nXiao Flight Mode Controls:" << std::endl;
+      std::cout << "  t / r        Next / previous test span" << std::endl;
+      std::cout << "  a            Show all flight" << std::endl;
+      std::cout << "  SPACE        Play / pause  (040 T065a: was start/stop)" << std::endl;
+      std::cout << "  . / ,        Step forward / back one tick" << std::endl;
+      std::cout << "  > / <        Step +/- 10 ticks" << std::endl;
+      std::cout << "  Home / End   Jump to start / end" << std::endl;
+      std::cout << "  F            Rapid-finish" << std::endl;
+      std::cout << "  f            Focus mode" << std::endl;
+      std::cout << "  q            Quit" << std::endl;
+
+      // Start the interactor
+      renderer.renderWindowInteractor->Start();
+      return 0;
+    }
+
+    // AWS setup (sim/S3 mode only — declared inside try so s3_client is
+    // destroyed before awsGuard runs Aws::ShutdownAPI).
+    awsGuard.init();
+    std::shared_ptr<Aws::S3::S3Client> s3_client = getS3Client();
+    if (!s3_client) {
+      std::cerr << "renderer: FATAL — no S3 client available (check ini profile/creds)" << std::endl;
+      return EXIT_FAILURE;
+    }
+
+    // Normalize optional -k prefix to trailing slash (matches nnextractor).
+    if (!computedKeyName.empty() && computedKeyName.back() != '/') {
+      computedKeyName += '/';
+    }
+
+    // should we look up the latest run?
+    if (computedKeyName.empty()) {
+      Aws::S3::Model::ListObjectsV2Request listFolders;
+      listFolders.SetBucket(ConfigManager::getConfig().s3Bucket);
+      listFolders.SetPrefix("autoc-");
+      listFolders.SetDelimiter("/");
+
+      bool isTruncated = false;
+      do {
+        auto outcome = s3_client->ListObjectsV2(listFolders);
+        if (outcome.IsSuccess()) {
+          const auto& result = outcome.GetResult();
+
+          for (const auto& commonPrefix : result.GetCommonPrefixes()) {
+            computedKeyName = commonPrefix.GetPrefix();
+            break;
+          }
+
+          isTruncated = result.GetIsTruncated();
+          if (isTruncated) {
+            listFolders.SetContinuationToken(result.GetNextContinuationToken());
+          }
+        }
+        else {
+          std::cerr << "Error listing objects: " << outcome.GetError().GetMessage() << std::endl;
           break;
         }
+      } while (isTruncated);
+    }
 
-        isTruncated = result.GetIsTruncated();
+    // ok for this run, look for the last generation
+    Aws::S3::Model::ListObjectsV2Request listItem;
+    listItem.SetBucket(ConfigManager::getConfig().s3Bucket);
+    listItem.SetPrefix(computedKeyName + "gen");
+    bool isTruncated = false;
+    do {
+      auto outcome = s3_client->ListObjectsV2(listItem);
+      if (outcome.IsSuccess()) {
+        // S3 returns objects in lexicographical order (gen9900, gen9901, gen9902...)
+        // Due to reverse numbering (10000-gen), the FIRST object is the LATEST generation
+        for (const auto& object : outcome.GetResult().GetContents()) {
+          keyName = object.GetKey();
+          break; // Take the first (latest) generation
+        }
+
+        // Check if the response is truncated
+        isTruncated = outcome.GetResult().GetIsTruncated();
         if (isTruncated) {
-          listFolders.SetContinuationToken(result.GetNextContinuationToken());
+          // Set the continuation token for the next request
+          listItem.SetContinuationToken(outcome.GetResult().GetNextContinuationToken());
         }
       }
       else {
@@ -2133,56 +2307,35 @@ int main(int argc, char** argv) {
         break;
       }
     } while (isTruncated);
-  }
 
-  // ok for this run, look for the last generation
-  Aws::S3::Model::ListObjectsV2Request listItem;
-  listItem.SetBucket(ConfigManager::getConfig().s3Bucket);
-  listItem.SetPrefix(computedKeyName + "gen");
-  bool isTruncated = false;
-  do {
-    auto outcome = s3_client->ListObjectsV2(listItem);
-    if (outcome.IsSuccess()) {
-      // S3 returns objects in lexicographical order (gen9900, gen9901, gen9902...)
-      // Due to reverse numbering (10000-gen), the FIRST object is the LATEST generation
-      for (const auto& object : outcome.GetResult().GetContents()) {
-        keyName = object.GetKey();
-        break; // Take the first (latest) generation
-      }
-
-      // Check if the response is truncated
-      isTruncated = outcome.GetResult().GetIsTruncated();
-      if (isTruncated) {
-        // Set the continuation token for the next request
-        listItem.SetContinuationToken(outcome.GetResult().GetNextContinuationToken());
-      }
+    // Fetch + deserialize initial generation BEFORE initializing VTK/OpenGL so a
+    // local cache miss or schema error exits cleanly with code 1 without ever
+    // creating a render window / GL context (and without needing DISPLAY).
+    renderer.genNumber = extractGenNumber(keyName);
+    if (keyName.empty() || renderer.genNumber < 0) {
+      std::cerr << "renderer: FATAL — no generation dmp found under s3://"
+                << ConfigManager::getConfig().s3Bucket << "/" << computedKeyName
+                << std::endl;
+      return EXIT_FAILURE;
     }
-    else {
-      std::cerr << "Error listing objects: " << outcome.GetError().GetMessage() << std::endl;
-      break;
+
+    std::string loadedKeyName;
+    if (!renderer.loadGenerationData(renderer.genNumber, loadedKeyName)) {
+      std::cerr << "renderer: FATAL — could not load generation "
+                << renderer.genNumber
+                << " (key " << keyName << "). Nothing to display; see the error above."
+                << std::endl;
+      return EXIT_FAILURE;
     }
-  } while (isTruncated);
 
-  // Create a renderer
-  renderer.initialize();
-
-  // display initial data
-  renderer.genNumber = extractGenNumber(keyName);
-  // 041 T044 — a failed INITIAL load must not fall through into rendering.
-  //
-  // ⚠️ This return value was ignored. That was survivable while every dmp
-  // loaded; the T044 version bump made failure the COMMON case for any
-  // pre-041 artifact, and falling through renders an EvalResults that was
-  // never populated — empty pathList/tickList indexed by the display code,
-  // i.e. a segfault whose stack points at VTK rather than at the schema
-  // mismatch that actually caused it. Fail where the information is.
-  if (!renderer.updateGenerationDisplay(renderer.genNumber)) {
-    std::cerr << "renderer: FATAL — could not load generation "
-              << renderer.genNumber
-              << (keyName.empty() ? std::string()
-                                  : (std::string(" (key ") + keyName + ")"))
-              << ". Nothing to display; see the error above."
-              << std::endl;
+    // Initial dmp loaded cleanly — now create the VTK window and render.
+    renderer.initialize();
+    renderer.populateGenerationScene(renderer.genNumber, loadedKeyName);
+  } catch (const autoc::DmpCacheMissError& e) {
+    std::cerr << e.what() << std::endl;
+    return EXIT_FAILURE;
+  } catch (const std::exception& e) {
+    std::cerr << "renderer: FATAL — " << e.what() << std::endl;
     return EXIT_FAILURE;
   }
   
