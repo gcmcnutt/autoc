@@ -68,24 +68,15 @@ struct BakedArena {
     double ceiling_agl_m;
 };
 
-// 041 P5-3 — the tracking cone, baked for the same reason as the arena: the
-// firmware computes SCORE_GRAD_* from the virtual target's geometry, and that
-// closed form is only correct against the cone the objective was shaped with.
-// ⛔ DEFAULTS DERIVE FROM `AutocConfig`, exactly as BakedArena derives from
-// FlightArena, and for the identical reason — restating the six numbers here
-// would make this a third copy that goes stale the next time the cone moves.
-struct BakedCone {
-    double distScaleBehind;
-    double distScaleAhead;
-    double coneAngleDeg;
-    double streakThreshold;
-    double streakRampSec;
-    double streakMultiplierMax;
-};
+// 041 P5-3 / 045 Phase 0d — the tracking-tube + leaky-streak constants, baked
+// for the same reason as the arena: the firmware computes SCORE_GRAD_* from the
+// virtual target's geometry, and that closed form is only correct against the
+// surface the objective was shaped with.
+using BakedCone = autoc::eval::ConeConstants;
 
-// Emit the cone constants the firmware needs for SCORE_GRAD_*.
+// Emit the cone/tube constants the firmware needs for SCORE_GRAD_*.
 static void emitConeContract(std::stringstream& code, const BakedCone& c) {
-    code << "// 041 P5-3 — tracking-cone constants from codegen (-c B,A,D,T,R,M).\n";
+    code << "// 041 P5-3 / 045 Phase 0d — tracking-tube + leaky-streak constants from codegen.\n";
     code << "// SCORE_GRAD_* is computed against THESE; they must match the run that\n";
     code << "// produced the weights above, or the gradient points somewhere training\n";
     code << "// never rewarded.\n";
@@ -94,7 +85,10 @@ static void emitConeContract(std::stringstream& code, const BakedCone& c) {
          << std::fixed << std::setprecision(6)
          << c.distScaleBehind << ", " << c.distScaleAhead << ", "
          << c.coneAngleDeg << ", " << c.streakThreshold << ", "
-         << c.streakRampSec << ", " << c.streakMultiplierMax << "};\n";
+         << c.streakRampSec << ", " << c.streakMultiplierMax << ", "
+         << c.coreRadius << ", " << c.apexOffset << ", "
+         << c.goalAlong << ", " << c.coreAngleDeg << ", "
+         << c.streakDecayRatio << "};\n";
     code << "    return c;\n";
     code << "}\n\n";
 }
@@ -691,6 +685,11 @@ int main(int argc, char** argv) {
         cone.streakThreshold     = cfg.fitStreakThreshold;
         cone.streakRampSec       = cfg.fitStreakRampSec;
         cone.streakMultiplierMax = cfg.fitStreakMultiplierMax;
+        cone.coreRadius          = cfg.fitCoreRadius;
+        cone.apexOffset          = cfg.fitApexOffset;
+        cone.goalAlong           = cfg.fitGoalAlong;
+        cone.coreAngleDeg        = cfg.fitCoreAngleDeg;
+        cone.streakDecayRatio    = cfg.fitStreakDecayRatio;
     }
 
     if (inputFile.empty()) {
@@ -788,6 +787,10 @@ int main(int argc, char** argv) {
               << cone.distScaleBehind << "," << cone.distScaleAhead << ","
               << cone.coneAngleDeg << "," << cone.streakThreshold << ","
               << cone.streakRampSec << "," << cone.streakMultiplierMax
+              << " goal=" << cone.goalAlong
+              << " core=" << cone.coreRadius << "," << cone.apexOffset << ","
+              << cone.coreAngleDeg
+              << " decay=" << cone.streakDecayRatio
               << "  [from " << iniFile << "]" << std::endl;
 
     return 0;

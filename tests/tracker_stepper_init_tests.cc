@@ -110,7 +110,8 @@ TrackerStepper makeStepperWithSource(NNControllerBackend& nn,
                               /*span_lo=*/0.02f,
                               /*span_hi=*/0.35f,
                               /*centroid_radius=*/0.5f},
-                          /*fit_streak_ramp_sec=*/5.0f);
+                          /*fit_streak_ramp_sec=*/5.0f,
+                          /*fit_streak_decay_ratio=*/4.0f);
 }
 
 }  // namespace

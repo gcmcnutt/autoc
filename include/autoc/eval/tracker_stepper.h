@@ -65,7 +65,8 @@ public:
                    // would let this reference certify an envelope rule
                    // production does not run.
                    const EnvelopeEstimatorConfig& envelope_cfg,
-                   gp_scalar fit_streak_ramp_sec);
+                   gp_scalar fit_streak_ramp_sec,
+                   gp_scalar fit_streak_decay_ratio = static_cast<gp_scalar>(4.0));
 
     // 040 US6 — set the scenario's camera draw. The production path takes this
     // from WorkerInit; the test-only reference takes it directly so the
@@ -146,6 +147,7 @@ private:
     EnvelopeState envelope_;
     EnvelopeEstimatorConfig envelope_cfg_;
     gp_scalar fit_streak_ramp_sec_;
+    gp_scalar fit_streak_decay_ratio_;
 
     // Source-tick cursor. Each stepOnce consumes source_.samples[cursor_],
     // advances physics until the next sample's simTimeMsec, then increments.

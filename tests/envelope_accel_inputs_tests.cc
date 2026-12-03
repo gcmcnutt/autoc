@@ -144,78 +144,114 @@ TEST(EnvelopeAccelInputs, InEnvelopeIsExactlyZeroOrOne_T040c) {
 }
 
 // ---------------------------------------------------------------------------
-// (d) ENVELOPE_SECS ramp / reset / saturation
+// (d) ENVELOPE_SECS ramp / leaky decay / saturation (045 Phase 0d)
 // ---------------------------------------------------------------------------
 
-TEST(EnvelopeAccelInputs, EnvelopeSecsRampsResetsAndSaturates_T040d) {
+TEST(EnvelopeAccelInputs, EnvelopeSecsRampsLeakyDecaysAndSaturates_T040d) {
     constexpr double kRampSec = 5.0;
     constexpr double kTickMsec = 50.0;  // 20 Hz
+    constexpr double kDecayRatio = 4.0;
 
     EnvelopeState env;
 
     // Monotone non-decreasing within a streak, and strictly increasing until
     // saturation.
     double prev = -1.0;
-    for (int k = 0; k < 40; ++k) {   // 2 s — well short of the 5 s ramp
-        env.advance(true, kTickMsec);
+    for (int k = 0; k < 40; ++k) {   // 2.0 s — well short of the 5 s ramp
+        env.advance(true, kTickMsec, kRampSec, kDecayRatio);
         const double now = static_cast<double>(env.normalizedSecs(kRampSec));
         EXPECT_GT(now, prev) << "tick " << k;
         prev = now;
     }
     EXPECT_NEAR(prev, 2.0 / kRampSec, 1e-6);
 
-    // 0 IMMEDIATELY after exit — one tick outside, not a decay.
-    env.advance(false, kTickMsec);
-    EXPECT_FLOAT_EQ(env.normalizedSecs(kRampSec), 0.0f);
+    // Single-tick exit: asymmetric leaky decay (-4 * 50 ms = -200 ms), NOT hard reset!
+    env.advance(false, kTickMsec, kRampSec, kDecayRatio);
+    EXPECT_NEAR(env.accum_msec, 1800.0, 1e-9);
+    EXPECT_NEAR(static_cast<double>(env.normalizedSecs(kRampSec)), 1.8 / kRampSec, 1e-6);
     EXPECT_FALSE(env.in_envelope);
 
-    // Saturates at 1 and STAYS there — 1.0 means "multiplier saturated", the
-    // decision-relevant boundary, so it must not keep climbing past it.
-    for (int k = 0; k < 400; ++k) env.advance(true, kTickMsec);
+    // Saturates at ramp_msec (5000 ms) and STAYS clamped there — even after
+    // 20 s inside, a single exit tick decays from 5000 -> 4800 (NOT from 20000).
+    for (int k = 0; k < 400; ++k) env.advance(true, kTickMsec, kRampSec, kDecayRatio);
+    EXPECT_NEAR(env.accum_msec, 5000.0, 1e-9);
     EXPECT_FLOAT_EQ(env.normalizedSecs(kRampSec), 1.0f);
+
+    env.advance(false, kTickMsec, kRampSec, kDecayRatio);
+    EXPECT_NEAR(env.accum_msec, 4800.0, 1e-9);
+    EXPECT_NEAR(static_cast<double>(env.normalizedSecs(kRampSec)), 0.96, 1e-6);
+
+    // 24 more ticks outside (total 25 ticks = 1.25 s) drains 5000 -> 0 cleanly.
+    for (int k = 0; k < 24; ++k) env.advance(false, kTickMsec, kRampSec, kDecayRatio);
+    EXPECT_NEAR(env.accum_msec, 0.0, 1e-9);
+    EXPECT_FLOAT_EQ(env.normalizedSecs(kRampSec), 0.0f);
+
+    // Extra ticks outside never go negative.
+    env.advance(false, kTickMsec, kRampSec, kDecayRatio);
+    EXPECT_DOUBLE_EQ(env.accum_msec, 0.0);
 
     // A non-positive ramp returns 0 rather than dividing.
     EXPECT_FLOAT_EQ(env.normalizedSecs(0.0), 0.0f);
 }
 
-TEST(EnvelopeAccelInputs, EnvelopeSecsResetsOnExitOnly_NotOnAnythingElse_T040d2) {
+TEST(EnvelopeAccelInputs, EnvelopeSecsDecaysOnExitOnly_NotOnAnythingElse_T040d2) {
     constexpr double kRampSec = 5.0;
     constexpr double kTickMsec = 50.0;
 
     EnvelopeState env;
-    for (int k = 0; k < 20; ++k) env.advance(true, kTickMsec);
+    for (int k = 0; k < 20; ++k) env.advance(true, kTickMsec, kRampSec);
     const float held = env.normalizedSecs(kRampSec);
 
     // Staying inside keeps accumulating — nothing else (regime change,
     // visibility, engage) is even expressible here, which is the point: the
-    // reset condition has exactly one input.
-    env.advance(true, kTickMsec);
+    // decay condition has exactly one input.
+    env.advance(true, kTickMsec, kRampSec);
     EXPECT_GT(env.normalizedSecs(kRampSec), held);
 }
 
 // ---------------------------------------------------------------------------
-// (e) cadence invariance — the FR-016 property
+// (e) cadence invariance — the FR-016 property (ramp-up AND leaky decay)
 // ---------------------------------------------------------------------------
 
 TEST(EnvelopeAccelInputs, EnvelopeSecsIdenticalAcrossCadencesForSameWallClock_T040e) {
     constexpr double kRampSec = 5.0;
-    constexpr double kWallClockMsec = 2000.0;
+    constexpr double kDecayRatio = 4.0;
 
-    // Same 2 s of wall clock, at 20 Hz and at 50 Hz.
-    EnvelopeState slow;
-    for (int k = 0; k < 40; ++k) slow.advance(true, 50.0);
+    // Run the SAME wall-clock trajectory at 10 Hz (100 ms), 20 Hz (50 ms), and 40 Hz (25 ms):
+    //   2.0 s inside  -> 2000 ms (0.40)
+    //   0.2 s outside -> 2000 - 4*200 = 1200 ms (0.24)
+    //   5.0 s inside  -> capped at 5000 ms (1.00)
+    //   0.5 s outside -> 5000 - 4*500 = 3000 ms (0.60)
+    //   1.0 s outside -> max(0, 3000 - 4000) = 0 ms (0.00)
+    auto runAtCadence = [&](double tickMsec) {
+        EnvelopeState env;
+        auto step = [&](bool inside, double durationMsec) {
+            const int n = static_cast<int>(std::lround(durationMsec / tickMsec));
+            for (int k = 0; k < n; ++k) {
+                env.advance(inside, tickMsec, kRampSec, kDecayRatio);
+            }
+        };
+        step(true, 2000.0);
+        EXPECT_NEAR(env.accum_msec, 2000.0, 1e-9) << "tick=" << tickMsec;
+        step(false, 200.0);
+        EXPECT_NEAR(env.accum_msec, 1200.0, 1e-9) << "tick=" << tickMsec;
+        step(true, 5000.0);
+        EXPECT_NEAR(env.accum_msec, 5000.0, 1e-9) << "tick=" << tickMsec;
+        step(false, 500.0);
+        EXPECT_NEAR(env.accum_msec, 3000.0, 1e-9) << "tick=" << tickMsec;
+        const float mid = env.normalizedSecs(kRampSec);
+        step(false, 1000.0);
+        EXPECT_NEAR(env.accum_msec, 0.0, 1e-9) << "tick=" << tickMsec;
+        return mid;
+    };
 
-    EnvelopeState fast;
-    for (int k = 0; k < 100; ++k) fast.advance(true, 20.0);
+    const float v100 = runAtCadence(100.0);
+    const float v50  = runAtCadence(50.0);
+    const float v25  = runAtCadence(25.0);
 
-    EXPECT_NEAR(slow.accum_msec, kWallClockMsec, 1e-9);
-    EXPECT_NEAR(fast.accum_msec, kWallClockMsec, 1e-9);
-    EXPECT_FLOAT_EQ(slow.normalizedSecs(kRampSec), fast.normalizedSecs(kRampSec));
-
-    // The failure this guards: a tick-counting accumulator would report 40 vs
-    // 100 here, i.e. the same flight would look 2.5x "deeper" in the envelope
-    // purely from a cadence change.
-    EXPECT_NE(40, 100);
+    EXPECT_FLOAT_EQ(v100, v50);
+    EXPECT_FLOAT_EQ(v50, v25);
+    EXPECT_NEAR(static_cast<double>(v50), 0.60, 1e-6);
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +266,7 @@ TEST(EnvelopeAccelInputs, M1FlagMatchesObjectiveThresholdTickForTick_T040f) {
     // source of truth" property, stated as agreement rather than as a comment.
     constexpr double kThreshold = 0.5;
     const FitnessComputer scorer(
-        /*distScaleBehind=*/7.0, /*distScaleAhead=*/2.0, /*coneAngleDeg=*/45.0,
+        /*distScaleBehind=*/5.0, /*distScaleAhead=*/2.0, /*coneAngleDeg=*/45.0,
         kThreshold, /*rampTicks=*/100, /*multiplierMax=*/1.0);
 
     int transitions = 0;
@@ -447,14 +483,19 @@ TEST(BoundaryClosureRate, IsCadenceInvariantByConstruction_P2_2g) {
 // (h) SCORE_GRAD_* — zero at the maximum, uphill off it
 // ---------------------------------------------------------------------------
 
-// At the score maximum there is no improvement direction, and the honest answer
-// is zero rather than an arbitrary unit vector.
-TEST(ScoreGradient, IsZeroAtTheScoreMaximum_P2_2h) {
-    const FitnessComputer scorer(7.0, 2.0, 45.0, 0.5, 100, 5.0);
+// At the score maximum (Unified Surface 2 goal peak a = -3.0 m) there is no
+// improvement direction, and the honest answer is zero rather than an arbitrary unit vector.
+TEST(ScoreGradient, IsZeroAtGoalPeak_P2_2h) {
+    const FitnessComputer scorer(5.0, 2.0, 45.0, 0.5, 100, 5.0);
     const gp_vec3 tangent(1.0f, 0.0f, 0.0f);
-    // Exactly on the rabbit.
-    EXPECT_NEAR(static_cast<double>(scorer.scoreGradientWorld(gp_vec3::Zero(), tangent).norm()),
+    // Exactly at the S2B goal peak (-3.0 m behind rabbit/target).
+    EXPECT_NEAR(static_cast<double>(scorer.scoreGradientWorld(gp_vec3(-3.0f, 0.0f, 0.0f), tangent).norm()),
                 0.0, 1e-9);
+    // At the rabbit origin (0,0,0), gradient points backward (-X) toward the -3.0 m goal peak.
+    const gp_vec3 gOrigin = scorer.scoreGradientWorld(gp_vec3::Zero(), tangent);
+    EXPECT_LT(gOrigin.x(), -0.1f);
+    EXPECT_NEAR(static_cast<double>(gOrigin.y()), 0.0, 1e-9);
+    EXPECT_NEAR(static_cast<double>(gOrigin.z()), 0.0, 1e-9);
 
     AircraftState st = makeStateAt(gp_vec3::Zero(), gp_vec3(15.0f, 0.0f, 0.0f));
     st.setScoreGradBody(gp_vec3::Zero());
@@ -469,7 +510,7 @@ TEST(ScoreGradient, IsZeroAtTheScoreMaximum_P2_2h) {
 // same formula — a gradient that agrees with a second copy of its own algebra
 // proves nothing about whether either matches the score.
 TEST(ScoreGradient, PointsUphillOnTheActualScoringSurface_P2_2h) {
-    const FitnessComputer scorer(7.0, 2.0, 45.0, 0.5, 100, 5.0);
+    const FitnessComputer scorer(5.0, 2.0, 45.0, 0.5, 100, 5.0);
     const gp_vec3 tangent(1.0f, 0.0f, 0.0f);
 
     // ⚠️ The finite difference runs in DOUBLE, deliberately. gp_vec3 is
@@ -485,18 +526,22 @@ TEST(ScoreGradient, PointsUphillOnTheActualScoringSurface_P2_2h) {
         return scorer.decomposeStepScore(along, lat).score;
     };
 
-    // A spread of offsets: behind-and-off-axis, ahead, and pure lateral —
-    // including one on the far side of the π/2 angle clamp.
+    // A spread of smooth offsets around the S2B (-3.0 m) goal peak:
+    // behind-and-off-axis, gravity-sag operating point, between goal and target,
+    // target origin (on-axis), ahead on-axis, and ahead + lateral.
     const gp_vec3 offsets[] = {
         gp_vec3(-8.0f, 3.0f, 0.0f),
-        gp_vec3(-8.0f, 0.0f, 4.0f),
+        gp_vec3(-3.0f, 0.0f, 1.8f),    // gravity-sag operating point below goal
         gp_vec3(-20.0f, 6.0f, -5.0f),
-        gp_vec3(3.0f, 4.0f, 0.0f),     // ahead — sharp distance scale
-        gp_vec3(0.0f, 6.0f, 0.0f),     // pure lateral — angle exactly π/2
+        gp_vec3(-10.0f, 0.0f, 0.0f),   // behind peak on-axis (l = 0)
+        gp_vec3(-1.0f, 0.0f, 0.0f),    // crash-hull edge between goal & target
+        gp_vec3(0.0f, 0.0f, 0.0f),     // target origin on-axis (smooth, l = 0)
+        gp_vec3(3.0f, 4.0f, 0.0f),     // ahead + lateral
     };
 
     for (const gp_vec3& off : offsets) {
         const gp_vec3 g = scorer.scoreGradientWorld(off, tangent);
+        ASSERT_TRUE(g.allFinite()) << "offset " << off.transpose();
         ASSERT_GT(g.norm(), 1e-9) << "offset " << off.transpose();
 
         const Vec3d off_d = off.cast<double>();

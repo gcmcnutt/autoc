@@ -667,6 +667,7 @@ int main(int argc, char** argv) {
       // not the pre-041 throttle-command integral. Different quantity, so
       // the unit is stated rather than left to the name.
       std::cout << "    energy_score_m_destroyed: " << s.energy_score << "\n";
+      std::cout << "    control_effort: " << s.control_effort << "\n";
       std::cout << "    stability_score: " << s.stability_score << "\n";
       std::cout << "    excess_rotation_rad: " << s.excess_rotation << "  (craft " << s.craft_rotation
                 << " / path " << s.path_rotation << ")\n";   // 043 T102

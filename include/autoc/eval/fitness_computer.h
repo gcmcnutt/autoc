@@ -1,116 +1,135 @@
 #ifndef FITNESS_COMPUTER_H
 #define FITNESS_COMPUTER_H
 
+#include <algorithm>
+#include <cmath>
+
 #include "autoc/types.h"
 
-// Point-accumulation fitness (022): conical scoring surface + streak multiplier.
+// Point-accumulation fitness (022 → 045 Phase 0d, Unified Surface 2):
+// Shifted smooth dome (S2B default, peak 3 m behind target/rabbit; configurable
+// to flat-top ball S2A via FitCoreRadius/FitCoreAngleDeg) + offset apex +
+// gentle outer funnel + asymmetric leaky streak.
 //
-// Polar form with directional distance scaling and clamped angle:
+// Given rabbit/target position r, unit path tangent t, and aircraft offset p = x - r:
+//   a        = p · t                       // along-track (+ ahead, - behind)
+//   l_vec    = p - a·t,   l = ‖l_vec‖ >= 0 // perpendicular (lateral) distance
+//   a_rel    = a - a_goal                  // offset from goal peak (a_goal <= 0, default -3.0 m)
+//   d_g      = hypot(a_rel, l)             // Euclidean distance to goal point r + a_goal·t
 //
-//   distance     = sqrt(along^2 + lateral^2)
-//   angle        = acos(-along / distance)        // 0 = directly behind, π = ahead
-//   angle_clamp  = min(angle, π/2)                // ahead saturates at "sideways"
-//   dist_scale   = distScaleBehind  if along <= 0
-//                  distScaleAhead   if along > 0  // small => sharp ahead penalty
+// Three continuous, bounded excess terms with cone apex offset +a_apex ahead of r:
+//   r_eff     = max(0, d_g - d_core)
+//   a_ahead   = max(0, a_rel - d_core)
+//   z_a       = a_apex + max(0, -a)        // always >= a_apex > 0 (zero singularity!)
+//   theta     = atan2(l, z_a)
+//   theta_eff = max(0, theta - theta_core)
 //
-//   eff_dist  = distance / dist_scale
-//   eff_angle = angle_clamp / coneAngle
-//   score     = 1 / (1 + eff_dist^2 + eff_angle^2)
+//   D     = 1 + (r_eff / S_behind)² + (a_ahead / S_ahead)² + (theta_eff / C)²
+//   score = 1 / D
 //
-// Why this shape:
-//   - Tail-chase rewarded — pure-behind on-axis is the global maximum line
-//   - Cone-shaped good zone — angular term pinches lateral offset
-//   - Gravity problem fixed — 5m to the side at along=0 is firmly < threshold
-//   - Real ahead gradient — small distScaleAhead makes the distance term carry
-//     the gradient ahead. The angle clamp at π/2 prevents the angle term from
-//     saturating and erasing the distance gradient (V1's mistake).
-//   - Adversarial intercept geometry — matches tail-chase missile semantics
+// Asymmetric leaky streak:
+//   Inside  (stepPoints >= streakThreshold): streakLevel = min(streakLevel + 1, stepsToMax)
+//   Outside (stepPoints <  streakThreshold): streakLevel = max(0, streakLevel - decayRatio)
+//   multiplier = 1 + (multMax - 1) * (streakLevel / stepsToMax)
 //
-// See specs/022-tracking-cone-fitness/development-report.md for the full
-// V1 → V3 → V4 design discussion.
+// See specs/045-m2-tracking/plan.md § Revision 2026-12-03 for the full derivation.
 class FitnessComputer {
 public:
+    // Locked Unified Surface 2 (S2B) defaults (specs/045-m2-tracking/plan.md § Revision 2026-12-03).
+    // Setting FitCoreRadius > 0 / FitCoreAngleDeg > 0 switches to S2A via .ini only.
+    static constexpr double kDefaultBehindScale      = 5.0;   // m (S_behind)
+    static constexpr double kDefaultAheadScale       = 2.0;   // m (S_ahead)
+    static constexpr double kDefaultCrossSectionDeg  = 45.0;  // deg (C)
+    static constexpr double kDefaultCoreRadius       = 0.0;   // m (d_core; 0 = S2B smooth dome, 1 = S2A flat ball)
+    static constexpr double kDefaultApexOffset       = 0.5;   // m (a_apex, ahead of rabbit/target, > 0)
+    static constexpr double kDefaultGoalAlong        = -3.0;  // m (a_goal, peak along-track offset <= 0)
+    static constexpr double kDefaultCoreAngleDeg     = 0.0;   // deg (theta_core; 0 = S2B, 15 = S2A)
+    static constexpr double kDefaultStreakThreshold  = 0.5;
+    static constexpr int    kDefaultStreakStepsToMax = 100;   // 5.0 s at 20 Hz
+    static constexpr double kDefaultStreakMultMax    = 5.0;
+    static constexpr double kDefaultStreakDecayRatio = 4.0;   // FitStreakDecayRatio
+
     FitnessComputer(double distScaleBehind, double distScaleAhead, double coneAngleDeg,
-                    double streakThreshold, int streakStepsToMax, double streakMultMax);
+                    double streakThreshold, int streakStepsToMax, double streakMultMax,
+                    double coreRadius = kDefaultCoreRadius,
+                    double apexOffset = kDefaultApexOffset,
+                    double goalAlong = kDefaultGoalAlong,
+                    double coreAngleDeg = kDefaultCoreAngleDeg,
+                    double streakDecayRatio = kDefaultStreakDecayRatio);
 
     // Compute step score from along-track and cross-track distances.
-    // along: positive = ahead of rabbit, negative = behind (preferred)
+    // along: positive = ahead of rabbit/target, negative = behind (preferred)
     // lateralDist: perpendicular distance (always >= 0)
-    // Returns: stepPoints in (0, 1], 1.0 at rabbit position.
+    // Returns: stepPoints in (0, 1], 1.0 at the goal peak (and throughout d_core if > 0).
     double computeStepScore(double along, double lateralDist) const;
 
-    // 030 M11.wrap diagnostics — decompose stepScore into its terms so callers
-    // can attribute "why score is low" (geom.too_far vs geom.angle vs ahead).
-    // distTermSq = (distance / distScale)^2  (uses distScaleAhead when along > 0)
-    // angleTermSq = (angle_clamped / coneAngle)^2
-    // score is the same value computeStepScore returns.
+    // 030 M11.wrap / 045 Phase 0d diagnostics — decompose stepScore into its terms
+    // so callers can attribute "why score is low" (geom.too_far vs geom.angle vs ahead).
+    // distTermSq  = (r_eff / distScaleBehind)² + (a_ahead / distScaleAhead)²
+    // angleTermSq = (theta_eff / coneAngleRad)²
+    // score       = 1 / (1 + distTermSq + angleTermSq)
     struct ScoreTerms {
         double score;       // 1 / (1 + distTermSq + angleTermSq)
-        double distTermSq;  // (dist / distScale)^2
-        double angleTermSq; // (angle_clamped / coneAngle)^2
-        bool ahead;         // along > 0 (chase forward of rabbit)
+        double distTermSq;  // (r_eff / S_behind)² + (a_ahead / S_ahead)²
+        double angleTermSq; // (theta_eff / C)²
+        bool ahead;         // along > 0 (chase forward of rabbit/target)
     };
     ScoreTerms decomposeStepScore(double along, double lateralDist) const;
 
-    // 041 P2-2 (FR-039) — ∂score/∂position, WORLD frame, per metre.
+    // 041 P2-2 / 045 Phase 0d — ∂score/∂position, WORLD frame, per metre.
     //
-    // Lives here, next to the surface it differentiates, for the same reason
-    // specific_force.h is one header: the gradient and the score must be
-    // derived from the same constants. Split across files they would agree
-    // today and disagree the first time a cone knob moves.
+    // Exact closed-form gradient of Unified Surface 2:
+    //   ∇D = (2·r_eff / S_behind²)·((p - a_goal·t) / d_g)
+    //      + (2·a_ahead / S_ahead²)·t
+    //      + (2·theta_eff / C²)·∇theta
+    // where:
+    //   ∇theta = (z_a / (l² + z_a²))·ê_l + 1_{a < 0}·(l / (l² + z_a²))·t
+    //   ∇score = -(1 / D²)·∇D
     //
-    // The derivation, because the closed form is not obvious and a wrong one is
-    // undetectable in flight. With `u = offset/|offset|` (rabbit→chase unit
-    // vector) and `t` the path tangent:
-    //
-    //     score = 1/D,  D = 1 + (d/S)² + (θc/C)²
-    //     ∇d     = u
-    //     ∇θ     = t/L − (along/(d·L))·u,   with |∇θ| = 1/d
-    //     ∇score = −(1/D²)·[ (2d/S²)·∇d + (2θc/C²)·∇θ ]
-    //
-    // The two parts are ORTHOGONAL (∇θ·u = (along/d)/L − along/(d·L) = 0),
-    // which is the sanity check worth keeping: an angle changes only for motion
-    // ACROSS the radius, never along it.
-    //
-    // ⚠️ The angle term VANISHES where θ is clamped at π/2 — ahead and off to
-    // the side, `decomposeStepScore` saturates the angle deliberately so the
-    // sharp ahead distance scale carries the gradient. Differentiating the
-    // unclamped angle there would invent a gradient the objective does not have.
-    //
-    // ⚠️ The result is UNBOUNDED as `d → 0`, because |∇θ| = 1/d. That is real,
-    // not a defect: measured on 131,127 t1 ticks, every sample above 2.0 had
-    // d < 1.52 m. The CALLER bounds it — see kScoreGradScale's tanh-of-norm.
-    // Returns zero for a degenerate offset (d < 1e-6), matching
-    // decomposeStepScore's "at the rabbit position" branch, where the score is
-    // at its maximum and there is no uphill direction.
+    // Because z_a = a_apex + max(0, -a) >= a_apex > 0 everywhere in R³,
+    // ‖∇theta‖ = 1/sqrt(l² + z_a²) <= 1/a_apex — zero 1/d singularity anywhere,
+    // and ∇score == 0 at the goal peak (and throughout d_core when > 0).
     gp_vec3 scoreGradientWorld(const gp_vec3& offset, const gp_vec3& tangent) const;
 
-    // Update streak state and return stepPoints × streak_multiplier.
+    // Update asymmetric leaky streak state and return stepPoints × streak_multiplier.
     //
-    // Streak: increments if stepPoints >= threshold, hard-resets otherwise.
+    // Inside  (stepPoints >= threshold): streakLevel = min(streakLevel + 1, stepsToMax)
+    // Outside (stepPoints <  threshold): streakLevel = max(0, streakLevel - decayRatio)
     double applyStreak(double stepPoints);
 
     // Reset streak and diagnostics (call at start of each scenario).
     void resetStreak();
 
-    // Diagnostics
-    int getMaxStreak() const { return maxStreak_; }
+    // Diagnostics & accessors
+    double getStreakLevel() const { return streakLevel_; }
+    double getMaxStreakLevel() const { return maxStreakLevel_; }
+    double getStreakMultiplier() const {
+        const double maxLevel = static_cast<double>(std::max(1, streakStepsToMax_));
+        return 1.0 + (streakMultMax_ - 1.0) * (streakLevel_ / maxLevel);
+    }
+    int getMaxStreak() const { return static_cast<int>(std::lround(maxStreakLevel_)); }
     int getStreakSteps() const { return totalStreakSteps_; }
-    int getStreakCount() const { return streakCount_; }
+    int getStreakCount() const { return static_cast<int>(std::lround(streakLevel_)); }
     double getMaxMultiplier() const { return maxMultiplier_; }
     double getStreakThreshold() const { return streakThreshold_; }
+    double getStreakDecayRatio() const { return streakDecayRatio_; }
 
 private:
-    double distScaleBehind_;  // m, distance half-decay when behind rabbit (forgiving)
-    double distScaleAhead_;   // m, distance half-decay when ahead of rabbit (sharp)
-    double coneAngleRad_;     // radians, angular half-decay (cone half-width)
+    double distScaleBehind_;   // m, outer radial distance scale (S_behind)
+    double distScaleAhead_;    // m, ahead-of-goal distance scale (S_ahead)
+    double coneAngleRad_;      // radians, angular excess scale (C)
+    double coreRadius_;        // m, flat-top core radius around goal (d_core; 0 = S2B)
+    double apexOffset_;        // m, cone apex offset ahead of rabbit/target (a_apex > 0)
+    double goalAlong_;         // m, along-track goal peak offset (a_goal <= 0, default -3.0)
+    double coreAngleRad_;      // radians, flat-top cone half-angle (theta_core; 0 = S2B)
     double streakThreshold_;
     int streakStepsToMax_;
     double streakMultMax_;
+    double streakDecayRatio_;  // FitStreakDecayRatio (>= 0)
 
     // Per-scenario state
-    int streakCount_ = 0;
-    int maxStreak_ = 0;
+    double streakLevel_ = 0.0;
+    double maxStreakLevel_ = 0.0;
     int totalStreakSteps_ = 0;
     double maxMultiplier_ = 1.0;
 };

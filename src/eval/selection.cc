@@ -27,29 +27,7 @@ const char* selectionModeToString(SelectionMode mode) {
     }
 }
 
-// 043 t5 — see selection.h. No default: an enabled axis with no mode throws.
-ExcessRotationAxisMode parseExcessRotationAxisMode(const std::string& raw) {
-    // inih strips only ';' inline comments, so a trailing "# ..." rides along in a
-    // string value (the T100 footgun); trim at '#'/';' and whitespace first.
-    std::string s = raw;
-    { const auto cut = s.find_first_of("#;"); if (cut != std::string::npos) s.erase(cut);
-      const auto b = s.find_first_not_of(" \t"); const auto e = s.find_last_not_of(" \t");
-      s = (b == std::string::npos) ? std::string() : s.substr(b, e - b + 1); }
-    if (s == "independent") return ExcessRotationAxisMode::Independent;
-    if (s == "conditional") return ExcessRotationAxisMode::Conditional;
-    throw std::runtime_error("ExcessRotationAxisMode must be 'independent' or 'conditional' "
-                             "when EnableExcessRotationAxis=1, got '" + raw + "'");
-}
-
-const char* excessRotationAxisModeToString(ExcessRotationAxisMode mode) {
-    switch (mode) {
-        case ExcessRotationAxisMode::Independent: return "independent";
-        case ExcessRotationAxisMode::Conditional: return "conditional";
-        default: return "off";
-    }
-}
-
-// 043 t5 — telemetry counters (selection runs serially on the main thread).
+// 045 Phase 0d — telemetry counters (selection runs serially on the main thread).
 static LexicaseStats gLexStats;
 LexicaseStats drainLexicaseStats() {
     LexicaseStats out = gLexStats;
@@ -91,7 +69,7 @@ namespace {
 
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon,
-                    bool include_prediction_axis, ExcessRotationAxisMode rot_axis_mode) {
+                    bool include_prediction_axis, bool control_effort_tiebreak) {
     if (pop_size <= 0) return 0;
     int num_scenarios = all_scores.empty() ? 0 : static_cast<int>(all_scores[0].size());
     if (num_scenarios == 0) {
@@ -99,47 +77,30 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
     }
 
     // Build the combined test-case pool: (scenario_idx, field, abs_epsilon_floor,
-    // optional tie-break field applied INSIDE the case). All physics-grounded
-    // dimensions use the same 0.5 absolute floor.
+    // optional conditional tie-break field applied INSIDE the case).
     struct TestCase {
         int scenario;
         ScoreField field;
         double epsilon_floor;
-        ScoreField tiebreak;   // nullptr = none (every case before 043 t5)
+        ScoreField tiebreak;   // nullptr = none
     };
     // 038 US3 — the aux span/closure-prediction axis is added only when the
     // caller passes include_prediction_axis (EnablePredictorHead ablation gate,
     // threaded from the training loop; kept out of this pure function so unit
-    // tests need no ConfigManager). Separate lexicase axis — NOT scalar-
-    // composited (sidesteps the 033 collapse), per FR-003.
-    const bool rot_independent = (rot_axis_mode == ExcessRotationAxisMode::Independent);
-    const bool rot_conditional = (rot_axis_mode == ExcessRotationAxisMode::Conditional);
+    // tests need no ConfigManager).
     std::vector<TestCase> pool;
     pool.reserve(static_cast<size_t>(num_scenarios) *
-                 (2 + (include_prediction_axis ? 1 : 0) + (rot_independent ? 1 : 0)));
+                 (2 + (include_prediction_axis ? 1 : 0)));
     for (int s = 0; s < num_scenarios; s++) {
-        // 043 t5 Conditional: excess rotation is the tie-break of THIS score case —
-        // it never sees a genome that did not first survive on tracking here.
+        // 045 Phase 0d: conditional composite control-effort tie-break inside
+        // every tracking score case — only candidates surviving on tracking
+        // enter the effort filter.
         pool.push_back({s, &ScenarioScore::score, 0.5,
-                        rot_conditional ? &ScenarioScore::excess_rotation : nullptr});
-        // 035 FR-008: stability_score axis stays OFF — it's a control-amplitude
-        // whip; smoothness must EMERGE from energy via induced drag (FR-009),
-        // and it would confound the energy verdict.
-        // pool.push_back({s, &ScenarioScore::stability_score, 0.5});
-        // 035 FR-001: energy axis ON (gen-0 unconditional) — per-scenario convex
-        // throttle energy (FR-001b). Throttle is decoupled from pitch/roll, so
-        // adding this axis trivially satisfies the FR-002 axis-independence ask.
+                        control_effort_tiebreak ? &ScenarioScore::control_effort : nullptr});
+        // 035 FR-001 + 045 E1a: standalone crash-safe convex throttle energy axis.
         pool.push_back({s, &ScenarioScore::energy_score, 0.5, nullptr});
         if (include_prediction_axis) {
             pool.push_back({s, &ScenarioScore::prediction_score, 0.5, nullptr});
-        }
-        // 043 T102 (t4, Independent): excess rotation as a CO-EQUAL standalone case.
-        // ⛔ Known failure on record: path_rotation is identical for every genome on a
-        // scenario, so this case is won by whoever rotates least — a passive flyer
-        // wins it everywhere. t4's population never converged on tracking (t4
-        // MANIFEST § 7). Kept ONLY so t4 replays/ablates; t5+ uses Conditional.
-        if (rot_independent) {
-            pool.push_back({s, &ScenarioScore::excess_rotation, 0.5, nullptr});
         }
     }
 
@@ -200,11 +161,10 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
         if (!survivors.empty()) {
             candidates = survivors;
         }
-        // 043 t5 Conditional: the tie-break runs INSIDE this case, on the same
-        // scenario, over the score-survivors only. Its MAD is therefore the spread
-        // of excess rotation among genomes that track this scenario equally well —
-        // a genome that is not on the path was already removed above and never
-        // gets to be "smooth".
+        // 045 Phase 0d: conditional control-effort tie-break runs INSIDE this
+        // score case, on the same scenario, over the score-survivors only. Its
+        // MAD is the spread of control_effort among genomes that track this
+        // scenario equally well — a passive flyer was already removed above.
         if (tc.tiebreak != nullptr && candidates.size() > 1) {
             const size_t in = candidates.size();
             std::vector<int> tb = filter(candidates, tc.scenario, tc.tiebreak, tc.epsilon_floor);

@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
 
 #include "autoc/control/inav_fw_rate.h"
 
@@ -21,6 +22,7 @@ using autoc::control::InavFwRateState;
 using autoc::control::inavFwRateStep;
 using autoc::control::inavFwRateSigma;
 using autoc::control::inavFwRateDamping;
+using autoc::control::applyInavRcExpo;
 using autoc::control::pitchGainsDefault;
 
 namespace {
@@ -382,5 +384,155 @@ TEST(InavFwRate, ElevonMixSaturationMatchesSmix100_F09) {
             EXPECT_NEAR(a, sa * 0.2, 1e-12);
             EXPECT_LE(std::abs(e) + std::abs(a), 0.5 + 1e-12);
         }
+    }
+}
+
+// ============================================================================
+// 045 T117 — INAV native rc_expo (~/inav/src/main/fc/rc_curves.c:56-60,
+// fc_core.c:397-399) — Mars Climate Orbiter sign + physical magnitude tests.
+// ============================================================================
+
+TEST(InavFwRate, RcExpoMatchesInavRcLookupAllDeflections_T117) {
+    // Exact integer INAV rcLookup(stickDeflection, expo) from
+    // ~/inav/src/main/fc/rc_curves.c:56-60.
+    auto inavRcLookup = [](int32_t stickDeflection, uint8_t expo) -> int16_t {
+        const float tmpf = static_cast<float>(stickDeflection) / 100.0f;
+        return static_cast<int16_t>(std::lrintf(
+            (2500.0f + static_cast<float>(expo) * (tmpf * tmpf - 25.0f)) * tmpf / 25.0f));
+    };
+
+    constexpr double kRoundingTol = 1.0 / 500.0;  // 0.002 (1 count on [-500..+500])
+    for (uint8_t expo : {uint8_t{0}, uint8_t{50}, uint8_t{65}, uint8_t{70}}) {
+        for (int32_t s = -500; s <= 500; ++s) {
+            const double x = static_cast<double>(s) / 500.0;
+            const double ours = applyInavRcExpo(x, static_cast<double>(expo));
+            const double inav = static_cast<double>(inavRcLookup(s, expo)) / 500.0;
+            EXPECT_NEAR(ours, inav, kRoundingTol)
+                << "Mismatch vs INAV rcLookup at s=" << s << " expo=" << static_cast<int>(expo);
+        }
+    }
+}
+
+TEST(InavFwRate, RcExpoSymmetryEndpointsAndClamping_T117) {
+    for (double expo : {0.0, 30.0, 50.0, 65.0, 70.0, 100.0}) {
+        // Endpoint invariance: y(0) == 0, y(+1) == +1, y(-1) == -1
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(0.0, expo), 0.0);
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(1.0, expo), 1.0);
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(-1.0, expo), -1.0);
+
+        // Input clamping to [-1, +1] (matches INAV constrain(rawData - 1500, -500, 500))
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(1.5, expo), 1.0);
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(-1.5, expo), -1.0);
+
+        // Exact odd symmetry y(-x) == -y(x) and sign preservation
+        double prev = 0.0;
+        for (double x : {0.1, 0.25, 0.5, 0.75, 0.9, 1.0}) {
+            const double yPos = applyInavRcExpo(x, expo);
+            const double yNeg = applyInavRcExpo(-x, expo);
+            EXPECT_DOUBLE_EQ(yNeg, -yPos) << "Odd symmetry violated at x=" << x << " expo=" << expo;
+            EXPECT_GT(yPos, prev) << "Monotonicity violated at x=" << x << " expo=" << expo;
+            EXPECT_LE(yPos, x + 1e-15);
+            prev = yPos;
+        }
+    }
+
+    // Zero expo is exact linear identity; out-of-range expo clamps to [0, 100]
+    for (double x : {-0.73, -0.5, 0.0, 0.25, 0.5, 0.87}) {
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(x, 0.0), x);
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(x, -25.0), x);
+        EXPECT_DOUBLE_EQ(applyInavRcExpo(x, 150.0), x * x * x);
+    }
+}
+
+TEST(InavFwRate, RcExpo65PhysicalMagnitudeAndDampingInStep_T117) {
+    // At rcExpo = 65 and |x| = 0.50:
+    //   y = 0.50 * (0.35 + 0.65 * 0.25) = 0.25625
+    //   pitch rateTarget = 0.25625 * 240 = 61.50 deg/s
+    //   roll  rateTarget = 0.25625 * 360 = 92.25 deg/s
+    const double y50 = applyInavRcExpo(0.50, 65.0);
+    EXPECT_NEAR(y50, 0.25625, 1e-12);
+    EXPECT_NEAR(applyInavRcExpo(-0.50, 65.0), -0.25625, 1e-12);
+
+    InavFwRateGains rollLin;                           // rcExpo = 0.0, maxRate = 360
+    InavFwRateGains rollExp = rollLin;
+    rollExp.rcExpo = 65.0;
+
+    InavFwRateGains pitchLin = pitchGainsDefault();    // rcExpo = 0.0, maxRate = 240
+    InavFwRateGains pitchExp = pitchLin;
+    pitchExp.rcExpo = 65.0;
+
+    EXPECT_NEAR(y50 * pitchExp.maxRate, 61.5, 1e-9);
+    EXPECT_NEAR(y50 * rollExp.maxRate, 92.25, 1e-9);
+
+    // Gaussian P/D attenuation aP = aD at |x| = 0.50:
+    //   expo = 0  -> aP ≈ 0.01314
+    //   expo = 65 -> aP ≈ 0.32050 (~24.4x stronger damping)
+    const double aP_lin_pitch = inavFwRateDamping(pitchLin, 0.50 * pitchLin.maxRate);
+    const double aP_exp_pitch = inavFwRateDamping(pitchExp, y50 * pitchExp.maxRate);
+    const double aP_lin_roll  = inavFwRateDamping(rollLin, 0.50 * rollLin.maxRate);
+    const double aP_exp_roll  = inavFwRateDamping(rollExp, y50 * rollExp.maxRate);
+
+    EXPECT_NEAR(aP_lin_pitch, 0.01314, 0.0005);
+    EXPECT_NEAR(aP_exp_pitch, 0.32050, 0.001);
+    EXPECT_NEAR(aP_lin_roll, aP_lin_pitch, 1e-12);
+    EXPECT_NEAR(aP_exp_roll, aP_exp_pitch, 1e-12);
+    const double expectedGainRatio = aP_exp_pitch / aP_lin_pitch;
+    EXPECT_GT(expectedGainRatio, 24.0);
+    EXPECT_LT(expectedGainRatio, 25.0);
+
+    // Verify INSIDE inavFwRateStep: FF rateTarget reflects expo (both signs)
+    for (double sign : {-1.0, 1.0}) {
+        {
+            InavFwRateGains g = pitchExp;
+            g.kP = 0.0; g.kI = 0.0; g.kD = 0.0;
+            InavFwRateState s;
+            const double out = inavFwRateStep(g, s, kInnerDt, sign * 0.50, 0.0);
+            EXPECT_NEAR(out, sign * 61.5 * g.kFF, 1e-9);
+        }
+        {
+            InavFwRateGains g = rollExp;
+            g.kP = 0.0; g.kI = 0.0; g.kD = 0.0;
+            InavFwRateState s;
+            const double out = inavFwRateStep(g, s, kInnerDt, sign * 0.50, 0.0);
+            EXPECT_NEAR(out, sign * 92.25 * g.kFF, 1e-9);
+        }
+    }
+
+    // Verify INSIDE inavFwRateStep: P-term damping rises ~24.4x at |cmd| = 0.50
+    // with identical +10 deg/s rateError on both linear and rcExpo=65 loops.
+    {
+        InavFwRateGains gLin = pitchLin;
+        gLin.kI = 0.0; gLin.kD = 0.0; gLin.kFF = 0.0; gLin.gyroLpfHz = 0.0;
+        InavFwRateGains gExp = pitchExp;
+        gExp.kI = 0.0; gExp.kD = 0.0; gExp.kFF = 0.0; gExp.gyroLpfHz = 0.0;
+
+        InavFwRateState sLin, sExp;
+        const double errDps = 10.0;
+        const double outLin = inavFwRateStep(gLin, sLin, kInnerDt, 0.50, 0.50 * gLin.maxRate - errDps);
+        const double outExp = inavFwRateStep(gExp, sExp, kInnerDt, 0.50, y50 * gExp.maxRate - errDps);
+
+        EXPECT_NEAR(outLin, errDps * gLin.kP * aP_lin_pitch, 1e-9);
+        EXPECT_NEAR(outExp, errDps * gExp.kP * aP_exp_pitch, 1e-9);
+        EXPECT_NEAR(outExp / outLin, expectedGainRatio, 1e-9);
+        EXPECT_GT(outExp, 0.0);  // +rateError drives +output
+    }
+
+    // Verify INSIDE inavFwRateStep: D-term damping also rises ~24.4x at |cmd| = 0.50
+    // and opposes a positive gyro rate step (negative output).
+    {
+        InavFwRateGains gLin = rollLin;
+        gLin.kP = 0.0; gLin.kI = 0.0; gLin.kFF = 0.0; gLin.gyroLpfHz = 0.0; gLin.dtermLpfHz = 0.0;
+        InavFwRateGains gExp = rollExp;
+        gExp.kP = 0.0; gExp.kI = 0.0; gExp.kFF = 0.0; gExp.gyroLpfHz = 0.0; gExp.dtermLpfHz = 0.0;
+
+        InavFwRateState sLin, sExp;
+        inavFwRateStep(gLin, sLin, kInnerDt, 0.50, 0.0);  // prime at 0 deg/s
+        inavFwRateStep(gExp, sExp, kInnerDt, 0.50, 0.0);  // prime at 0 deg/s
+        const double outLin = inavFwRateStep(gLin, sLin, kInnerDt, 0.50, 10.0);
+        const double outExp = inavFwRateStep(gExp, sExp, kInnerDt, 0.50, 10.0);
+
+        EXPECT_LT(outLin, 0.0);
+        EXPECT_LT(outExp, 0.0);
+        EXPECT_NEAR(outExp / outLin, expectedGainRatio, 1e-9);
     }
 }

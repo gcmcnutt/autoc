@@ -74,7 +74,7 @@ NNGenome nn_arithmetic_crossover(const NNGenome& parent1, const NNGenome& parent
 // T062: Gaussian mutation with self-adaptive sigma
 // ============================================================
 
-void nn_gaussian_mutation(NNGenome& genome) {
+void nn_gaussian_mutation(NNGenome& genome, double weight_decay) {
     // Self-adapt sigma: sigma' = sigma * exp(tau * N(0,1))
     // tau = 1 / sqrt(2 * n) per Schwefel (1981)
     double n = static_cast<double>(genome.weights.size());
@@ -88,10 +88,99 @@ void nn_gaussian_mutation(NNGenome& genome) {
     if (genome.mutation_sigma < sigma_min) genome.mutation_sigma = sigma_min;
     if (genome.mutation_sigma > SIGMA_MAX) genome.mutation_sigma = SIGMA_MAX;
 
-    // Mutate weights
+    // Mutate weights with mild L2 weight decay: w <- (1 - lambda) * w + N(0, sigma^2)
+    const double decay_factor = 1.0 - std::clamp(weight_decay, 0.0, 1.0);
     for (size_t i = 0; i < genome.weights.size(); i++) {
-        genome.weights[i] += static_cast<float>(randGaussian(genome.mutation_sigma));
+        const double decayed = decay_factor * static_cast<double>(genome.weights[i]);
+        genome.weights[i] = static_cast<float>(decayed + randGaussian(genome.mutation_sigma));
     }
+}
+
+double nn_weight_rms(const NNGenome& genome) {
+    if (genome.weights.empty()) return 0.0;
+    double sum_sq = 0.0;
+    for (float w : genome.weights) {
+        const double d = static_cast<double>(w);
+        sum_sq += d * d;
+    }
+    return std::sqrt(sum_sq / static_cast<double>(genome.weights.size()));
+}
+
+std::vector<int> nn_rank_elites(const NNPopulation& pop, double elitism_band) {
+    const int n = static_cast<int>(pop.individuals.size());
+    std::vector<int> sorted_idx(n);
+    for (int i = 0; i < n; i++) sorted_idx[i] = i;
+    if (n <= 1) return sorted_idx;
+
+    bool any_scores = false;
+    std::vector<int> crashes(n, 0);
+    std::vector<double> effort(n, 0.0);
+    for (int i = 0; i < n; i++) {
+        const auto& sc = pop.individuals[i].scenario_scores;
+        if (!sc.empty()) {
+            any_scores = true;
+            int c = 0;
+            double e = 0.0;
+            for (const auto& s : sc) {
+                if (s.crashed) ++c;
+                e += s.control_effort;
+            }
+            crashes[i] = c;
+            effort[i] = e;
+        }
+    }
+
+    // Legacy / fitness-only fallback when band disabled or no scenario_scores attached.
+    if (elitism_band <= 0.0 || !any_scores) {
+        std::sort(sorted_idx.begin(), sorted_idx.end(), [&](int a, int b) {
+            if (pop.individuals[a].fitness != pop.individuals[b].fitness) {
+                return pop.individuals[a].fitness < pop.individuals[b].fitness;
+            }
+            return a < b;
+        });
+        return sorted_idx;
+    }
+
+    // Find best_raw_score (most negative = best) globally across ALL individuals.
+    // Fitness already includes OobCrashPenaltyWeight; never pre-filter by zero-crash
+    // globally, or a passive zero-crash glider can hijack the elite from a real tracker.
+    double best_raw_score = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < n; i++) {
+        if (pop.individuals[i].fitness < best_raw_score) {
+            best_raw_score = pop.individuals[i].fitness;
+        }
+    }
+    const double band_limit = std::isfinite(best_raw_score)
+        ? (best_raw_score + elitism_band * std::abs(best_raw_score))
+        : best_raw_score;
+
+    std::vector<uint8_t> in_band(n, 0);
+    for (int i = 0; i < n; i++) {
+        in_band[i] = (std::isfinite(band_limit) && (pop.individuals[i].fitness <= band_limit)) ? 1 : 0;
+    }
+
+    std::sort(sorted_idx.begin(), sorted_idx.end(), [&](int a, int b) -> bool {
+        if (in_band[a] != in_band[b]) return in_band[a] != 0;
+        if (in_band[a]) {
+            // ONLY inside the score band: prefer fewer crashes (0 crashes first),
+            // then calmest (lowest control_effort), then best fitness.
+            if (crashes[a] != crashes[b]) return crashes[a] < crashes[b];
+            if (effort[a] != effort[b]) return effort[a] < effort[b];
+            if (pop.individuals[a].fitness != pop.individuals[b].fitness) {
+                return pop.individuals[a].fitness < pop.individuals[b].fitness;
+            }
+            return a < b;
+        }
+        // Outside the band: rank by best fitness as usual.
+        if (pop.individuals[a].fitness != pop.individuals[b].fitness) {
+            return pop.individuals[a].fitness < pop.individuals[b].fitness;
+        }
+        if (crashes[a] != crashes[b]) return crashes[a] < crashes[b];
+        if (effort[a] != effort[b]) return effort[a] < effort[b];
+        return a < b;
+    });
+
+    return sorted_idx;
 }
 
 // ============================================================
@@ -121,13 +210,9 @@ void nn_evolve_generation(NNPopulation& pop, const NNEvolveParams& params) {
     int n = pop.population_size;
     if (n < 2) return;
 
-    // Find elites (best fitness = lowest)
-    // Sort indices by fitness to pick top elitism_count
-    std::vector<int> sorted_idx(n);
-    for (int i = 0; i < n; i++) sorted_idx[i] = i;
-    std::sort(sorted_idx.begin(), sorted_idx.end(), [&](int a, int b) {
-        return pop.individuals[a].fitness < pop.individuals[b].fitness;
-    });
+    // Find elites via lexicographic elitism (score band -> minimum control_effort).
+    // When params.elitism_band <= 0 or scenario_scores are absent, reduces to pure fitness sort.
+    std::vector<int> sorted_idx = nn_rank_elites(pop, params.elitism_band);
 
     int elitism_count = std::max(0, std::min(params.elitism_count, n - 1));
 
@@ -169,7 +254,7 @@ void nn_evolve_generation(NNPopulation& pop, const NNEvolveParams& params) {
                 pop.individuals[p1], pop.individuals[p2],
                 params.crossover_alpha);  // NN only: NNCrossoverAlpha
             child.generation = pop.generation + 1;
-            nn_gaussian_mutation(child);
+            nn_gaussian_mutation(child, params.weight_decay);
             next_gen.push_back(std::move(child));
         } else if (r < create_thresh) {
             // Fresh random individual (CreationProbability)
@@ -186,7 +271,7 @@ void nn_evolve_generation(NNPopulation& pop, const NNEvolveParams& params) {
             int p = selectParent(pop);
             NNGenome child = pop.individuals[p]; // copy
             child.generation = pop.generation + 1;
-            nn_gaussian_mutation(child);
+            nn_gaussian_mutation(child, params.weight_decay);
             next_gen.push_back(std::move(child));
         } else {
             // Crossover only, no mutation (remainder)

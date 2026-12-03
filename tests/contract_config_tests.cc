@@ -264,7 +264,11 @@ TEST(ContractConfig, ConfigFieldsMacroCount) {
     // EvalVariationScale (explicit eval strength, FR-011) → 168.
     // 045 parity upgrade added ComputeLatencyMsec, ComputeLatencyJitterSigmaMsec,
     // CraftGyroBiasSigmaDps, CraftCompassYawSigmaDeg → 172.
-    EXPECT_EQ(n, 172u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
+    // 045 Phase 0d retired EnableExcessRotationAxis + ExcessRotationAxisMode (−2)
+    // and added FitCoreRadius, FitApexOffset, FitGoalAlong, FitCoreAngleDeg,
+    // FitStreakDecayRatio, ControlEffortTiebreak, ControlEffortSlewTau,
+    // InavRcExpo, LexicographicElitismBand, NNWeightDecay (+10) → 180.
+    EXPECT_EQ(n, 180u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
                          "expected count and confirm parse+print still match";
 }
 
@@ -477,9 +481,104 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
             << name << " must set CraftGyroBiasSigmaDps = 0.6";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCompassYawSigmaDeg", -1.0), 4.0)
             << name << " must set CraftCompassYawSigmaDeg = 4.0";
+        // 045 Phase 0d locked Unified Surface 2 (S2B) knobs across all 8 production inis
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitDistScaleBehind", -1.0), 5.0)
+            << name << " must set FitDistScaleBehind = 5.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitDistScaleAhead", -1.0), 2.0)
+            << name << " must set FitDistScaleAhead = 2.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitConeAngleDeg", -1.0), 45.0)
+            << name << " must set FitConeAngleDeg = 45.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitCoreRadius", -1.0), 0.0)
+            << name << " must set FitCoreRadius = 0.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitApexOffset", -1.0), 0.5)
+            << name << " must set FitApexOffset = 0.5";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitGoalAlong", 1.0), -3.0)
+            << name << " must set FitGoalAlong = -3.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitCoreAngleDeg", -1.0), 0.0)
+            << name << " must set FitCoreAngleDeg = 0.0";
+        if (std::string(name).find("tracker") != std::string::npos) {
+            EXPECT_DOUBLE_EQ(reader.GetReal("", "TrailDistance", -1.0), 0.0)
+                << name << " must set TrailDistance = 0.0 (FitGoalAlong = -3.0 owns the 3 m offset)";
+        }
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitStreakDecayRatio", -1.0), 4.0)
+            << name << " must set FitStreakDecayRatio = 4.0";
+        EXPECT_TRUE(reader.GetBoolean("", "ControlEffortTiebreak", false))
+            << name << " must set ControlEffortTiebreak = true";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "ControlEffortSlewTau", -1.0), 2.0)
+            << name << " must set ControlEffortSlewTau = 2.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "InavRcExpo", -1.0), 65.0)
+            << name << " must set InavRcExpo = 65.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicographicElitismBand", -1.0), 0.005)
+            << name << " must set LexicographicElitismBand = 0.005";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "NNWeightDecay", -1.0), 0.003)
+            << name << " must set NNWeightDecay = 0.003";
     }
 }
 #endif
+
+TEST(ContractConfig, Phase0dDefaultsAndValidation_045) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.fitDistScaleBehind, 5.0);
+    EXPECT_DOUBLE_EQ(cfg.fitDistScaleAhead, 2.0);
+    EXPECT_DOUBLE_EQ(cfg.fitConeAngleDeg, 45.0);
+    EXPECT_DOUBLE_EQ(cfg.fitCoreRadius, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.fitApexOffset, 0.5);
+    EXPECT_DOUBLE_EQ(cfg.fitGoalAlong, -3.0);
+    EXPECT_DOUBLE_EQ(cfg.fitCoreAngleDeg, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.fitStreakDecayRatio, 4.0);
+    EXPECT_TRUE(cfg.controlEffortTiebreak);
+    EXPECT_DOUBLE_EQ(cfg.controlEffortSlewTau, 2.0);
+    EXPECT_DOUBLE_EQ(cfg.inavRcExpo, 65.0);
+    EXPECT_DOUBLE_EQ(cfg.lexicographicElitismBand, 0.005);
+    EXPECT_DOUBLE_EQ(cfg.nnWeightDecay, 0.003);
+    EXPECT_TRUE(phase0dConfigValid(cfg));
+
+    // Boundary values for InavRcExpo [0, 100] and FitGoalAlong <= 0 are valid
+    {
+        AutocConfig ok = cfg;
+        ok.inavRcExpo = 0.0;
+        ok.fitGoalAlong = 0.0;
+        EXPECT_TRUE(phase0dConfigValid(ok));
+        ok.inavRcExpo = 100.0;
+        EXPECT_TRUE(phase0dConfigValid(ok));
+    }
+
+    AutocConfig bad = cfg;
+    bad.fitApexOffset = 0.0;  // must be strictly > 0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.fitGoalAlong = 0.1;   // must be <= 0.0 (peak behind or at target/rabbit)
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.fitDistScaleBehind = 0.0;  // must be strictly > 0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.nnWeightDecay = 1.0;  // must be < 1.0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.lexicographicElitismBand = -0.01;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.controlEffortSlewTau = -1.0;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = -0.1;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = 100.1;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = std::nan("");
+    EXPECT_FALSE(phase0dConfigValid(bad));
+}
 
 TEST(ContractConfig, SimParityDefaultsAndValidation_045) {
     AutocConfig cfg;

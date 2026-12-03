@@ -2,6 +2,7 @@
 #include <vector>
 #include <map>
 #include "autoc/eval/selection.h"
+#include "autoc/nn/population.h"
 
 // Helper: build scenario scores for N individuals with M scenarios
 // scores[individual][scenario] = negated score (lower = better)
@@ -130,133 +131,6 @@ static std::vector<std::vector<ScenarioScore>> makeScoresWithEnergy(
     return all;
 }
 
-// Helper: build scores with all three dimensions per individual/scenario.
-static std::vector<std::vector<ScenarioScore>> makeScoresThreeDim(
-    int pop_size, int num_scenarios,
-    const std::vector<std::vector<double>>& tracking,
-    const std::vector<std::vector<double>>& stability,
-    const std::vector<std::vector<double>>& energy
-) {
-    std::vector<std::vector<ScenarioScore>> all(pop_size);
-    for (int i = 0; i < pop_size; i++) {
-        all[i].resize(num_scenarios);
-        for (int s = 0; s < num_scenarios; s++) {
-            all[i][s].score = tracking[i][s];
-            all[i][s].stability_score = stability[i][s];
-            all[i][s].energy_score = energy[i][s];
-        }
-    }
-    return all;
-}
-
-// 035 US1: the energy lexicase axis is ON (FR-001), so the energy tests below
-// are re-enabled. Stability stays OFF (FR-008), so the two stability tests now
-// assert that stability is NOT a selection axis (rather than a stability
-// tiebreak). Re-introduce the tiebreak assertions if the stability axis lands.
-
-// Equal tracking, different energy: lower-energy must win in aggregate.
-TEST(Selection027, EnergyBreaksTrackingTie) {
-    // Two individuals, same tracking on 2 scenarios; individual 0 is efficient
-    // (energy ≈ -90, almost-no-throttle); individual 1 wasteful (≈ -10, full
-    // throttle).
-    auto scores = makeScoresWithEnergy(2, 2,
-        /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*energy*/   {{-90.0, -90.0}, {-10.0, -10.0}}
-    );
-
-    std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) {
-        int selected = lexicase_select(scores, 2, false);
-        counts[selected]++;
-    }
-    // The efficient individual should dominate — every energy round
-    // filters the wasteful one out.
-    EXPECT_GT(counts[0], counts[1] * 3)
-        << "efficient=" << counts[0] << " wasteful=" << counts[1];
-}
-
-// Tradeoff: A tracks better but burns energy; B tracks worse but efficient.
-// Lexicase with shuffled test-case order should let BOTH survive across
-// many selections (each wins on a different dimension).
-TEST(Selection027, TradeoffBothSurvive) {
-    auto scores = makeScoresWithEnergy(2, 2,
-        /*tracking*/ {{-100.0, -100.0}, { -30.0,  -30.0}},
-        /*energy*/   {{ -10.0,  -10.0}, { -90.0,  -90.0}}
-    );
-
-    std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) {
-        int selected = lexicase_select(scores, 2, false);
-        counts[selected]++;
-    }
-    // Both should get meaningful wins.
-    EXPECT_GT(counts[0], 200) << "A (tracks-better) wins = " << counts[0];
-    EXPECT_GT(counts[1], 200) << "B (efficient) wins = " << counts[1];
-}
-
-// Energy equal across all: tracking still decides winner.
-TEST(Selection027, EqualEnergyFallsThroughToTracking) {
-    auto scores = makeScoresWithEnergy(3, 2,
-        /*tracking*/ {{-100.0, -100.0}, {-50.0, -50.0}, {-10.0, -10.0}},
-        /*energy*/   {{ -50.0,  -50.0}, {-50.0, -50.0}, {-50.0, -50.0}}
-    );
-
-    std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) {
-        int selected = lexicase_select(scores, 3, false);
-        counts[selected]++;
-    }
-    // Best-tracking (individual 0) should dominate — energy ties pass
-    // all candidates through.
-    EXPECT_GT(counts[0], counts[1]);
-    EXPECT_GT(counts[0], counts[2]);
-}
-
-// ============================================================
-// 027 v4: stability test cases (third lexicase dimension)
-// ============================================================
-
-// FR-008: stability axis OFF — a stability-only difference must NOT drive
-// selection. Equal tracking + equal energy → ~uniform regardless of stability.
-TEST(Selection027v4, StabilityOffDoesNotBreakTie) {
-    auto scores = makeScoresThreeDim(2, 2,
-        /*tracking*/  {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*stability*/ {{-90.0, -90.0}, {-10.0, -10.0}},   // differ — but axis is OFF
-        /*energy*/    {{-50.0, -50.0}, {-50.0, -50.0}}
-    );
-
-    std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) {
-        int selected = lexicase_select(scores, 2, false);
-        counts[selected]++;
-    }
-    // Neither dominates — stability is not a selection axis (FR-008).
-    EXPECT_GT(counts[0], 600) << "ind0=" << counts[0];
-    EXPECT_GT(counts[1], 600) << "ind1=" << counts[1];
-}
-
-// FR-008: with stability OFF the three-way (tracking/stability/energy) tradeoff
-// collapses to tracking-vs-energy. The stability-only specialist (ind1) is best
-// at nothing and is suppressed; ind0 (best tracking) and ind2 (best energy) win.
-TEST(Selection027v4, EnergyTrackingTradeoffSurvivesStabilityOff) {
-    auto scores = makeScoresThreeDim(3, 2,
-        /*tracking*/  {{-100.0, -100.0}, { -30.0,  -30.0}, { -30.0,  -30.0}},
-        /*stability*/ {{ -10.0,  -10.0}, { -90.0,  -90.0}, { -10.0,  -10.0}},  // OFF
-        /*energy*/    {{ -10.0,  -10.0}, { -10.0,  -10.0}, { -90.0,  -90.0}}
-    );
-
-    std::map<int, int> counts;
-    for (int i = 0; i < 3000; i++) {
-        int selected = lexicase_select(scores, 3, false);
-        counts[selected]++;
-    }
-    // Best-tracker and best-energy survive; the stability-only specialist does not.
-    EXPECT_GT(counts[0], 200) << "best-tracker wins = " << counts[0];
-    EXPECT_GT(counts[2], 200) << "best-energy wins = " << counts[2];
-    EXPECT_LT(counts[1], counts[0]) << "stability-only specialist suppressed = " << counts[1];
-    EXPECT_LT(counts[1], counts[2]) << "stability-only specialist suppressed = " << counts[1];
-}
-
 // ============================================================
 // 035 FR-003 — MAD-relative epsilon (T031)
 // ============================================================
@@ -296,129 +170,269 @@ TEST(Selection035MadEpsilon, ConstantFloorIsHalf) {
 }
 
 // ---------------------------------------------------------------------------
-// 043 T102 — excess-rotation axis (EnableExcessRotationAxis). Gated: OFF must
-// leave the pool exactly as before; ON adds a co-equal per-scenario case.
-static std::vector<std::vector<ScenarioScore>> makeScoresWithRotation(
+// 045 Phase 0d (T119) — Conditional control_effort tie-break, E1a crash-safe
+// energy_score, all-attitude safety, and lexicographic elitism.
+// ---------------------------------------------------------------------------
+static std::vector<std::vector<ScenarioScore>> makeScoresWithEffort(
     int pop_size, int num_scenarios,
     const std::vector<std::vector<double>>& tracking,
-    const std::vector<std::vector<double>>& excess_rotation) {
+    const std::vector<std::vector<double>>& effort,
+    const std::vector<std::vector<double>>& energy = {}) {
     std::vector<std::vector<ScenarioScore>> all(pop_size);
     for (int i = 0; i < pop_size; i++) {
         all[i].resize(num_scenarios);
         for (int s = 0; s < num_scenarios; s++) {
             all[i][s].score = tracking[i][s];
-            all[i][s].energy_score = 0.0;              // equal → pass-through
-            all[i][s].excess_rotation = excess_rotation[i][s];
+            all[i][s].control_effort = effort[i][s];
+            all[i][s].energy_score = energy.empty() ? 0.0 : energy[i][s];
         }
     }
     return all;
 }
 
-TEST(Selection043, RotationAxisOffIsIgnored) {
-    auto scores = makeScoresWithRotation(2, 2,
+TEST(Selection027, EnergyBreaksTrackingTie) {
+    auto scores = makeScoresWithEnergy(2, 2,
         /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*excess*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
+        /*energy*/   {{ 10.0,  10.0}, { 90.0,  90.0}}
+    );
     std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 2, false, 0.05, false, ExcessRotationAxisMode::Off)]++;
-    // Identical on every ACTIVE case → ties resolve randomly, roughly even.
-    EXPECT_GT(counts[1], 600) << "smooth=" << counts[0] << " wandering=" << counts[1];
+    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 2, false)]++;
+    EXPECT_GT(counts[0], counts[1] * 3)
+        << "efficient=" << counts[0] << " wasteful=" << counts[1];
 }
 
-TEST(Selection043, RotationAxisOnPrefersLessExcess) {
-    auto scores = makeScoresWithRotation(2, 2,
-        /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*excess*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
+TEST(Selection027, TradeoffBothSurvive) {
+    auto scores = makeScoresWithEnergy(2, 2,
+        /*tracking*/ {{-100.0, -100.0}, { -30.0,  -30.0}},
+        /*energy*/   {{  90.0,   90.0}, {  10.0,   10.0}}
+    );
     std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 2, false, 0.05, false, ExcessRotationAxisMode::Independent)]++;
-    EXPECT_GT(counts[0], counts[1] * 3) << "smooth=" << counts[0] << " wandering=" << counts[1];
-}
-
-TEST(Selection043, RotationTradeoffBothSurvive) {
-    // A tracks better but wanders; B tracks worse but rotates only as the path
-    // demands. Lexicase must keep both alive — this is the "not dull" property.
-    auto scores = makeScoresWithRotation(2, 2,
-        /*tracking*/ {{-100.0, -100.0}, {-30.0, -30.0}},
-        /*excess*/   {{  90.0,   90.0}, { 10.0,  10.0}});
-    std::map<int, int> counts;
-    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 2, false, 0.05, false, ExcessRotationAxisMode::Independent)]++;
+    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 2, false)]++;
     EXPECT_GT(counts[0], 200) << "A (tracks-better) wins = " << counts[0];
-    EXPECT_GT(counts[1], 200) << "B (rotates-less) wins = " << counts[1];
+    EXPECT_GT(counts[1], 200) << "B (efficient) wins = " << counts[1];
 }
 
-// ---------------------------------------------------------------------------
-// 043 t5 — ExcessRotationAxisMode::Conditional: the rotation case is a tie-break
-// INSIDE the score case. Pinned, in order: (1) the t4 failure mode is gone — a
-// passive flyer can never be selected on rotation; (2) among genomes that track
-// equally, less excess rotation wins; (3) tracking is never traded away — the
-// Independent-mode "both survive" trade (test above) does NOT hold here, by
-// design; (4) the mode string parses strictly.
-#include <stdexcept>
+TEST(Selection027, EqualEnergyFallsThroughToTracking) {
+    auto scores = makeScoresWithEnergy(3, 2,
+        /*tracking*/ {{-100.0, -100.0}, {-50.0, -50.0}, {-10.0, -10.0}},
+        /*energy*/   {{  50.0,   50.0}, { 50.0,  50.0}, { 50.0,  50.0}}
+    );
+    std::map<int, int> counts;
+    for (int i = 0; i < 2000; i++) counts[lexicase_select(scores, 3, false)]++;
+    EXPECT_GT(counts[0], counts[1]);
+    EXPECT_GT(counts[0], counts[2]);
+}
 
-TEST(Selection043Conditional, PassiveFlyerCannotWinOnRotation) {
-    // A tracks (−1000/scenario) and rotates 50 rad; B never follows the path
-    // (−10) and rotates 1 rad — the genome t4's pool kept selecting. MAD epsilon
-    // as in the bakes.
-    auto scores = makeScoresWithRotation(2, 4,
+TEST(Selection045ControlEffort, TiebreakOffIsIgnored) {
+    auto scores = makeScoresWithEffort(2, 2,
+        /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
+        /*effort*/   {{ 10.0,  10.0}, {5000.0, 5000.0}});
+    std::map<int, int> counts;
+    for (int i = 0; i < 2000; i++) {
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/false)]++;
+    }
+    EXPECT_GT(counts[0], 600);
+    EXPECT_GT(counts[1], 600);
+}
+
+TEST(Selection045ControlEffort, TiebreakKillsNyquistDitherAndThrottlePumping) {
+    // Equal trackers: ind 0 flies calm (effort=15), ind 1 slams pitch/roll rails
+    // or pumps throttle (effort=5000). Conditional tie-break kills ind 1 every time.
+    auto scores = makeScoresWithEffort(2, 2,
+        /*tracking*/ {{-500.0, -500.0}, {-500.0, -500.0}},
+        /*effort*/   {{  15.0,   15.0}, {5000.0, 5000.0}});
+    std::map<int, int> counts;
+    for (int i = 0; i < 2000; i++) {
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+    }
+    EXPECT_EQ(counts[0], 2000) << "calm tracker must beat rail-slammer/throttle-pumper 100%";
+    EXPECT_EQ(counts[1], 0);
+}
+
+TEST(Selection045ControlEffort, AllAttitudeSafetySmoothSplitSBeatsPassiveFlyer) {
+    // Ind 0 executes a smooth Split-S/loop (tracking=-1000, effort=25);
+    // Ind 1 flies passive straight/inverted (tracking=-10, effort=0.0).
+    // Tracking filters ind 1 out BEFORE control_effort tie-break runs.
+    auto scores = makeScoresWithEffort(2, 4,
         /*tracking*/ {{-1000.0, -1000.0, -1000.0, -1000.0}, {-10.0, -10.0, -10.0, -10.0}},
-        /*excess*/   {{   50.0,    50.0,    50.0,    50.0}, {  1.0,   1.0,   1.0,   1.0}});
-    std::map<int, int> ind, cond;
-    for (int i = 0; i < 2000; i++) ind[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Independent)]++;
-    for (int i = 0; i < 2000; i++) cond[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Conditional)]++;
-    // Independent: whichever non-energy case shuffles first decides → B wins ~half.
-    EXPECT_GT(ind[1], 500) << "independent: the passive flyer should win a large share (t4 dilution) — got " << ind[1];
-    // Conditional: every score case removes B before rotation is ever consulted.
-    EXPECT_EQ(cond[1], 0) << "conditional: the passive flyer must never be selected — got " << cond[1];
+        /*effort*/   {{   25.0,    25.0,    25.0,    25.0}, {  0.0,   0.0,   0.0,   0.0}});
+    std::map<int, int> counts;
+    for (int i = 0; i < 2000; i++) {
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+    }
+    EXPECT_EQ(counts[0], 2000) << "smooth Split-S/loop tracker must beat passive zero-effort flyer 100%";
+    EXPECT_EQ(counts[1], 0);
 }
 
-TEST(Selection043Conditional, EqualTrackersBreakOnLessExcess) {
-    auto scores = makeScoresWithRotation(2, 2,
+TEST(Selection045ControlEffort, EarlyCrasherCannotWinEnergyCase1) {
+    // E1a end-to-end: 10-tick idle crasher (padded energy = 290 * 0.5 = 145.0,
+    // padded effort = 290 * 50 * 0.5 = 7250.0) vs full-horizon 300-tick calm flyer
+    // (energy = 300 * 0.5^2.5 * 0.5 ≈ 26.5, effort = 15.0).
+    // Even when energy_score shuffles as Case #1, the crasher is eliminated immediately!
+    const double calmEnergy = 300.0 * throttleEnergyStep(0.0) * kCadenceTickScale;
+    const double crashEnergy = 290.0 * throttleEnergyStep(1.0) * kCadenceTickScale;
+    const double crashEffort = 290.0 * controlEffortWorstPerTick(2.0) * kCadenceTickScale;
+    auto scores = makeScoresWithEffort(2, 4,
+        /*tracking*/ {{-1000.0, -1000.0, -1000.0, -1000.0}, {  -20.0,   -20.0,   -20.0,   -20.0}},
+        /*effort*/   {{   15.0,    15.0,    15.0,    15.0}, {crashEffort, crashEffort, crashEffort, crashEffort}},
+        /*energy*/   {{calmEnergy, calmEnergy, calmEnergy, calmEnergy},
+                      {crashEnergy, crashEnergy, crashEnergy, crashEnergy}});
+    std::map<int, int> counts;
+    for (int i = 0; i < 2000; i++) {
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+    }
+    EXPECT_EQ(counts[0], 2000) << "full-horizon calm flyer must dominate crash-padded early crasher on all cases";
+    EXPECT_EQ(counts[1], 0);
+}
+
+TEST(Selection045ControlEffort, TelemetryCountsTiebreakBites) {
+    auto scores = makeScoresWithEffort(2, 2,
         /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*excess*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
-    std::map<int, int> off, cond;
-    for (int i = 0; i < 2000; i++) off[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Off)]++;
-    for (int i = 0; i < 2000; i++) cond[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Conditional)]++;
-    EXPECT_GT(off[1], 600) << "off: identical on every active case → roughly even — got " << off[1];
-    EXPECT_EQ(cond[0], 2000) << "conditional: equal trackers → the smoother one every time — got " << cond[0];
-}
-
-TEST(Selection043Conditional, NeverTradesTrackingForSmoothness) {
-    // The Independent-mode trade (RotationTradeoffBothSurvive): A tracks better
-    // but wanders, B tracks worse but is smooth. Conditional keeps A every time —
-    // B's smoothness buys nothing while it is outside epsilon on tracking.
-    auto scores = makeScoresWithRotation(2, 2,
-        /*tracking*/ {{-100.0, -100.0}, {-30.0, -30.0}},
-        /*excess*/   {{  90.0,   90.0}, { 10.0,  10.0}});
-    std::map<int, int> cond;
-    for (int i = 0; i < 2000; i++) cond[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Conditional)]++;
-    EXPECT_EQ(cond[0], 2000) << "A (tracks-better) must win every time — got " << cond[0];
-}
-
-TEST(Selection043Conditional, TelemetryCountsTiebreakBites) {
-    auto scores = makeScoresWithRotation(2, 2,
-        /*tracking*/ {{-50.0, -50.0}, {-50.0, -50.0}},
-        /*excess*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
+        /*effort*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
     (void)drainLexicaseStats();
-    for (int i = 0; i < 100; i++) (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Off);
+    for (int i = 0; i < 100; i++) {
+        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/false);
+    }
     LexicaseStats off = drainLexicaseStats();
     EXPECT_EQ(off.selections, 100);
-    EXPECT_EQ(off.tiebreaks_applied, 0) << "Off must never run a tie-break";
-    for (int i = 0; i < 100; i++) (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, ExcessRotationAxisMode::Conditional);
-    LexicaseStats cond = drainLexicaseStats();
-    EXPECT_EQ(cond.selections, 100);
-    // Equal trackers: the first score case (whenever it shuffles up) tie-breaks 2 → 1,
-    // after which the selection is decided; so exactly one tie-break per selection, all biting.
-    EXPECT_EQ(cond.tiebreaks_applied, 100);
-    EXPECT_EQ(cond.tiebreaks_bit, 100);
-    EXPECT_EQ(cond.tiebreak_in, 200);
-    EXPECT_EQ(cond.tiebreak_out, 100);
+    EXPECT_EQ(off.tiebreaks_applied, 0) << "disabled tie-break must never run";
+    for (int i = 0; i < 100; i++) {
+        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true);
+    }
+    LexicaseStats on = drainLexicaseStats();
+    EXPECT_EQ(on.selections, 100);
+    EXPECT_EQ(on.tiebreaks_applied, 100);
+    EXPECT_EQ(on.tiebreaks_bit, 100);
+    EXPECT_EQ(on.tiebreak_in, 200);
+    EXPECT_EQ(on.tiebreak_out, 100);
     EXPECT_EQ(drainLexicaseStats().selections, 0) << "drain must reset";
 }
 
-TEST(Selection043Conditional, ModeParsesStrictly) {
-    EXPECT_EQ(parseExcessRotationAxisMode("conditional"), ExcessRotationAxisMode::Conditional);
-    EXPECT_EQ(parseExcessRotationAxisMode("independent"), ExcessRotationAxisMode::Independent);
-    EXPECT_EQ(parseExcessRotationAxisMode(" conditional   # t5 "), ExcessRotationAxisMode::Conditional);  // inih leaves '#'
-    EXPECT_THROW(parseExcessRotationAxisMode(""), std::runtime_error);        // no default when the axis is on
-    EXPECT_THROW(parseExcessRotationAxisMode("1"), std::runtime_error);
-    EXPECT_THROW(parseExcessRotationAxisMode("Conditional"), std::runtime_error);
+TEST(Selection045LexicographicElitism, PicksCalmerFlyerInsideHalfPercentBand) {
+    NNPopulation pop;
+    pop.population_size = 3;
+    pop.individuals.resize(3);
+
+    auto attach = [](NNGenome& g, double score, double effort, bool crashed = false) {
+        g.fitness = score;
+        ScenarioScore s;
+        s.score = score;
+        s.control_effort = effort;
+        s.crashed = crashed;
+        g.scenario_scores = {s};
+    };
+
+    // Ind 0: violent raw-score leader (-10000.0, effort=50000)
+    // Ind 1: calm flyer inside 0.5% band (-9960.0 <= -10000 + 50 = -9950, effort=2000)
+    // Ind 2: lazy flyer outside 0.5% band (-9800.0 > -9950, effort=50)
+    attach(pop.individuals[0], -10000.0, 50000.0);
+    attach(pop.individuals[1],  -9960.0,  2000.0);
+    attach(pop.individuals[2],  -9800.0,    50.0);
+
+    const auto ranked = nn_rank_elites(pop, /*elitism_band=*/0.005);
+    ASSERT_EQ(ranked.size(), 3u);
+    EXPECT_EQ(ranked[0], 1) << "calm flyer inside 0.5% band must beat violent raw-score outlier";
+    EXPECT_EQ(ranked[1], 0) << "violent leader inside band must still outrank lazy flyer outside band";
+    EXPECT_EQ(ranked[2], 2);
+
+    // If a clearly better tracker arrives outside 0.5% (-10200 -> band limit -10149),
+    // neither -10000 nor -9960 is inside its band, so the clearly better tracker wins!
+    pop.individuals.resize(4);
+    pop.population_size = 4;
+    attach(pop.individuals[3], -10200.0, 8000.0);
+    const auto ranked2 = nn_rank_elites(pop, /*elitism_band=*/0.005);
+    EXPECT_EQ(ranked2[0], 3) << "clearly superior tracker outside 0.5% band must still win";
+}
+
+TEST(Selection045LexicographicElitism, PrefersZeroCrashOverCrasherInsideBand) {
+    NNPopulation pop;
+    pop.population_size = 2;
+    pop.individuals.resize(2);
+
+    // Ind 0: 1 crash, best raw fitness -10000.0 (0.5% band extends to -9950.0)
+    ScenarioScore s0; s0.score = -10000.0; s0.control_effort = 100.0; s0.crashed = true;
+    pop.individuals[0].fitness = -10000.0;
+    pop.individuals[0].scenario_scores = {s0};
+
+    // Ind 1: 0 crashes, -9960.0 (inside 0.5% band), even with higher effort
+    ScenarioScore s1; s1.score = -9960.0; s1.control_effort = 1000.0; s1.crashed = false;
+    pop.individuals[1].fitness = -9960.0;
+    pop.individuals[1].scenario_scores = {s1};
+
+    const auto ranked = nn_rank_elites(pop, /*elitism_band=*/0.005);
+    ASSERT_EQ(ranked.size(), 2u);
+    EXPECT_EQ(ranked[0], 1) << "zero-crash individual inside 0.5% band must outrank crashing individual";
+}
+
+// 045 Phase 0d Bug #1 regression: global any_zero_crash pre-filter must NOT let a
+// passive zero-crash glider hijack the elite from a real 1-crash tracker outside the band.
+TEST(Selection045LexicographicElitism, LexicographicElitismDoesNotHijackToPassiveZeroCrashGlider_045) {
+    auto makeInd = [](double fitness, int crashes, double effort) {
+        NNGenome g;
+        g.fitness = fitness;
+        const int numScenarios = std::max(1, crashes);
+        g.scenario_scores.resize(numScenarios);
+        for (int i = 0; i < numScenarios; ++i) {
+            g.scenario_scores[i].crashed = (i < crashes);
+            g.scenario_scores[i].control_effort = (i == 0) ? effort : 0.0;
+        }
+        return g;
+    };
+
+    // Case 1: 0-crash passive glider (-1200, crashes=0, effort=1) vs
+    //         1-crash real tracker (-34528, crashes=1, effort=500).
+    // Band is [-34528, -34355.36]; glider is far outside -> tracker MUST be elite #0!
+    {
+        NNPopulation pop;
+        pop.individuals = {
+            makeInd(-1200.0,  /*crashes=*/0, /*effort=*/1.0),
+            makeInd(-34528.0, /*crashes=*/1, /*effort=*/500.0),
+        };
+        pop.population_size = static_cast<int>(pop.individuals.size());
+
+        const auto ranked = nn_rank_elites(pop, /*elitism_band=*/0.005);
+        ASSERT_EQ(ranked.size(), 2u);
+        EXPECT_EQ(ranked[0], 1)
+            << "1-crash real tracker (-34528) MUST beat 0-crash passive glider (-1200)";
+        EXPECT_EQ(ranked[1], 0);
+    }
+
+    // Case 2: add a 0-crash real tracker (-34400, crashes=0, effort=600) which IS inside
+    // the 0.5% band of -34528 (-34528 + 0.005*34528 = -34355.36). Inside the band,
+    // 0-crash beats 1-crash (even with slightly higher effort/score), while glider stays last.
+    {
+        NNPopulation pop;
+        pop.individuals = {
+            makeInd(-1200.0,  /*crashes=*/0, /*effort=*/1.0),
+            makeInd(-34528.0, /*crashes=*/1, /*effort=*/500.0),
+            makeInd(-34400.0, /*crashes=*/0, /*effort=*/600.0),
+        };
+        pop.population_size = static_cast<int>(pop.individuals.size());
+
+        const auto ranked = nn_rank_elites(pop, /*elitism_band=*/0.005);
+        ASSERT_EQ(ranked.size(), 3u);
+        EXPECT_EQ(ranked[0], 2)
+            << "0-crash tracker (-34400) inside 0.5% band must beat 1-crash tracker (-34528)";
+        EXPECT_EQ(ranked[1], 1)
+            << "1-crash tracker (-34528) inside band must still beat passive glider (-1200)";
+        EXPECT_EQ(ranked[2], 0);
+    }
+
+    // Case 3: non-negative best_raw_score (>= 0, e.g. heavy crash penalty early gen)
+    // band = best_raw_score + 0.005 * |best_raw_score| = 100.0 + 0.5 = 100.5.
+    {
+        NNPopulation pop;
+        pop.individuals = {
+            makeInd(100.0, /*crashes=*/1, /*effort=*/500.0),
+            makeInd(100.4, /*crashes=*/1, /*effort=*/100.0),  // inside band, calmer
+            makeInd(150.0, /*crashes=*/0, /*effort=*/1.0),    // outside band
+        };
+        pop.population_size = static_cast<int>(pop.individuals.size());
+
+        const auto ranked = nn_rank_elites(pop, /*elitism_band=*/0.005);
+        ASSERT_EQ(ranked.size(), 3u);
+        EXPECT_EQ(ranked[0], 1) << "calmer flyer inside positive-fitness band wins";
+        EXPECT_EQ(ranked[1], 0);
+        EXPECT_EQ(ranked[2], 2);
+    }
 }

@@ -85,7 +85,11 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "EnableAccelInputs", "AccelScaleG",
     // The objective's geometry & selection parity.
     "FitDistScaleBehind", "FitDistScaleAhead", "FitConeAngleDeg",
+    "FitCoreRadius", "FitApexOffset", "FitGoalAlong", "FitCoreAngleDeg",
     "FitStreakThreshold", "FitStreakRampSec", "FitStreakMultiplierMax",
+    "FitStreakDecayRatio",
+    "ControlEffortTiebreak", "ControlEffortSlewTau", "InavRcExpo",
+    "LexicographicElitismBand", "NNWeightDecay",
     "LexicaseEpsilonMode", "OobCrashPenaltyWeight", "HullCrashPenaltyFactor",
     "VariationRampStep",
     // Cadence + actuation + 045 compute latency/jitter: change what the policy experiences per tick.
@@ -104,8 +108,8 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "CraftGyroBiasSigmaDps", "CraftCompassYawSigmaDeg",
     // 043 T100 M1 path-3 switch (present in M1 full pairs, absent in basic/tracker).
     "AeroStandardPath3",
-    // 038 US3 tracker predictor gate (present in tracker pairs, absent in M1).
-    "EnablePredictorHead",
+    // 038 US3 tracker predictor gate + TrailDistance (present in tracker pairs, absent in M1).
+    "EnablePredictorHead", "TrailDistance",
     // 041 T041f — the camera GEOMETRY (present in tracker pairs, absent in M1).
     "CameraPixelsH", "CameraPixelsV", "CameraDegPerPixel",
     "CameraDetectionRangeM",

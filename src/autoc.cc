@@ -236,8 +236,6 @@ static RabbitSpeedConfig gRabbitSpeedConfig = RabbitSpeedConfig::defaultConfig()
 static int gCurrentGeneration = 0;      // Updated at start of each generation
 static int gTotalGenerations = 1;       // Set from config at startup
 static int gVariationRampStep = 0;      // Set from config at startup (0 = disabled)
-// 043 t5 — validated once at startup (fail-loud), read by the per-gen lexicase lambda.
-static ExcessRotationAxisMode gExcessRotationAxisMode = ExcessRotationAxisMode::Off;
 static float gEvalVariationScaleOverride = -1.0f;  // >=0 = use this instead of computing
 
 /**
@@ -1044,10 +1042,18 @@ static WorkerInit buildWorkerInit() {
     init.fitDistScaleBehind = cfg.fitDistScaleBehind;
     init.fitDistScaleAhead = cfg.fitDistScaleAhead;
     init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+    init.fitCoreRadius = cfg.fitCoreRadius;
+    init.fitApexOffset = cfg.fitApexOffset;
+    init.fitGoalAlong = cfg.fitGoalAlong;
+    init.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
     init.fitStreakThreshold = cfg.fitStreakThreshold;
     init.fitStreakRampSec = cfg.fitStreakRampSec;
     // 041 US4 ablation gates + accel scale (T068's matrix flips these).
     init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;  // 041 P2-2 — SCORE_GRAD_* weighting
+    init.fitStreakDecayRatio = cfg.fitStreakDecayRatio;        // 045 Phase 0d — leaky streak decay
+    init.controlEffortSlewTau = cfg.controlEffortSlewTau;      // 045 Phase 0d — control-effort slew weight
+    init.inavRcExpo = cfg.inavRcExpo;                          // 045 Phase 0d — post-expo physical-rate effort (must match hb1_streamer.xml)
+    init.rabbitSpeedMin = cfg.rabbitSpeedMin;                  // 045 Phase 0d — arc-length crash-padding horizon
     init.enableAccelInputs = cfg.enableAccelInputs;
     init.accelScaleG = cfg.accelScaleG;
     // 041 T038 — M2 direct-perception envelope estimator thresholds.
@@ -1568,6 +1574,11 @@ static void runNNEvolution(
   *logger.info() << "  Elitism: " << cfg.addBestToNewPopulation << endl;
   *logger.info() << "  SelectionMode: " << cfg.selectionMode << endl;
   *logger.info() << "  NNSigmaFloor: " << cfg.nnSigmaFloor << endl;
+  *logger.info() << "  NNWeightDecay: " << cfg.nnWeightDecay << endl;
+  *logger.info() << "  ControlEffortTiebreak: " << (cfg.controlEffortTiebreak ? "true" : "false")
+                 << " (tau_s=" << cfg.controlEffortSlewTau
+                 << ", inavRcExpo=" << cfg.inavRcExpo << ")" << endl;
+  *logger.info() << "  LexicographicElitismBand: " << cfg.lexicographicElitismBand << endl;
 
   // Set global sigma floor for mutation
   nn_sigma_floor = static_cast<float>(cfg.nnSigmaFloor);
@@ -1664,15 +1675,25 @@ static void runNNEvolution(
     threadPool->wait_for_tasks();
     evalSec = secsSince(tGenStart);
 
-    // Find best individual
-    int bestIdx = 0;
+    // Find best individual via lexicographic elitism (score band -> minimum control_effort)
+    int rawBestIdx = 0;
     for (int i = 1; i < popSize; i++) {
-      if (pop.individuals[i].fitness < pop.individuals[bestIdx].fitness) {
-        bestIdx = i;
+      if (pop.individuals[i].fitness < pop.individuals[rawBestIdx].fitness) {
+        rawBestIdx = i;
       }
     }
+    const std::vector<int> rankedElites = nn_rank_elites(pop, cfg.lexicographicElitismBand);
+    int bestIdx = rankedElites.empty() ? rawBestIdx : rankedElites.front();
     pop.best_fitness = pop.individuals[bestIdx].fitness;
     pop.best_index = bestIdx;
+    if (bestIdx != rawBestIdx) {
+      *logger.info() << "#EliteLexPick gen=" << gen
+                     << " rawBest=" << std::fixed << std::setprecision(4) << pop.individuals[rawBestIdx].fitness
+                     << " rawEffort=" << std::setprecision(2) << aggregateControlEffort(pop.individuals[rawBestIdx].scenario_scores)
+                     << " lexBest=" << std::setprecision(4) << pop.individuals[bestIdx].fitness
+                     << " lexEffort=" << std::setprecision(2) << aggregateControlEffort(pop.individuals[bestIdx].scenario_scores)
+                     << endl;
+    }
 
     // Compute population fitness stats
     double sumFitness = 0, minFitness = pop.individuals[0].fitness, maxFitness = pop.individuals[0].fitness;
@@ -1757,13 +1778,20 @@ static void runNNEvolution(
       }
     }
 
-    // Log generation report
-    *logger.info() << "Gen " << gen
-                   << "  Best=" << std::fixed << std::setprecision(2) << minFitness
-                   << "  Avg=" << avgFitness
-                   << "  Worst=" << maxFitness
-                   << "  Sigma=" << pop.individuals[bestIdx].mutation_sigma
-                   << endl;
+    // Log generation report (Best= matches chosen elite & #NNGen best=;
+    // append RawBest= when lexicographic elitism chose an in-band alternative)
+    {
+      std::ostringstream genLine;
+      genLine << "Gen " << gen
+              << "  Best=" << std::fixed << std::setprecision(2) << pop.individuals[bestIdx].fitness
+              << "  Avg=" << avgFitness
+              << "  Worst=" << maxFitness
+              << "  Sigma=" << pop.individuals[bestIdx].mutation_sigma;
+      if (bestIdx != rawBestIdx) {
+        genLine << "  RawBest=" << minFitness;
+      }
+      *logger.info() << genLine.str() << endl;
+    }
 
     // 037 T005 — per-scenario [N] OK/CRASH lines + tracker per-scenario
     // diagnostics DROPPED from the training log (294 lines/gen). The elite
@@ -1785,7 +1813,8 @@ static void runNNEvolution(
     double pctInStreak = 0.0;
     double totalStability = 0.0;
     double totalEnergy = 0.0;
-    double totalCraftRot = 0.0, totalPathRot = 0.0;   // 043 T102
+    double totalControlEffort = 0.0;                   // 045 Phase 0d
+    double totalCraftRot = 0.0, totalPathRot = 0.0;   // 043 T102 diagnostic
     if (!bestScores.empty()) {
       double streakSum = 0.0, totalStrkSteps = 0.0, totalSteps = 0.0;
       for (const auto& sc : bestScores) {
@@ -1794,6 +1823,7 @@ static void runNNEvolution(
         totalSteps += sc.steps_completed;
         totalStability += sc.stability_score;
         totalEnergy += sc.energy_score;
+        totalControlEffort += sc.control_effort;
         totalCraftRot += sc.craft_rotation;
         totalPathRot += sc.path_rotation;
       }
@@ -1806,32 +1836,30 @@ static void runNNEvolution(
     // See specs/028-deeper-rnn/data-model.md and contracts/evolution_log_columns.md.
     const double whh_xh_ratio = compute_synthetic_activation_ratio(pop.individuals[bestIdx]);
     const PopulationBlockStats blockStats = compute_population_block_stats(pop.individuals);
+    const double w_rms = nn_weight_rms(pop.individuals[bestIdx]);
 
     // Per-gen telemetry markers — single source is the .log (data.stc retired, T052).
     *logger.info() << "#NNGen gen=" << gen
-         << " best=" << std::fixed << std::setprecision(6) << minFitness
+         << " best=" << std::fixed << std::setprecision(6) << pop.individuals[bestIdx].fitness
          << " avg=" << avgFitness
          << " worst=" << maxFitness
          << " bestSigma=" << pop.individuals[bestIdx].mutation_sigma
          << " avgMaxStreak=" << std::setprecision(1) << avgMaxStreak
          << " pctInStreak=" << std::setprecision(1) << pctInStreak
          << " stability=" << std::setprecision(2) << totalStability
-         // 041 P2-5 — `energy` is now METRES OF SPECIFIC ENERGY DESTROYED
-         // (Σ max(0, −Ps)·dt summed over scenarios), NOT the pre-041 convex
-         // throttle-command integral. Same column name, different quantity and
-         // different units: it is NOT comparable across the 041 boundary, and
-         // a cross-run plot that mixes the two is comparing throttle effort
-         // with energy waste.
+         // 041 P2-7 + 045 E1a — crash-safe convex throttle-power integral.
          << " energy=" << std::setprecision(2) << totalEnergy
-         // 043 T102 — elite's rotation over the path's demand, summed over scenarios (rad),
-         // and the ratio craft/path (t3 pre-pressure median 4.9×). Reported whether or
-         // not the axis is selecting, so the baseline is visible on every run.
+         // 043 T102 diagnostic — elite's rotation over the path's demand, summed over scenarios (rad),
+         // and the ratio craft/path. Reported on every run as an observational diagnostic.
          << " excessRot=" << std::setprecision(1) << (totalCraftRot - totalPathRot)
          << " rotRatio=" << std::setprecision(2) << (totalPathRot > 1e-9 ? totalCraftRot / totalPathRot : 0.0)
          << " whh_xh_ratio=" << std::setprecision(4) << whh_xh_ratio
          << " w_xh0_cv=" << std::setprecision(4) << blockStats.w_xh0_cv
          << " w_xh1_cv=" << std::setprecision(4) << blockStats.w_xh1_cv
          << " w_hh_cv=" << std::setprecision(4) << blockStats.w_hh_cv
+         // 045 Phase 0d — appended after w_hh_cv so existing NNGEN_RE parsers remain 100% compatible.
+         << " ctrlEffort=" << std::setprecision(2) << totalControlEffort
+         << " w_rms=" << std::setprecision(4) << w_rms
          << std::endl;
 
     // 030 M11.wrap diagnostics — per-gen CrashReason aggregate over the elite's
@@ -1938,6 +1966,8 @@ static void runNNEvolution(
       evoParams.mutation_prob = cfg.swapMutationProbability;   // GP & NN
       evoParams.crossover_alpha = static_cast<float>(cfg.nnCrossoverAlpha); // NN only
       evoParams.elitism_count = cfg.addBestToNewPopulation;    // GP & NN
+      evoParams.elitism_band = cfg.lexicographicElitismBand;   // 045 Phase 0d
+      evoParams.weight_decay = cfg.nnWeightDecay;              // 045 Phase 0d
 
       // Selection strategy (015)
       SelectionMode selMode = parseSelectionMode(cfg.selectionMode);
@@ -1948,18 +1978,18 @@ static void runNNEvolution(
           allScores[i] = pop.individuals[i].scenario_scores;
         }
         // 035 FR-003 — MAD-relative epsilon when LexicaseEpsilonMode=mad,
-        // else the constant 0.5-floor path (bit-reproduces prior runs).
+        // else the constant 0.5-floor path.
         const bool useMadEps = (cfg.lexicaseEpsilonMode == "mad");
         // 038 US3 — add the aux span/closure-prediction lexicase axis when the
         // EnablePredictorHead ablation gate is on (tracker-only; harmless in
         // pathgen where prediction_score is 0 for all candidates).
         const bool includePredAxis = (cfg.enablePredictorHead != 0);
-        // 043 T102/t5 — excess rotation over the path's demand; mode validated at
-        // startup (gExcessRotationAxisMode): t4 = independent, t5+ = conditional.
-        const ExcessRotationAxisMode rotAxisMode = gExcessRotationAxisMode;
-        evoParams.select = [allScores, useMadEps, includePredAxis, rotAxisMode](const NNPopulation&) {
+        // 045 Phase 0d — conditional composite control-effort tie-break inside
+        // every tracking score case.
+        const bool controlEffortTiebreak = cfg.controlEffortTiebreak;
+        evoParams.select = [allScores, useMadEps, includePredAxis, controlEffortTiebreak](const NNPopulation&) {
           return lexicase_select(allScores, static_cast<int>(allScores.size()), useMadEps,
-                                 0.05, includePredAxis, rotAxisMode);
+                                 0.05, includePredAxis, controlEffortTiebreak);
         };
       } else if (selMode == SelectionMode::MINIMAX) {
         // Recompute fitness as minimax for tournament selection
@@ -2422,19 +2452,12 @@ int main(int argc, char** argv)
     *logger.info() << "AeroStandardPath3: " << p3s
                    << " (RandomPathSeedA=" << cfg.randomPathSeedA << ")" << std::endl;
   }
-  // 043 t5 — ExcessRotationAxisMode: required with the axis on, forbidden with it off.
-  // t4 ran "independent" (its as-run ini predates the key and now fails here on
-  // purpose — restate the mode to replay it); t5+ runs "conditional".
-  {
-    if (cfg.enableExcessRotationAxis != 0) {
-      gExcessRotationAxisMode = parseExcessRotationAxisMode(cfg.excessRotationAxisMode);  // throws
-    } else if (!cfg.excessRotationAxisMode.empty()) {
-      throw std::runtime_error("ExcessRotationAxisMode='" + cfg.excessRotationAxisMode +
-                               "' is set but EnableExcessRotationAxis=0 — remove one of them");
-    }
-    *logger.info() << "ExcessRotationAxisMode: "
-                   << excessRotationAxisModeToString(gExcessRotationAxisMode) << std::endl;
-  }
+  // 045 Phase 0d — log control-effort tie-break, elitism band, and L2 weight decay.
+  *logger.info() << "ControlEffortTiebreak: " << (cfg.controlEffortTiebreak ? "true" : "false")
+                 << " (ControlEffortSlewTau=" << cfg.controlEffortSlewTau
+                 << ", InavRcExpo=" << cfg.inavRcExpo
+                 << ", LexicographicElitismBand=" << cfg.lexicographicElitismBand
+                 << ", NNWeightDecay=" << cfg.nnWeightDecay << ")" << std::endl;
   generationPaths = generateSmoothPaths(const_cast<char*>(cfg.generatorMethod.c_str()),
                                         cfg.simNumPathsPerGen,
                                         // 041 P2-3 — radius and HEIGHT are separate bounds now:

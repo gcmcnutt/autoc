@@ -1,0 +1,17 @@
+{
+  "id": "autoc-control-objective",
+  "title": "Control & Objective Architecture",
+  "extractor": {
+    "sources": [
+      ".github/projections/autoc-control-objective/extract.py"
+    ],
+    "command": [
+      "python3",
+      ".github/projections/autoc-control-objective/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure"
+  },
+  "renderer": "graph"
+}

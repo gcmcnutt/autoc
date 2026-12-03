@@ -27,6 +27,9 @@ namespace {
 // expansion. Byte-identical to the prior hand-written reader calls:
 // int / unsigned short → GetInteger, double → GetReal, std::string → Get.
 template <typename T> T readIniField(INIReader& r, const char* key, const T& def);
+template <> bool readIniField<bool>(INIReader& r, const char* key, const bool& def) {
+    return r.GetBoolean("", key, def);
+}
 template <> int readIniField<int>(INIReader& r, const char* key, const int& def) {
     return static_cast<int>(r.GetInteger("", key, def));
 }
@@ -150,6 +153,21 @@ bool simParityConfigValid(int computeLatencyMsec,
            std::isfinite(craftCompassYawSigmaDeg) && craftCompassYawSigmaDeg >= 0.0;
 }
 
+bool phase0dConfigValid(const AutocConfig& cfg) {
+    return std::isfinite(cfg.fitDistScaleBehind) && cfg.fitDistScaleBehind > 0.0 &&
+           std::isfinite(cfg.fitDistScaleAhead) && cfg.fitDistScaleAhead > 0.0 &&
+           std::isfinite(cfg.fitConeAngleDeg) && cfg.fitConeAngleDeg > 0.0 &&
+           std::isfinite(cfg.fitCoreRadius) && cfg.fitCoreRadius >= 0.0 &&
+           std::isfinite(cfg.fitApexOffset) && cfg.fitApexOffset > 0.0 &&
+           std::isfinite(cfg.fitGoalAlong) && cfg.fitGoalAlong <= 0.0 &&
+           std::isfinite(cfg.fitCoreAngleDeg) && cfg.fitCoreAngleDeg >= 0.0 && cfg.fitCoreAngleDeg <= 180.0 &&
+           std::isfinite(cfg.fitStreakDecayRatio) && cfg.fitStreakDecayRatio >= 0.0 &&
+           std::isfinite(cfg.controlEffortSlewTau) && cfg.controlEffortSlewTau >= 0.0 &&
+           std::isfinite(cfg.inavRcExpo) && cfg.inavRcExpo >= 0.0 && cfg.inavRcExpo <= 100.0 &&
+           std::isfinite(cfg.lexicographicElitismBand) && cfg.lexicographicElitismBand >= 0.0 && cfg.lexicographicElitismBand <= 1.0 &&
+           std::isfinite(cfg.nnWeightDecay) && cfg.nnWeightDecay >= 0.0 && cfg.nnWeightDecay < 1.0;
+}
+
 void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
     if (initialized) {
         return;
@@ -242,6 +260,25 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << ", CraftGyroBiasSigmaDps=" << config->craftGyroBiasSigmaDps
             << ", CraftCompassYawSigmaDeg=" << config->craftCompassYawSigmaDeg
             << " (all sigmas must be finite >= 0)." << std::endl;
+        exit(1);
+    }
+
+    // === 045 Phase 0d — objective / effort / elitism / weight-decay =======
+    if (!phase0dConfigValid(*config)) {
+        out << "FATAL ERROR: Invalid 045 Phase 0d parameters: "
+            << "FitDistScaleBehind=" << config->fitDistScaleBehind << " (> 0)"
+            << ", FitDistScaleAhead=" << config->fitDistScaleAhead << " (> 0)"
+            << ", FitConeAngleDeg=" << config->fitConeAngleDeg << " (> 0)"
+            << ", FitCoreRadius=" << config->fitCoreRadius
+            << ", FitApexOffset=" << config->fitApexOffset << " (must be > 0)"
+            << ", FitGoalAlong=" << config->fitGoalAlong << " (must be <= 0)"
+            << ", FitCoreAngleDeg=" << config->fitCoreAngleDeg << " (must be in [0, 180])"
+            << ", FitStreakDecayRatio=" << config->fitStreakDecayRatio
+            << ", ControlEffortSlewTau=" << config->controlEffortSlewTau
+            << ", InavRcExpo=" << config->inavRcExpo << " (must be in [0, 100])"
+            << ", LexicographicElitismBand=" << config->lexicographicElitismBand << " (must be in [0, 1])"
+            << ", NNWeightDecay=" << config->nnWeightDecay << " (must be in [0, 1))."
+            << std::endl;
         exit(1);
     }
 

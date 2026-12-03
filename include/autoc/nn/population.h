@@ -39,8 +39,23 @@ inline void nn_init_population(NNPopulation& pop,
 // Arithmetic crossover (BLX-alpha blend)
 NNGenome nn_arithmetic_crossover(const NNGenome& parent1, const NNGenome& parent2, float alpha);
 
-// Gaussian mutation with self-adaptive sigma
-void nn_gaussian_mutation(NNGenome& genome);
+// Gaussian mutation with self-adaptive sigma and optional mild L2 weight decay.
+// w_i <- (1 - weight_decay) * w_i + N(0, sigma^2). Applied to mutated offspring
+// ONLY (never on elite clones).
+void nn_gaussian_mutation(NNGenome& genome, double weight_decay = 0.0);
+
+// 045 Phase 0d — RMS of all genome weights (logged as w_rms in #NNGen).
+double nn_weight_rms(const NNGenome& genome);
+
+// 045 Phase 0d — lexicographic elitism ranking.
+// Returns population indices sorted best-elite-first:
+//   - Prefers zero-crash individuals if any exist (when scenario_scores are populated).
+//   - Finds best_raw_score (most negative = best) in the top crash tier.
+//   - Forms candidate band: fitness <= best_raw_score + elitism_band * |best_raw_score|.
+//   - Ranks candidates inside the band by minimum aggregate ScenarioScore::control_effort
+//     (tie-breaking on lower fitness, then index).
+// When elitism_band <= 0.0 or all scenario_scores are empty, reduces to pure fitness sort.
+std::vector<int> nn_rank_elites(const NNPopulation& pop, double elitism_band = 0.0);
 
 // Sigma floor: minimum mutation sigma (0 = disabled). Set from config.
 extern float nn_sigma_floor;
@@ -58,7 +73,9 @@ struct NNEvolveParams {
     double creation_prob;        // GP & NN: CreationProbability (0-100)
     double mutation_prob;        // GP & NN: SwapMutationProbability (0-100)
     float crossover_alpha;       // NN only: NNCrossoverAlpha (-1 = random blend)
-    int elitism_count;           // GP & NN: AddBestToNewPopulation
+    int elitism_count = 1;       // GP & NN: AddBestToNewPopulation
+    double elitism_band = 0.0;   // 045 Phase 0d: LexicographicElitismBand (e.g. 0.005 = 0.5%)
+    double weight_decay = 0.0;   // 045 Phase 0d: NNWeightDecay (e.g. 0.003; mutated offspring only)
     SelectionFn select;          // Selection function (default: tournament on scalar fitness)
 };
 

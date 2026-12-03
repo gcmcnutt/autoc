@@ -20,12 +20,20 @@ struct EvalResults;
 // (which reads ConfigManager) and the crrcsim worker (which only has WorkerInit)
 // run the EXACT same computeSingleScenarioScore() implementation.
 struct ScoringParams {
-    double fitDistScaleBehind = 7.0;
-    double fitDistScaleAhead = 0.5;
+    double fitDistScaleBehind = 5.0;
+    double fitDistScaleAhead = 2.0;
     double fitConeAngleDeg = 45.0;
+    double fitCoreRadius = 0.0;
+    double fitApexOffset = 0.5;
+    double fitGoalAlong = -3.0;
+    double fitCoreAngleDeg = 0.0;
     double fitStreakThreshold = 0.5;
     double fitStreakRampSec = 5.0;
     double fitStreakMultiplierMax = 5.0;
+    double fitStreakDecayRatio = 4.0;
+    double controlEffortSlewTau = 2.0;
+    double inavRcExpo = 65.0;
+    double rabbitSpeedMin = 8.0;
     autoc::eval::FlightArena flightArena;
 
     static ScoringParams fromWorkerInit(const WorkerInit& init) {
@@ -33,13 +41,41 @@ struct ScoringParams {
         p.fitDistScaleBehind = init.fitDistScaleBehind;
         p.fitDistScaleAhead = init.fitDistScaleAhead;
         p.fitConeAngleDeg = init.fitConeAngleDeg;
+        p.fitCoreRadius = init.fitCoreRadius;
+        p.fitApexOffset = init.fitApexOffset;
+        p.fitGoalAlong = init.fitGoalAlong;
+        p.fitCoreAngleDeg = init.fitCoreAngleDeg;
         p.fitStreakThreshold = init.fitStreakThreshold;
         p.fitStreakRampSec = init.fitStreakRampSec;
         p.fitStreakMultiplierMax = init.fitStreakMultiplierMax;
+        p.fitStreakDecayRatio = init.fitStreakDecayRatio;
+        p.controlEffortSlewTau = init.controlEffortSlewTau;
+        p.inavRcExpo = init.inavRcExpo;
+        p.rabbitSpeedMin = init.rabbitSpeedMin;
         p.flightArena = init.flightArena;
         return p;
     }
 };
+
+// 045 Phase 0d — per-tick composite control effort in post-expo physical rate
+// y(u) = applyInavRcExpo(u, rcExpo) (Option A + throttle chatter):
+//   e_t = (y_pt^2 + y_rl^2) + tau_s^2 * (dy_pt^2 + dy_rl^2 + du_th^2).
+// Pure + inline so unit tests and computeSingleScenarioScore share one source of truth.
+inline gp_fitness controlEffortStep(double y_pt, double y_rl,
+                                    double dy_pt, double dy_rl, double du_th,
+                                    double tau_s) {
+    const double tau_s_sq = tau_s * tau_s;
+    return static_cast<gp_fitness>(
+        (y_pt * y_pt + y_rl * y_rl)
+        + tau_s_sq * (dy_pt * dy_pt + dy_rl * dy_rl + du_th * du_th));
+}
+
+// Worst-case per-tick effort for crash padding: since applyInavRcExpo(±1, e) == ±1,
+// |y_pt|=|y_rl|=1 and |dy_pt|=|dy_rl|=|du_th|=2 ->
+// (1^2 + 1^2) + tau_s^2 * (2^2 + 2^2 + 2^2) = 2 + 12 * tau_s^2 (= 50.0 at tau_s=2.0).
+inline gp_fitness controlEffortWorstPerTick(double tau_s) {
+    return static_cast<gp_fitness>(2.0 + 12.0 * tau_s * tau_s);
+}
 
 // 035 FR-001b/R1 -- per-tick convex throttle energy. out_th in [-1,1] (tanh NN
 // output) maps to a [0,1] throttle fraction. 037 (2026-06-09): curve is thr^2.5
@@ -76,3 +112,6 @@ gp_fitness computeSpanPredictionError(const std::vector<EvalTick>& ticks);
 
 // Aggregate: sum of per-scenario scores (already negated, lower is better).
 double aggregateRawFitness(const std::vector<ScenarioScore>& scores);
+
+// Aggregate: sum of per-scenario composite control effort (>= 0, lower is better).
+double aggregateControlEffort(const std::vector<ScenarioScore>& scores);

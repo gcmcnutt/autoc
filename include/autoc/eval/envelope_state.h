@@ -35,7 +35,11 @@ namespace eval {
 // for the same reason: unreset state leaks between scenarios and breaks the
 // bitwise gate.
 struct EnvelopeState {
-    // Consecutive milliseconds at or above the envelope condition.
+    // Locked Phase 0d defaults (specs/045-m2-tracking/plan.md § Revision 2026-12-03).
+    static constexpr double kDefaultRampSec = 5.0;
+    static constexpr double kDefaultStreakDecayRatio = 4.0;
+
+    // Leaky millisecond accumulator clamped to [0, ramp_sec * 1000].
     double accum_msec = 0.0;
     // This tick's flag, as an input-ready 0/1.
     bool in_envelope = false;
@@ -45,18 +49,27 @@ struct EnvelopeState {
         in_envelope = false;
     }
 
-    // Advance from this tick's flag.
+    // Advance from this tick's flag using cadence-invariant asymmetric leaky decay
+    // (045 Phase 0d, Revision 2026-12-03):
+    //   Inside:  accum_msec = min(accum_msec + tick_msec, ramp_msec)
+    //   Outside: accum_msec = max(0.0, accum_msec - streak_decay_ratio * tick_msec)
     //
-    // ⚠️ Resets on ENVELOPE EXIT ONLY (research.md R2) — not on regime change,
-    // not on visibility loss. This matches the reward's own reset condition
-    // (`fitness_computer.cc:60-64`), which is what makes ENVELOPE_SECS a
-    // faithful proxy for the streak multiplier rather than a lookalike.
-    void advance(bool inside, double tick_msec) {
+    // Matches FitnessComputer::applyStreak step-for-step at 50 ms ticks while
+    // remaining invariant across control cadences (25/50/100 ms).
+    void advance(bool inside, double tick_msec,
+                 double ramp_sec = kDefaultRampSec,
+                 double streak_decay_ratio = kDefaultStreakDecayRatio) {
         in_envelope = inside;
+        const double ramp_msec = (ramp_sec > 0.0) ? (ramp_sec * 1000.0) : 0.0;
         if (inside) {
-            accum_msec += tick_msec;
+            if (ramp_msec > 0.0) {
+                accum_msec = std::min(accum_msec + tick_msec, ramp_msec);
+            } else {
+                accum_msec = 0.0;
+            }
         } else {
-            accum_msec = 0.0;
+            const double decay = std::max(0.0, streak_decay_ratio);
+            accum_msec = std::max(0.0, accum_msec - decay * tick_msec);
         }
     }
 

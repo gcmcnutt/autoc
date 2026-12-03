@@ -1,7 +1,7 @@
 # Implementation Plan: 045 — M1 Platform Cleanup, Sim-Real Parity, Safety & Fresh M1 Baseline
 
-**Branch**: `045-m2-tracking` | **Date**: 2026-11-11 *(rescoped 2026-11-30)* | **Spec**: [spec.md](spec.md)
-**Input**: [spec.md](spec.md) (governs), [`coordinate-audit.md`](coordinate-audit.md), [README.md](README.md), [research.md](research.md), [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md)
+**Branch**: `045-m2-tracking` | **Date**: 2026-11-11 *(rescoped 2026-11-30; updated 2026-12-03 Phase 0d)* | **Spec**: [spec.md](spec.md)
+**Input**: [spec.md](spec.md) (governs), [`coordinate-audit.md`](coordinate-audit.md), [`t2-m1-postmortem.md`](t2-m1-postmortem.md), [README.md](README.md), [research.md](research.md), [`../046-m2-tracking/README.md`](../046-m2-tracking/README.md)
 
 ## Summary
 
@@ -18,6 +18,112 @@ Research changed the picture in five places:
   protocol with no recovery (R2). *(Measured & fixed in US2 via QSPI spurious-BUSY bypass + BLE v2 windowed streaming.)*
 - The MANUAL switch is on an **overridden channel**. The pilot escape is the RC9 override switch, not MANUAL (R8).
 - The committed logs cannot show mount resonances; they are aliased at 240 Hz (R7).
+
+### Revision 2026-12-03 — Phase 0d Objective & Control-Interface Cleanup Plan *(pre-`045-t3`, spec § Clarifications 2026-12-03 governs)*
+
+**Context:** Following [`t2-m1-postmortem.md`](t2-m1-postmortem.md), `autoc-045-t2-m1` was stopped cleanly at Gen 367/800 after converging into open-loop elevon-`smix` PWM rail-slamming (`pt_cap = 88.5%`, `rl_flips = 10.5/s`, `ac_rl = -0.05`, `smixClip = 97.3%`, INAV `aP_pitch < 0.05` on `95.6%` of ticks). Phase 0d aligns the action interface, primary scoring surface, secondary effort tie-break, selection hygiene, and ES weight regularization cleanly before launching `045-t3`.
+
+**Design stance (operator 2026-12-03, Constitution III):** Prefer clean, direct, un-hacked algorithmic designs — use honest dedicated field/key names and remove obsolete/dead shims rather than shoehorning new semantics into legacy fields — while keeping wire/file contracts minimal where they do not need to change (zero INAV C code change, zero flight log v7 record change, zero `.dmp` v6 schema break).
+
+#### 1. Exact Mathematical Formulas & Locked Defaults *(Operator Approved 2026-12-03)*
+
+1. **Action Interface — INAV Native `rc_expo` (`include/autoc/control/inav_fw_rate.h`):**
+   - Verified verbatim against `~/inav/src/main/fc/rc_curves.c:56-60` (`rcLookup`) and `fc_core.c:397-399`:
+     $$\text{rcLookup}(s, \text{expo}) = \operatorname{lrintf}\!\left(\frac{(2500 + \text{expo}\cdot(\text{tmpf}^2 - 25))\cdot\text{tmpf}}{25}\right), \quad \text{tmpf} = \frac{s}{100},\; s \in [-500, 500]$$
+     For normalized stick/NN command $x = s / 500 \in [-1, +1]$ and $e = \text{rc\_expo}/100 \in [0, 1]$:
+     $$y(x) = x\cdot\big((1 - e) + e\,x^2\big), \qquad \omega_{\text{target}} = y(x)\cdot\text{maxRate}$$
+   - **Locked value (2026-12-03):** **`rc_expo = 65`** ($e = 0.65$) on `control_profile 1` (shared across roll and pitch, matching INAV's single `stabilized.rcExpo8` applied to both `ROLL` and `PITCH` in `fc_core.c:397-398`).
+     - $|x| = 0.30 \to y = 0.123 \implies a_P = \exp(-17.33\,y^2) = \mathbf{0.771}$ (vs `0.210` at `expo=0`).
+     - $|x| = 0.50 \to y = 0.256 \implies a_P = \mathbf{0.320}$ (vs `0.013` at `expo=0` — **25× stronger 2 kHz P/D stabilization**).
+     - $|x| = 0.70 \to y = 0.468 \implies 112^\circ/\text{s}$ pitch / $168^\circ/\text{s}$ roll.
+     - $|x| = 1.00 \to y = 1.000 \implies$ full `±240 °/s` pitch / `±360 °/s` roll authority preserved.
+   - **Pilot MANUAL untouched:** `MANUAL_MODE` reads `manual_rc_expo` (`0` in `xiao/inav-hb1.cfg:1920`), strictly independent of `rc_expo` (`fc_core.c:397-398`).
+   - Modeled in `InavFwRateGains::rcExpo` via pure `applyInavRcExpo(command, rcExpo)`, loaded as an explicit required XML attribute `rcExpo="65"` on `<roll>` and `<pitch>` in `crrcsim/models/hb1_streamer.xml` (Constitution VII — no silent fallback).
+
+2. **Primary Objective — Unified M1 + M2 Surface 2 (`S2B` Smooth Dome, 3 m Behind Target/Rabbit; `S2A` via `.ini`) (`src/eval/fitness_computer.cc`):**
+   - Given target/rabbit position $\mathbf{r}$, unit path tangent $\mathbf{t}$, aircraft offset $\mathbf{p} = \mathbf{x} - \mathbf{r}$:
+     $$a = \mathbf{p}\cdot\mathbf{t}, \qquad \boldsymbol{\ell} = \mathbf{p} - a\,\mathbf{t}, \qquad \ell = \|\boldsymbol{\ell}\| \ge 0, \qquad a_{\text{rel}} = a - a_{\text{goal}}, \qquad d_g = \sqrt{a_{\text{rel}}^2 + \ell^2}$$
+   - Three continuous, bounded excess terms centered on the goal point $\mathbf{r} + a_{\text{goal}}\mathbf{t}$ with cone apex offset $+a_{\text{apex}}$ ahead of $\mathbf{r}$:
+     $$r_{\text{eff}} = \max(0,\; d_g - d_{\text{core}})$$
+     $$a_{\text{ahead}} = \max(0,\; a_{\text{rel}} - d_{\text{core}})$$
+     $$z_a = a_{\text{apex}} + \max(0,\; -a), \qquad \theta = \operatorname{atan2}(\ell,\; z_a), \qquad \theta_{\text{eff}} = \max(0,\; \theta - \theta_{\text{core}})$$
+   - Step score:
+     $$s(a, \ell) = \frac{1}{D}, \qquad D = 1 + \left(\frac{r_{\text{eff}}}{S_{\text{behind}}}\right)^2 + \left(\frac{a_{\text{ahead}}}{S_{\text{ahead}}}\right)^2 + \left(\frac{\theta_{\text{eff}}}{C}\right)^2$$
+   - **Locked `S2B` defaults (2026-12-03):** **$a_{\text{goal}} = -3.0\text{ m}$** (`FitGoalAlong`), **$S_{\text{behind}} = 5.0\text{ m}$** (`FitDistScaleBehind`), **$S_{\text{ahead}} = 2.0\text{ m}$** (`FitDistScaleAhead`), **$C = 45^\circ$** (`FitConeAngleDeg`), **$a_{\text{apex}} = 0.5\text{ m}$** (`FitApexOffset`), **$d_{\text{core}} = 0.0\text{ m}$** (`FitCoreRadius`), **$\theta_{\text{core}} = 0.0^\circ$** (`FitCoreAngleDeg`). Switching to **`S2A`** flat-ball mode (`d_core = 1.0`, `θ_core = 15°`, `S_behind = 4.5`, `S_ahead = 1.0`, `C = 30°`) is a pure `.ini` edit with zero code changes. Tracker `.ini`s set `TrailDistance = 0.0` (so `FitGoalAlong = -3.0` owns the 3 m behind-target peak with zero double-offset, while `inputdev_autoc` spawns chase at `1.5 × (trailDistance + max(0, -fitGoalAlong)) = 4.5 m` behind target).
+   - **Verified properties at locked `S2B` values:**
+     - Goal peak $(-3.0, 0)$: $s = \mathbf{1.000}$, $\nabla s = \mathbf{0}$.
+     - Crash-hull clearance $(-1.0, 0)$: $s \approx \mathbf{0.463} < 0.50$ (`S2A`: $0.488 < 0.50$); target origin $(0, 0)$: $s \approx \mathbf{0.277}$; ahead $(+1.0, 0)$: $s \approx \mathbf{0.177}$ (smooth across $a = 0$, no 80% cliff).
+     - Gravity-fix check at $\ell = 5.0\text{ m}$: $s(-3, 5) \approx \mathbf{0.286} < 0.50$, $s(-6, 5) \approx \mathbf{0.327} < 0.50$.
+     - Outer funnel behind peak: $s(-6, 0) \approx \mathbf{0.735}$, $s(-10, 0) \approx \mathbf{0.338}$; strictly bounded gradient $\max\|\nabla s\| < \mathbf{0.40\text{ /m}}$ everywhere.
+   - **Exact closed-form `scoreGradientWorld(offset, tangent)`:** Because $z_a \ge a_{\text{apex}} > 0$ everywhere in $\mathbb{R}^3$, $\|\nabla\theta\| = 1/\sqrt{\ell^2 + z_a^2} \le 1/a_{\text{apex}}$ (zero `1/d` cusp singularity anywhere):
+     $$\nabla D = \frac{2 r_{\text{eff}}}{S_{\text{behind}}^2}\,\frac{\mathbf{p} - a_{\text{goal}}\mathbf{t}}{d_g} + \frac{2 a_{\text{ahead}}}{S_{\text{ahead}}^2}\,\mathbf{t} + \frac{2 \theta_{\text{eff}}}{C^2}\,\nabla\theta, \qquad \nabla\theta = \frac{z_a}{\ell^2 + z_a^2}\,\hat{\mathbf{e}}_\ell + \mathbf{1}_{a<0}\,\frac{\ell}{\ell^2 + z_a^2}\,\mathbf{t}, \qquad \nabla s = -\frac{1}{D^2}\nabla D$$
+
+3. **Asymmetric Leaky Streak (`src/eval/fitness_computer.cc` + `include/autoc/eval/envelope_state.h`):**
+   - Replace hard `streakCount_ = 0` reset with continuous leaky level `streakLevel_ ∈ [0, streakStepsToMax]` (and wall-clock ms equivalent in `EnvelopeState::accum_msec ∈ [0, ramp_msec]` so `SCORE_GRAD_*` weighting stays cadence-invariant and identical on `crrcsim` and `xiao`):
+     - Inside (`stepPoints >= FitStreakThreshold`): `streakLevel_ = min(streakLevel_ + 1.0, streakStepsToMax)` (`accum_msec = min(accum_msec + tick_msec, ramp_msec)`).
+     - Outside (`stepPoints < FitStreakThreshold`): `streakLevel_ = max(0.0, streakLevel_ - FitStreakDecayRatio)` (`accum_msec = max(0.0, accum_msec - FitStreakDecayRatio * tick_msec)`).
+   - Multiplier formula unchanged: $M_t = 1 + (M_{\max} - 1)\cdot(\text{streakLevel}_t / \text{streakStepsToMax}) \in [1, 5]$.
+   - **Locked value (2026-12-03):** **`FitStreakDecayRatio = 4.0`** (`+1/tick` inside, `-4/tick` outside at 20 Hz, `100`-tick / 5 s ramp): a single 50 ms graze drops `100 → 96` (`M: 5.0 → 4.84`, ~`0.16` pts instead of a 76-pt cliff), while `1.25 s` outside drains a full 5.0 s streak cleanly.
+
+4. **Secondary Control-Effort Metric (`#3`), Selection Hygiene & L2 Weight Decay *(locked 2026-12-03)*:**
+   - **Composite Control Effort (`ScenarioScore::control_effort`, RPC-only, replacing `excess_rotation` in the conditional tie-break while keeping `excess_rotation`/`rotRatio` logged in `#NNGen`):**
+     - **Locked formula (Option A + throttle chatter `Δu_th²`):**
+       $$e_t = \big(u_{\text{pt},t}^2 + u_{\text{rl},t}^2\big) + \tau_s^2\big((\Delta u_{\text{pt},t})^2 + (\Delta u_{\text{rl},t})^2 + (\Delta u_{\text{th},t})^2\big), \qquad \tau_s = 2.0 \;(\tau_s^2 = 4.0)$$
+       *(Throttle chatter `Δu_th²` explicitly added per operator 2026-12-03 so dither cannot migrate onto throttle; steady throttle magnitude remains priced by standalone `energy_score`.)*
+       Nyquist pitch/roll rail flip ($|u|=1, |\Delta u|=2$) costs `18.0/tick` (and full 3-axis bang-bang chatter up to `50.0/tick`) vs calm tracking ($|u|=0.25, |\Delta u|=0.05$) costing `~0.07/tick` (>250× ratio).
+     - **Crash-safe aggregation:** For crashed scenarios, pad uncompleted ticks `(steps_total - steps_completed)` at worst-case per-tick effort (`50.0/tick`, i.e. `1^2 + 1^2 + 4·(2^2 + 2^2 + 2^2)`, cadence-scaled identically to active ticks) so a 10-tick crasher never outranks a 300-tick flyer.
+     - **All-attitude safety:** Inverted level flight commands $u_{\text{pt}} \approx 0, u_{\text{rl}} \approx 0, \Delta u \approx 0 \implies e_t \approx 0$. Smooth Split-S, loops, and rolls stay unblocked because primary tracking survival always filters candidates before the conditional tie-break runs.
+   - **Selection Hygiene (`src/eval/fitness_decomposition.cc`, `src/eval/selection.cc`, `src/nn/population.cc`, `src/autoc.cc`):**
+     - **Crash-safe `energy_score` (Locked — E1a):** Pad missing ticks `(steps_total - steps_completed)` on crashed scenarios with full-throttle energy (`1.0^{2.5}\cdot\text{kCadenceTickScale}` per missed tick), keeping `energy_score` as its standalone throttle-efficiency axis while closing the early-crasher Case #1 exploit.
+     - **Lexicographic Elitism (Locked — `0.5%` band):** Replace raw `sum(score)` sorting in `nn_evolve_generation` (`src/nn/population.cc:128-141`) and `bestIdx` selection (`src/autoc.cc:1668-1675`) with lexicographic elite selection: among individuals within **`0.5%` of `|best_raw_score|`** (preferring zero-crash), pick minimum aggregate `control_effort`. Log both raw-best and lexicographic elite delta if they differ.
+     - **Clean up obsolete tie-break naming:** Give the conditional tie-break a clean config/API surface (`ControlEffortTiebreak` / `ScenarioScore::control_effort`) rather than overloading `EnableExcessRotationAxis` / `excess_rotation`; retire unused `ExcessRotationAxisMode::Independent` / dead `stability_score` baggage cleanly (Constitution III).
+   - **Mild L2 Weight Decay (`src/nn/population.cc:77-95`, `autoc.ini`):**
+     - **Locked value (2026-12-03):** **`NNWeightDecay = 0.003`** (applied in `nn_gaussian_mutation` only, never on elite clones):
+       $$w_i \leftarrow (1 - \lambda)\,w_i + \mathcal{N}(0, \sigma^2)$$
+     - Equilibrium random-walk RMS $\approx \sigma / \sqrt{2\lambda} \approx 0.65\text{–}1.29$ for $\sigma \in [0.05, 0.10]$, preventing ~5× Xavier `tanh`-relay inflation while preserving nonlinear expressiveness. Log elite `w_rms` in `#NNGen`.
+
+#### 2. Exact Files Touched & Contract Verification
+
+| Surface | Files | Contract / Compatibility Impact |
+|---|---|---|
+| **INAV firmware (`~/inav`)** | **NONE** (0 C files touched) | Zero firmware rebuild/flash risk. Pure CLI config `set rc_expo = 65` on `control_profile 1` (`manual_rc_expo = 0` untouched). |
+| **INAV configs** | `xiao/inav-hb1.cfg`, `xiao/inav-bench.cfg` (applied via `inav_cli_apply.py` + verified in `T110`) | `control_profile 1`: `set rc_expo = 65`; `manual_rc_expo = 0` verified unchanged. |
+| **CRRCSim ACRO** | `include/autoc/control/inav_fw_rate.h`, `crrcsim/src/mod_cntrl/cntrl_inavfwrate/cntrl_inavfwrate.cpp`, `crrcsim/models/hb1_streamer.xml` | Adds `applyInavRcExpo` + required XML `rcExpo` attribute. Bit-for-bit vs `rc_curves.c:56-60`. |
+| **Shared Objective & `SCORE_GRAD`** | `include/autoc/eval/fitness_computer.h`, `src/eval/fitness_computer.cc`, `include/autoc/eval/envelope_state.h`, `include/autoc/eval/cone_constants.h`, `tools/nn2cpp.cc`, `crrcsim/src/mod_inputdev/inputdev_autoc/inputdev_autoc.cpp` | `xiao/platformio.ini:38,66` compiles `src/eval/fitness_computer.cc` directly; extending `ConeConstants` + `nn2cpp` + 1 call site in `xiao/src/msplink.cpp:531-569` keeps sim & flight `SCORE_GRAD_*` bit-identical. **Zero flight log v7 (`flight_log_format.h`) binary format break.** |
+| **Xiao firmware** | `xiao/src/msplink.cpp` *(1 call site only: lines 531–569 `FitnessComputer` + `score_envelope.advance`)* | **Zero Xiao change for `rc_expo`**; single shared-header sync for new `ConeConstants` / leaky `EnvelopeState` so flight `SCORE_GRAD_*` matches sim. |
+| **Scorer, Selection, ES & Config** | `include/autoc/rpc/protocol.h` (`WorkerInit` & `ScenarioScore` — RPC-only), `include/autoc/eval/fitness_decomposition.h`, `src/eval/fitness_decomposition.cc`, `include/autoc/eval/selection.h`, `src/eval/selection.cc`, `include/autoc/nn/population.h`, `src/nn/population.cc`, `src/autoc.cc`, `include/autoc/util/config.h`, `src/util/config.cc`, all 8 `autoc*.ini` | **Zero `.dmp` v6 schema break** (`EvalResults::kSchemaVersion = 6` does not serialize `ScenarioScore` or `WorkerInit`; cached `044-t1`/`045-t2` dmps stay 100% readable). |
+| **Unit / Contract Tests** | `tests/inav_fw_rate_tests.cc`, `tests/fitness_computer_tests.cc`, `tests/envelope_accel_inputs_tests.cc`, `tests/fitness_decomposition_tests.cc`, `tests/selection_tests.cc` (or existing lexicase test), `tests/ini_pair_consistency_tests.cc` | Mars Climate Orbiter tests for `rc_expo`, flat-top `SCORE_GRAD`, leaky streak, all 3 exploits, all-attitude safety, and `.ini` consistency. |
+
+#### 3. Ordered Implementation & Verification Steps
+
+1. **Step 1 — Action Interface (`rc_expo`) + Mars Climate Orbiter Test:**
+   - Implement `applyInavRcExpo` in `include/autoc/control/inav_fw_rate.h`, wire `rcExpo` in `Cntrl_InavFwRate::readAxis` (`cntrl_inavfwrate.cpp`), and set `rcExpo="65"` on `<roll>` and `<pitch>` in `crrcsim/models/hb1_streamer.xml`.
+   - Add Mars Climate Orbiter unit tests in `tests/inav_fw_rate_tests.cc` asserting exact agreement with INAV `rc_curves.c:56-60` (`rcLookup`) across `x ∈ [-1, +1]`, `expo ∈ {0, 50, 65, 70}`, symmetry `y(-x) = -y(x)`, full-throw invariance `y(±1) = ±1`, and `aP(y(0.5)) ≈ 0.320`.
+2. **Step 2 — Flat-Top Flight Tube + Offset Apex + Leaky Streak + `SCORE_GRAD` Tests & Xiao Compile:**
+   - Update `FitnessComputer` (`fitness_computer.{h,cc}`), `EnvelopeState` (`envelope_state.h`), `ConeConstants` (`cone_constants.h`), `tools/nn2cpp.cc`, `ScoringParams` / `WorkerInit` (`fitness_decomposition.h`, `protocol.h`), `config.{h,cc}`, `inputdev_autoc.cpp`, and the 1 call site in `xiao/src/msplink.cpp:531-569`.
+   - Add unit tests verifying: `s ≡ 1.0` and `∇s ≡ 0` throughout the flat core; continuity across `a = 0` (no 80% cliff); bounded `‖∇s‖` everywhere (no `1/d` cusp); numerical finite-difference match of `scoreGradientWorld`; 022 gravity-fix property; leaky streak single-graze (`-4/100`) vs sustained-exit (`1.25 s → 0`) and cadence invariance across `FitnessComputer` & `EnvelopeState`.
+   - Verify Xiao builds clean (`pio run -e xiaoblesense_arduinocore_mbed -d xiao`).
+3. **Step 3 — Composite Control Effort + Selection Hygiene + `NNWeightDecay` + Exploit & All-Attitude Tests:**
+   - Implement crash-safe `ScenarioScore::control_effort` in `computeSingleScenarioScore()` (`fitness_decomposition.cc`), wire it into the conditional lexicase tie-break (`selection.{h,cc}`), close the early-crasher `energy_score` exploit, align elitism (`population.{h,cc}`, `autoc.cc`) with the lexicographic tie-break, add `NNWeightDecay` to `nn_gaussian_mutation` + `w_rms` to `#NNGen`, and sync all 8 `autoc*.ini` files.
+   - Add automated tests proving all 3 exploits are closed (Nyquist roll dithering / `smix` rail-slamming loses tie-break; early crasher cannot win `energy_score` Case #1; lexicographic elitism picks calm flyer within score band over violent outlier), plus all-attitude checks (inverted level = `0` effort; smooth Split-S/loop beats non-tracking passive flyer), plus `NNWeightDecay` bounded RMS and `ini_pair_consistency_tests`.
+4. **Step 4 — Clean Build, `ctest`, Xiao Compile & Pre-Bake Diagnostic Smoke Gate (G1c):**
+   - Operator runs clean `bash scripts/rebuild-perf.sh`, `cd build && ctest --output-on-failure`, and `pio run -d xiao`, plus bitwise train-vs-eval parity check.
+   - Run a **150–200 gen diagnostic smoke** (`scripts/train.sh`) and evaluate against SC-008a (`pt_cap < 5%`, `rl_flips < 7/s`, `ac_rl > +0.3`, `smixClip < 10%`, median `aP_pitch > 0.30`, `dist_mean ≤ 7–8 m`, `0/294` crashes, clean tracking on `p2`/`p4`/`p3`/`p5`).
+5. **Step 5 — Smoke Review → 800-Gen `045-t3` Bake + Article 1 Bench Verification (`T110`):**
+   - Review smoke diagnostic plots & metrics side-by-side against `044-t1` and `045-t2`.
+   - Once G1c passes, launch the full **800-gen `045-t3` bake**, update `xiao/inav-hb1.cfg` (`rc_expo = 65`, `manual_rc_expo = 0`), apply to Article 1 via `inav_cli_apply.py`, and verify both the ACRO expo curve and linear pilot MANUAL stick response on the bench in `T110` before flight.
+
+#### 4. Locked Design Knobs (Operator Approved 2026-12-03)
+
+| # | Knob | Locked Value | Notes & Enforcement |
+|---|---|---|---|
+| **1** | **INAV `rc_expo`** *(roll & pitch shared on `control_profile 1`)* | **`65`** (`|u|=0.5 → 0.256`, `aP=0.32`; `manual_rc_expo = 0` untouched) | Required XML `rcExpo="65"` in `hb1_streamer.xml`; bit-exact `applyInavRcExpo` vs `rc_curves.c:56-60` (`T117`); applied to Article 1 & bench-verified (`T122`/`T110`). Pilot MANUAL stays 100% linear. |
+| **2** | **Unified M1 + M2 Surface 2 (`S2B`)** (`FitGoalAlong`, `FitDistScaleBehind`, `FitDistScaleAhead`, `FitConeAngleDeg`, `FitApexOffset`, `FitCoreRadius`, `FitCoreAngleDeg`) | **`a_goal = -3.0 m`**, **`S_b = 5.0 m`**, **`S_a = 2.0 m`**, **`C = 45°`**, **`a_apex = 0.5 m`**, **`d_core = 0.0 m`**, **`θ_core = 0.0°`** *(configurable to `S2A` via `.ini` only)* | Shared `fitness_computer.{h,cc}` / `cone_constants.h` / `nn2cpp.cc` / `xiao/src/msplink.cpp` (`T118`); peak at `(-3, 0)`, crash-hull clear (`s(-1, 0) = 0.463 < 0.50`), `max ‖∇s‖ < 0.40 /m`, `TrailDistance = 0.0` in tracker `.ini`s. |
+| **3** | **Leaky Streak Decay Ratio** (`FitStreakDecayRatio`) | **`4.0`** (`+1` in / `-4` out; `1.25 s` drains 5 s streak) | Shared `FitnessComputer::applyStreak` & `EnvelopeState::advance` (`T118`); single 50 ms graze costs `-4/100` instead of a 76-pt guillotine. |
+| **4** | **Composite Control-Effort Formula** (`ScenarioScore::control_effort`) | **Option A + throttle chatter (post-expo `y`):** `y_pt² + y_rl² + τ_s²·(Δy_pt² + Δy_rl² + Δu_th²)` with `y = applyInavRcExpo(u, InavRcExpo=65)`, **`τ_s = 2.0`** (`τ_s² = 4.0`), crash-padded at worst-case per-tick effort (`50.0`) | Strictly convex in physical turn rate `y` (worker fail-louds if `hb1_streamer.xml` `rcExpo` drifts from `InavRcExpo`); linear `Δu_th²` prevents dither migrating onto throttle while throttle magnitude stays priced by `energy_score` (`T119`); zero pitch/roll rate cost when inverted level. |
+| **5** | **Selection Hygiene & Regularization** (`energy_score`, `NNWeightDecay`, elitism band) | **E1a** (crash-pad missed ticks at `1.0^{2.5}·kCadenceTickScale`, keep `energy_score` standalone) + **`NNWeightDecay = 0.003`** + **lexicographic elitism band `0.5%`** of `|best_raw_score|` | Closes early-crasher Case #1 exploit, stops `tanh`-relay weight inflation, and aligns elite retention with calm tie-break (`T119`); dead `Independent`/`stability_score` shims retired. |
+
+---
 
 ### Revision 2026-11-30 (post-audit rescope; spec § Clarifications 2026-11-30 governs)
 
@@ -137,6 +243,11 @@ include/autoc/rpc/protocol.h, tools/renderer.cc                 # F-15 Tait-Brya
 ~/inav (branch autoc): fc_msp.c, msp_serial.c, msp_override.c  # 3 tiny files only: F-01 semantic flags (bit 24 reserved), L8 1-file UART non-MSP skip (no PG/CLI), C1 preserved comment (L9 IWDG reverted/deferred)
 xiao/: msplink.cpp, MSP.h, state.h, flight_log_format.h, flight_log.cpp, bluetooth.cpp, platformio.ini, embedded_pathgen_selector.h, flight_logger.html, inav-bench.cfg  # F-01, L2/L3/L4/L6, F-13b, F-17, boot-hang, v7 log, smix ±100
 docs/COORDINATE_CONVENTIONS.md, AGENTS.md, specs/BACKLOG.md, specs/045-m2-tracking/*, specs/046-m2-tracking/README.md
+# Phase 0d Objective & Control-Interface Cleanup (2026-12-03, pre-045-t3):
+include/autoc/control/inav_fw_rate.h, crrcsim/src/mod_cntrl/cntrl_inavfwrate/cntrl_inavfwrate.cpp, crrcsim/models/hb1_streamer.xml  # INAV native rc_expo (bit-exact vs rc_curves.c)
+include/autoc/eval/fitness_computer.h, src/eval/fitness_computer.cc, include/autoc/eval/envelope_state.h, include/autoc/eval/cone_constants.h, tools/nn2cpp.cc, xiao/src/msplink.cpp  # flat-top flight tube + offset apex + leaky streak (shared SCORE_GRAD, zero log v7 break)
+include/autoc/eval/fitness_decomposition.h, src/eval/fitness_decomposition.cc, include/autoc/eval/selection.h, src/eval/selection.cc, include/autoc/nn/population.h, src/nn/population.cc, src/autoc.cc, include/autoc/rpc/protocol.h, include/autoc/util/config.h, src/util/config.cc, autoc*.ini  # composite control_effort tie-break, crash-safe energy_score, lexicographic elitism, NNWeightDecay (zero .dmp v6 break)
+xiao/inav-hb1.cfg, xiao/inav-bench.cfg  # control_profile 1: set rc_expo = 65 (manual_rc_expo = 0 untouched)
 # M2 phases (former phases 2–4: camera model, TrackerSignalMode=PERFECT, M2 bake) moved to specs/046-m2-tracking/README.md
 ```
 
@@ -175,11 +286,12 @@ else edits in place.
   If deferred, the driver and logging may still fly to collect raw xiao-IMU data.
 - **N5**: specified, not built before G2 (phase 4 runs on perfect navigation state, per clarify).
 
-### 1 — fresh M1 800-gen baseline bake & staged acceptance flights (rescoped 2026-11-30)
+### 0d & 1 — Phase 0d cleanup, diagnostic smoke (G1c), fresh M1 800-gen `045-t3` bake & staged acceptance flights (updated 2026-12-03)
 
-- Complete remaining Article 1 hardware calibrations BEFORE flight (T037 gyro scale, T038 **F-02 external compass alignment**, T039–T042 mount/EMI/baro, T043–T044 outdoor GNSS/mag cal, T051/T054 blackbox B1 & sat-block, T049 `inav-hb1.cfg` writeback).
-- Run operator clean `scripts/rebuild-perf.sh` + regression gate after Phase 0c lands, then launch a fresh **M1 800-gen bake** (`autoc.ini`, parity-fixed sim + entry position dither) via `scripts/train.sh` and pin `retain=keep` in `autoc-m1`.
-- Bench-verify every hardware-facing US9 change (F-01 TX-off failsafe, F-02 compass, F-08/F-09 throttle/elevon polarity, L2/L3/L4/L6/L8/C1, flight log v7 `timestamp_us` decode) before flashing/flying in staged operator-approved steps, culminating in the fresh 045 M1 baseline flight and `outcome.md`.
+- Land Phase 0d (Steps 1–3 above: `rc_expo`, flat-top flight tube + leaky streak, composite `control_effort` tie-break, crash-safe `energy_score`, lexicographic elitism, `NNWeightDecay`) with automated Mars Climate Orbiter + exploit + all-attitude tests and Xiao compile check.
+- Run operator clean `scripts/rebuild-perf.sh` + `ctest` + bitwise train-vs-eval gate, then run the **150–200 gen pre-bake diagnostic smoke** (`scripts/train.sh`) and verify all SC-008a calm-control & tracking gates (**G1c**) before committing compute to the full 800-gen **`045-t3` bake** (`autoc.ini`), pinning `retain=keep` in `autoc-m1`.
+- Complete remaining Article 1 hardware calibrations BEFORE flight (T037 gyro scale, T038 **F-02 external compass alignment**, T039–T042 mount/EMI/baro, T043–T044 outdoor GNSS/mag cal, T051/T054 blackbox B1 & sat-block, T049 `inav-hb1.cfg` writeback including `rc_expo = 65` / `manual_rc_expo = 0`).
+- Bench-verify every hardware-facing US9 + Phase 0d change (F-01 TX-off failsafe, F-02 compass, F-08/F-09 throttle/elevon polarity, `rc_expo` ACRO curve + linear MANUAL stick response, L2/L3/L4/L6/L8/C1, flight log v7 `timestamp_us` decode) in `T110` before flashing/flying in staged operator-approved steps, culminating in the fresh 045 M1 baseline flight and `outcome.md`.
 
 ### M2 Tracking Phases *(moved 2026-11-30 → [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md))*
 
@@ -195,6 +307,8 @@ Camera consolidation & field geometry (former US8), `TrackerSignalMode = PERFECT
 | Log v7 overflows the flash budget (only if US6 lands) | lost ticks | data-model budget: fewer ticks per session + erase per session |
 | Shadow IMU drain starves the 20 Hz tick (after G2) | control-loop overrun | FIFO + small batches; measured overrun gate on the bench before flight |
 | GPS_ONLY with poor EPV | worse Z | only if bench multi-GNSS EPV ≤ ~5 m; else stay on GPS |
+| `rc_expo` mismatch between sim (`hb1_streamer.xml`) and Article 1 (`inav-hb1.cfg`) | policy trained on expo flies linear FC (or vice versa) | Mars Climate Orbiter unit test vs `rc_curves.c:56-60` + mandatory `T110` bench ACRO expo & linear MANUAL verification + post-reboot read-back (`FR-009`) |
+| Flat-top core too wide or effort tie-break too strong | sluggish acquisition on `p3`/`p5` or entry dither | Gated by 150–200 gen G1c diagnostic smoke (SC-008a: `dist_mean ≤ 7–8 m`, `0` crashes, all-attitude paths `p2`/`p4`/`p3`/`p5` verified) before 800-gen `045-t3` |
 
 ## Complexity Tracking
 

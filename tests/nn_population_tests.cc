@@ -221,3 +221,76 @@ TEST(NNTournamentSelection, SelectsHigherFitness) {
     EXPECT_GT(selection_counts[0], trials / 10)
         << "Best individual not selected frequently enough";
 }
+
+// ============================================================
+// 045 Phase 0d (T119) — Mild L2 weight decay & w_rms diagnostic
+// ============================================================
+
+TEST(NNMutation, WeightRmsMatchesFormula_045) {
+    NNGenome g;
+    g.weights = {3.0f, -4.0f};  // rms = sqrt((9+16)/2) = sqrt(12.5)
+    EXPECT_NEAR(nn_weight_rms(g), std::sqrt(12.5), 1e-6);
+
+    NNGenome empty;
+    EXPECT_DOUBLE_EQ(nn_weight_rms(empty), 0.0);
+}
+
+TEST(NNMutation, WeightDecayKeepsRmsBoundedWithoutZeroing_045) {
+    // Compare two large-weight-vector genomes under 400 generations of mutation:
+    //   - zero decay: random walk grows RMS ~ sigma * sqrt(400) (~2.0+)
+    //   - weight_decay = 0.003: shrinks large initial weights (RMS=4.0) toward
+    //     equilibrium ~ sigma / sqrt(2*lambda) (~0.65-1.3), strictly > 0 and finite.
+    NNGenome decayed;
+    decayed.topology = {32, 32};
+    decayed.weights.assign(nn_weight_count(decayed.topology), 4.0f);  // inflated initial weights
+    decayed.mutation_sigma = 0.08f;
+
+    NNGenome undecayed = decayed;
+
+    for (int gen = 0; gen < 400; ++gen) {
+        decayed.mutation_sigma = 0.08f;
+        undecayed.mutation_sigma = 0.08f;
+        nn_gaussian_mutation(decayed, /*weight_decay=*/0.003);
+        nn_gaussian_mutation(undecayed, /*weight_decay=*/0.0);
+    }
+
+    const double rms_decayed = nn_weight_rms(decayed);
+    const double rms_undecayed = nn_weight_rms(undecayed);
+    EXPECT_TRUE(std::isfinite(rms_decayed));
+    EXPECT_GT(rms_decayed, 0.3) << "weight decay must NOT collapse weights to zero";
+    EXPECT_LT(rms_decayed, 2.0) << "weight decay must pull inflated RMS=4.0 back toward equilibrium";
+    EXPECT_LT(rms_decayed, rms_undecayed * 0.5)
+        << "decayed RMS (" << rms_decayed << ") must be far below undecayed (" << rms_undecayed << ")";
+}
+
+TEST(NNMutation, WeightDecayNeverMutatesEliteClones_045) {
+    NNPopulation pop;
+    std::vector<int> topology = {4, 4, 2};
+    nn_init_population(pop, topology, 10);
+
+    // Pin individual 3 as the unique elite with distinctive weights.
+    for (int i = 0; i < pop.population_size; ++i) {
+        pop.individuals[i].fitness = (i == 3) ? -1000.0 : -100.0;
+        ScenarioScore sc;
+        sc.score = pop.individuals[i].fitness;
+        sc.control_effort = 10.0;
+        pop.individuals[i].scenario_scores = {sc};
+    }
+    const std::vector<float> eliteWeightsBefore = pop.individuals[3].weights;
+
+    NNEvolveParams params;
+    params.tournament_size = 3;
+    params.crossover_prob = 50.0;
+    params.creation_prob = 0.0;
+    params.mutation_prob = 50.0;
+    params.crossover_alpha = 0.5f;
+    params.elitism_count = 1;
+    params.elitism_band = 0.005;
+    params.weight_decay = 0.05;  // aggressive decay to make any elite leak obvious
+
+    nn_evolve_generation(pop, params);
+
+    ASSERT_EQ(pop.individuals[0].weights.size(), eliteWeightsBefore.size());
+    EXPECT_EQ(pop.individuals[0].weights, eliteWeightsBefore)
+        << "elite clone must be preserved bit-identically with zero weight decay";
+}

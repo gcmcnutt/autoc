@@ -1,0 +1,17 @@
+{
+  "id": "autoc-param-contract",
+  "title": "Config, Wire & Hardware Contract",
+  "extractor": {
+    "sources": [
+      ".github/projections/autoc-param-contract/extract.py"
+    ],
+    "command": [
+      "python3",
+      ".github/projections/autoc-param-contract/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure"
+  },
+  "renderer": "database"
+}

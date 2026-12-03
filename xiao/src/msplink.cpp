@@ -534,7 +534,9 @@ static void mspUpdateNavControl()
           cone.streakThreshold,
           std::max(1, static_cast<int>(cone.streakRampSec /
                                        (MSP_LOOP_INTERVAL_MSEC / 1000.0))),
-          1.0 /* multiplier unused: raw step score only, as in the sim */);
+          1.0 /* multiplier unused: raw step score only, as in the sim */,
+          cone.coreRadius, cone.apexOffset, cone.goalAlong, cone.coreAngleDeg,
+          cone.streakDecayRatio);
 
       gp_vec3 scoreGradBody = gp_vec3::Zero();
       // 043 v5 log — the score this tick, hoisted so flightLogTick can STORE it
@@ -560,9 +562,11 @@ static void mspUpdateNavControl()
         g_tickStepScore = static_cast<float>(stepScore);
 
         // One accumulator for the tick, advanced with the wall-clock interval
-        // (ms-based so a cadence change re-derives rather than rescales).
+        // (ms-based leaky decay so a cadence change re-derives rather than rescales).
         score_envelope.advance(stepScore >= cone.streakThreshold,
-                               static_cast<double>(MSP_LOOP_INTERVAL_MSEC));
+                               static_cast<double>(MSP_LOOP_INTERVAL_MSEC),
+                               cone.streakRampSec,
+                               cone.streakDecayRatio);
         const double multiplier =
             1.0 + (cone.streakMultiplierMax - 1.0) *
                       static_cast<double>(score_envelope.normalizedSecs(cone.streakRampSec));

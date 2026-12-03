@@ -1,4 +1,5 @@
 #include "autoc/eval/fitness_decomposition.h"
+#include "autoc/control/inav_fw_rate.h"  // 045 Phase 0d — applyInavRcExpo (post-expo physical rate)
 #include "autoc/eval/excess_rotation.h"  // 043 T102
 #include "autoc/eval/energy_state.h"   // 041 P2-5 — Ps, one definition shared with the input and the reader
 #include "autoc/rpc/protocol.h"
@@ -109,7 +110,41 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
                                          const ScoringParams& params) {
     ScenarioScore result;
 
-    if (path.empty() || ticks.empty()) {
+    if (path.empty()) {
+        return result;
+    }
+
+    const int steps_total = std::max(0, static_cast<int>(path.size()) - 1);
+    // 045 Phase 0d Bug #2 fix: path.size()-1 is waypoint count (e.g. 610 on p3/p5),
+    // NOT actual 20 Hz tick horizon (~832-1100 ticks on p3/p5). Compute a deterministic
+    // upper-bound tick horizon from path arc length and rabbitSpeedMin, capped at the
+    // simulation's hard time limit (SIM_TOTAL_TIME_MSEC / SIM_TIME_STEP_MSEC).
+    // Falls back to steps_total when distanceFromStart <= 0 (synthetic / tracker fixtures).
+    constexpr int maxSimTicks = SIM_TOTAL_TIME_MSEC / SIM_TIME_STEP_MSEC;
+    int tick_horizon = steps_total;
+    if (path.back().distanceFromStart > static_cast<gp_scalar>(0.0)) {
+        const double speed = (params.rabbitSpeedMin > 0.0) ? params.rabbitSpeedMin : 9.0;
+        const double dt = SIM_TIME_STEP_MSEC / 1000.0;
+        const double arc_ticks_d = std::ceil(
+            static_cast<double>(path.back().distanceFromStart) / (speed * dt));
+        const int arc_ticks = (arc_ticks_d >= static_cast<double>(maxSimTicks))
+            ? maxSimTicks
+            : static_cast<int>(arc_ticks_d);
+        tick_horizon = std::max(steps_total, arc_ticks);
+    }
+
+    if (ticks.empty()) {
+        result.crashed = isCrash(crashReason);
+        result.crashReason = crashReason;
+        result.steps_total = steps_total;
+        if (result.crashed && tick_horizon > 0) {
+            result.control_effort = static_cast<gp_fitness>(tick_horizon)
+                                    * controlEffortWorstPerTick(params.controlEffortSlewTau)
+                                    * kCadenceTickScale;
+            result.energy_score = static_cast<gp_fitness>(tick_horizon)
+                                  * throttleEnergyStep(static_cast<gp_fitness>(1.0))
+                                  * kCadenceTickScale;
+        }
         return result;
     }
 
@@ -117,7 +152,9 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
     if (streakStepsToMax < 1) streakStepsToMax = 1;
 
     FitnessComputer fc(params.fitDistScaleBehind, params.fitDistScaleAhead, params.fitConeAngleDeg,
-                       params.fitStreakThreshold, streakStepsToMax, params.fitStreakMultiplierMax);
+                       params.fitStreakThreshold, streakStepsToMax, params.fitStreakMultiplierMax,
+                       params.fitCoreRadius, params.fitApexOffset, params.fitGoalAlong,
+                       params.fitCoreAngleDeg, params.fitStreakDecayRatio);
     fc.resetStreak();
 
     gp_fitness accumulatedScore = 0.0;
@@ -125,6 +162,8 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
 
     gp_fitness stabilityAccum = 0.0;
     gp_fitness energyAccum = 0.0;
+    gp_fitness controlEffortAccum = 0.0;
+    double prev_y_pt = 0.0, prev_y_rl = 0.0, prev_u_th = 0.0;
     autoc::eval::ExcessRotationAccum rotAccum;   // 043 T102
 
     // Previous tangent for last-waypoint fallback
@@ -218,6 +257,35 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
                            * kCadenceTickScale;  // 035 FR-001b/R1 convex
         }
 
+        // 045 Phase 0d — post-expo composite control effort in physical rate fraction
+        // y(u) = applyInavRcExpo(u, inavRcExpo):
+        //   e_t = (y_pt² + y_rl²) + τ_s²·(Δy_pt² + Δy_rl² + Δu_th²).
+        // Throttle stays linear u_th (INAV rc_expo applies to roll & pitch only).
+        // Uses NN outputs when populated (identical to commands in sim), falling back to
+        // AircraftState commands for command-only test fixtures; Δ = 0 on tick 0.
+        {
+            const double u_pt = stepState.hasNNData()
+                ? static_cast<double>(stepState.getNNOutputs()[0])
+                : static_cast<double>(stepState.getPitchCommand());
+            const double u_rl = stepState.hasNNData()
+                ? static_cast<double>(stepState.getNNOutputs()[1])
+                : static_cast<double>(stepState.getRollCommand());
+            const double u_th = stepState.hasNNData()
+                ? static_cast<double>(stepState.getNNOutputs()[2])
+                : static_cast<double>(stepState.getThrottleCommand());
+            const double y_pt = autoc::control::applyInavRcExpo(u_pt, params.inavRcExpo);
+            const double y_rl = autoc::control::applyInavRcExpo(u_rl, params.inavRcExpo);
+            const double dy_pt = (tickIndex > 0) ? (y_pt - prev_y_pt) : 0.0;
+            const double dy_rl = (tickIndex > 0) ? (y_rl - prev_y_rl) : 0.0;
+            const double du_th = (tickIndex > 0) ? (u_th - prev_u_th) : 0.0;
+            controlEffortAccum += controlEffortStep(y_pt, y_rl, dy_pt, dy_rl, du_th,
+                                                    params.controlEffortSlewTau)
+                                  * kCadenceTickScale;
+            prev_y_pt = y_pt;
+            prev_y_rl = y_rl;
+            prev_u_th = u_th;
+        }
+
         if (is_tracker) {
             gp_vec3 offset = aircraftPosition - rabbitPosition;
             double along = offset.dot(tangent);
@@ -291,14 +359,30 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
         }
     }
 
+    // 045 Phase 0d — crash-safe padding for crashed scenarios so early/late crashers
+    // cannot outrank full-horizon flyers on control_effort or standalone energy_score (E1a).
+    // Uses arc-length tick_horizon (not waypoint count steps_total) and stays gated on
+    // isCrash(crashReason) so non-crashed RabbitComplete/TimeLimit runs are never padded.
+    const bool didCrash = isCrash(crashReason);
+    if (didCrash && simulation_steps < tick_horizon) {
+        const gp_fitness missed = static_cast<gp_fitness>(tick_horizon - simulation_steps);
+        controlEffortAccum += missed
+                              * controlEffortWorstPerTick(params.controlEffortSlewTau)
+                              * kCadenceTickScale;
+        energyAccum += missed
+                       * throttleEnergyStep(static_cast<gp_fitness>(1.0))
+                       * kCadenceTickScale;
+    }
+
     // Store result
     result.score = -accumulatedScore;       // Negate: lower = better
-    result.stability_score = stabilityAccum; // Already negative; lower = better
-    result.energy_score = energyAccum;       // 041 P2-7: convex throttle-power integral; >= 0, lower = better
-    result.excess_rotation = rotAccum.excess();        // 043 T102: rad over the path's demand; lower = better
+    result.stability_score = stabilityAccum; // Diagnostic only; lower = better
+    result.energy_score = energyAccum;       // 041 P2-7 + 045 E1a: crash-safe convex throttle integral; >= 0, lower = better
+    result.control_effort = controlEffortAccum; // 045 Phase 0d: crash-safe composite control effort; >= 0, lower = better
+    result.excess_rotation = rotAccum.excess();        // 043 T102 diagnostic: rad over the path's demand
     result.craft_rotation = rotAccum.craft_rotation;
     result.path_rotation = rotAccum.path_rotation;
-    result.crashed = isCrash(crashReason);
+    result.crashed = didCrash;
     result.crashReason = crashReason;
 
     if (crashReason == CrashReason::Eval && !ticks.empty()) {
@@ -318,7 +402,7 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
         }
     }
     result.steps_completed = simulation_steps;
-    result.steps_total = static_cast<int>(path.size()) - 1;
+    result.steps_total = steps_total;
     result.maxStreak = fc.getMaxStreak();
     result.totalStreakSteps = fc.getStreakSteps();
     result.maxMultiplier = fc.getMaxMultiplier();
@@ -367,9 +451,17 @@ std::vector<ScenarioScore> computeScenarioScores(EvalResults& evalResults) {
     params.fitDistScaleBehind = cfg.fitDistScaleBehind;
     params.fitDistScaleAhead = cfg.fitDistScaleAhead;
     params.fitConeAngleDeg = cfg.fitConeAngleDeg;
+    params.fitCoreRadius = cfg.fitCoreRadius;
+    params.fitApexOffset = cfg.fitApexOffset;
+    params.fitGoalAlong = cfg.fitGoalAlong;
+    params.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
     params.fitStreakThreshold = cfg.fitStreakThreshold;
     params.fitStreakRampSec = cfg.fitStreakRampSec;
     params.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;
+    params.fitStreakDecayRatio = cfg.fitStreakDecayRatio;
+    params.controlEffortSlewTau = cfg.controlEffortSlewTau;
+    params.inavRcExpo = cfg.inavRcExpo;
+    params.rabbitSpeedMin = cfg.rabbitSpeedMin;
     params.flightArena = evalResults.runConfig.flightArena;
 
     for (size_t i = 0; i < evalResults.pathList.size(); i++) {
@@ -387,6 +479,14 @@ double aggregateRawFitness(const std::vector<ScenarioScore>& scores) {
     double total = 0.0;
     for (const auto& s : scores) {
         total += s.score;  // Already negated (lower = better)
+    }
+    return total;
+}
+
+double aggregateControlEffort(const std::vector<ScenarioScore>& scores) {
+    double total = 0.0;
+    for (const auto& s : scores) {
+        total += s.control_effort;  // >= 0 (lower = better)
     }
     return total;
 }

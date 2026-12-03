@@ -36,7 +36,8 @@ TrackerStepper::TrackerStepper(NNControllerBackend& nn,
                                gp_scalar trail_distance,
                                gp_scalar cep_gate_threshold,
                                const EnvelopeEstimatorConfig& envelope_cfg,
-                               gp_scalar fit_streak_ramp_sec)
+                               gp_scalar fit_streak_ramp_sec,
+                               gp_scalar fit_streak_decay_ratio)
     : nn_(nn),
       state_(state),
       source_(source),
@@ -60,7 +61,8 @@ TrackerStepper::TrackerStepper(NNControllerBackend& nn,
       trail_distance_(trail_distance),
       cep_gate_threshold_(cep_gate_threshold),
       envelope_cfg_(envelope_cfg),
-      fit_streak_ramp_sec_(fit_streak_ramp_sec) {}
+      fit_streak_ramp_sec_(fit_streak_ramp_sec),
+      fit_streak_decay_ratio_(fit_streak_decay_ratio) {}
 
 void TrackerStepper::initScenario() {
     nn_.reset();  // zero recurrent state at scenario start (no-op for feedforward)
@@ -255,7 +257,9 @@ CrashReason TrackerStepper::stepOnce() {
     // drift even though the rule itself is single-sourced in
     // autoc/eval/envelope_state.h, so the reference has to run it too.
     envelope_.advance(perceivedInEnvelope(history_, envelope_cfg_),
-                      static_cast<double>(SIM_TIME_STEP_MSEC));
+                      static_cast<double>(SIM_TIME_STEP_MSEC),
+                      static_cast<double>(fit_streak_ramp_sec_),
+                      static_cast<double>(fit_streak_decay_ratio_));
     state_.setInEnvelope(envelope_.in_envelope);
     state_.setEnvelopeSecs(envelope_.normalizedSecs(fit_streak_ramp_sec_));
 

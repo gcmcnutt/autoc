@@ -28,6 +28,7 @@ struct AutocConfig {
     double nnMutationSigma = 0.1;
     double nnCrossoverAlpha = -1.0;
     double nnSigmaFloor = 0.0;       // Minimum mutation sigma (0 = disabled)
+    double nnWeightDecay = 0.003;    // 045 Phase 0d: L2 decay applied in nn_gaussian_mutation only (never on elites)
     std::string nnWeightFile = "nn_weights.dat";
     std::string nnInitMethod = "xavier";
 
@@ -191,12 +192,13 @@ struct AutocConfig {
     // prediction_score LEXICASE AXIS (isolates the objective from the topology
     // change). 0 = baseline (aux head is dead weight, unscored); 1 = US3 bake.
     int enablePredictorHead = 0;
-    int enableExcessRotationAxis = 0;  // 043 T102 — lexicase axis: craft rotation minus the path's demand (default OFF)
-    // 043 t5 — HOW the axis enters the pool: "independent" (t4: standalone co-equal case —
-    // diluted tracking, on record) | "conditional" (t5: tie-break inside the score case).
-    // REQUIRED when EnableExcessRotationAxis=1 and must be UNSET when 0 — fail-loud both ways,
-    // so t4's as-run ini cannot silently mean something else at a later HEAD.
-    std::string excessRotationAxisMode = "";
+    // 045 Phase 0d — conditional composite control-effort tie-break inside every
+    // tracking lexicase case (replaces 043 EnableExcessRotationAxis /
+    // ExcessRotationAxisMode cleanly; excess_rotation stays logged in #NNGen).
+    bool controlEffortTiebreak = true;
+    double controlEffortSlewTau = 2.0;         // τ_s (τ_s² = 4.0) weighting Δy_pt² + Δy_rl² + Δu_th² (post-expo y)
+    double inavRcExpo = 65.0;                  // INAV ACRO rc_expo [0..100] % (matches hb1_streamer.xml & inav-hb1.cfg)
+    double lexicographicElitismBand = 0.005;   // 0.5% of |best_raw_score| for calm-elite tie-break
     // 038 t7 — tracker-only: derive the CHASE's per-scenario variation seed
     // from the M1 SOURCE's recorded scenarioSeed instead of a fresh M2 seed, so
     // the chase flies the SAME realized wind/thermal/gust + entry + craft +
@@ -247,13 +249,18 @@ struct AutocConfig {
     // "mad" (MAD-relative per-scenario). Declared now; MAD impl lands in US1.
     std::string lexicaseEpsilonMode = "constant";
 
-    // --- Fitness: point-accumulation scoring (022, conical surface V4) ---
-    double fitDistScaleBehind = 7.0;     // Distance half-decay when behind rabbit (m)
-    double fitDistScaleAhead = 2.0;      // Distance half-decay when ahead of rabbit (m, sharp)
-    double fitConeAngleDeg = 45.0;       // Angular half-decay (degrees from "directly behind")
+    // --- Fitness: point-accumulation scoring (022 conical surface -> 045 Phase 0d Unified Surface 2) ---
+    double fitDistScaleBehind = 5.0;     // Distance scale around goal peak (m; S2B = 5.0, S2A = 4.5)
+    double fitDistScaleAhead = 2.0;      // Ahead-of-goal distance scale (m; S2B = 2.0, S2A = 1.0)
+    double fitConeAngleDeg = 45.0;       // Angular excess half-decay (deg; S2B = 45, S2A = 30)
+    double fitCoreRadius = 0.0;          // 045 Phase 0d: flat-top core radius d_core (m; 0 = S2B smooth dome, 1 = S2A flat ball)
+    double fitApexOffset = 0.5;          // 045 Phase 0d: apex offset a_apex ahead of rabbit/target (m, > 0)
+    double fitGoalAlong = -3.0;          // 045 Phase 0d: along-track goal peak offset a_goal (m, <= 0; -3.0 = 3 m behind)
+    double fitCoreAngleDeg = 0.0;        // 045 Phase 0d: flat-top angular core θ_core (deg; 0 = S2B, 15 = S2A)
     double fitStreakThreshold = 0.5;     // Min stepPoints to maintain streak
     double fitStreakRampSec = 5.0;       // Seconds to reach max multiplier
     double fitStreakMultiplierMax = 5.0; // Maximum streak multiplier
+    double fitStreakDecayRatio = 4.0;    // 045 Phase 0d: asymmetric leaky streak decay (-4/tick out vs +1/tick in)
 
     // --- 041 US4: envelope occupancy + specific-force inputs ---
     // Ablation gates, so the T068 matrix can turn each half off without a
@@ -469,6 +476,7 @@ struct AutocConfig {
     X(double,         nnMutationSigma,           "NNMutationSigma") \
     X(double,         nnCrossoverAlpha,          "NNCrossoverAlpha") \
     X(double,         nnSigmaFloor,              "NNSigmaFloor") \
+    X(double,         nnWeightDecay,             "NNWeightDecay") \
     X(std::string,    nnWeightFile,              "NNWeightFile") \
     X(std::string,    nnInitMethod,              "NNInitMethod") \
     X(int,            controlIntervalMsec,       "ControlIntervalMsec") \
@@ -521,8 +529,10 @@ struct AutocConfig {
     X(double,         cameraAmbientSigmaFrac,    "CameraAmbientSigmaFrac") \
     X(int,            enableHullCrashPenalty,    "EnableHullCrashPenalty") \
     X(int,            enablePredictorHead,       "EnablePredictorHead") \
-    X(int,            enableExcessRotationAxis,  "EnableExcessRotationAxis") \
-    X(std::string,    excessRotationAxisMode,    "ExcessRotationAxisMode") \
+    X(bool,           controlEffortTiebreak,     "ControlEffortTiebreak") \
+    X(double,         controlEffortSlewTau,      "ControlEffortSlewTau") \
+    X(double,         inavRcExpo,                "InavRcExpo") \
+    X(double,         lexicographicElitismBand,  "LexicographicElitismBand") \
     X(int,            trackerChaseUseSourceScenarioSeed, "TrackerChaseUseSourceScenarioSeed") \
     X(double,         hullCrashPenaltyFactor,    "HullCrashPenaltyFactor") \
     X(double,         oobCrashPenaltyWeight,     "OobCrashPenaltyWeight") \
@@ -549,9 +559,14 @@ struct AutocConfig {
     X(double,         fitDistScaleBehind,        "FitDistScaleBehind") \
     X(double,         fitDistScaleAhead,         "FitDistScaleAhead") \
     X(double,         fitConeAngleDeg,           "FitConeAngleDeg") \
+    X(double,         fitCoreRadius,             "FitCoreRadius") \
+    X(double,         fitApexOffset,             "FitApexOffset") \
+    X(double,         fitGoalAlong,              "FitGoalAlong") \
+    X(double,         fitCoreAngleDeg,           "FitCoreAngleDeg") \
     X(double,         fitStreakThreshold,        "FitStreakThreshold") \
     X(double,         fitStreakRampSec,          "FitStreakRampSec") \
     X(double,         fitStreakMultiplierMax,    "FitStreakMultiplierMax") \
+    X(double,         fitStreakDecayRatio,       "FitStreakDecayRatio") \
     X(int,            enableAccelInputs,         "EnableAccelInputs") \
     X(double,         accelScaleG,               "AccelScaleG") \
     X(double,         envelopeSpanLo,            "EnvelopeSpanLo") \
@@ -663,6 +678,9 @@ bool simParityConfigValid(int computeLatencyMsec,
                           double computeLatencyJitterSigmaMsec,
                           double craftGyroBiasSigmaDps,
                           double craftCompassYawSigmaDeg);
+
+// 045 Phase 0d — validate flat-top tube, leaky streak, control-effort, elitism, and weight-decay knobs.
+bool phase0dConfigValid(const AutocConfig& cfg);
 
 class ConfigManager {
 public:

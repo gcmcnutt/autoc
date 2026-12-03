@@ -2,126 +2,151 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+constexpr double kDegToRad = M_PI / 180.0;
+}  // namespace
+
 FitnessComputer::FitnessComputer(double distScaleBehind, double distScaleAhead, double coneAngleDeg,
-                                 double streakThreshold, int streakStepsToMax, double streakMultMax)
+                                 double streakThreshold, int streakStepsToMax, double streakMultMax,
+                                 double coreRadius, double apexOffset, double goalAlong,
+                                 double coreAngleDeg, double streakDecayRatio)
     : distScaleBehind_(distScaleBehind),
       distScaleAhead_(distScaleAhead),
-      coneAngleRad_(coneAngleDeg * M_PI / 180.0),
+      coneAngleRad_(coneAngleDeg * kDegToRad),
+      coreRadius_(std::max(0.0, coreRadius)),
+      apexOffset_(std::max(0.0, apexOffset)),
+      goalAlong_(goalAlong),
+      coreAngleRad_(std::max(0.0, coreAngleDeg) * kDegToRad),
       streakThreshold_(streakThreshold),
-      streakStepsToMax_(streakStepsToMax),
-      streakMultMax_(streakMultMax) {}
+      streakStepsToMax_(std::max(1, streakStepsToMax)),
+      streakMultMax_(streakMultMax),
+      streakDecayRatio_(std::max(0.0, streakDecayRatio)) {}
 
 double FitnessComputer::computeStepScore(double along, double lateralDist) const {
     return decomposeStepScore(along, lateralDist).score;
 }
 
 FitnessComputer::ScoreTerms FitnessComputer::decomposeStepScore(double along, double lateralDist) const {
-    // Polar (conical) form with directional distance scaling and clamped angle.
-    //   distance     = sqrt(along² + lateralDist²)
-    //   angle        = acos(-along / distance)   [0 = behind, π = ahead]
-    //   angle_clamp  = min(angle, π/2)           [ahead saturates at "sideways"]
-    //   dist_scale   = behind or ahead based on along sign
-    //   score        = 1 / (1 + (dist/dist_scale)² + (angle_clamp/cone)²)
-    //
-    // The clamp at π/2 prevents the angle term from saturating ahead, so the
-    // (small) ahead distance scale carries the gradient when overshooting.
+    // 045 Phase 0d (Unified Surface 2 — S2B default / S2A via coreRadius, coreAngleDeg):
+    //   a_rel     = a - goalAlong
+    //   d_g       = hypot(a_rel, l)
+    //   r_eff     = max(0, d_g - d_core)
+    //   a_ahead   = max(0, a_rel - d_core)
+    //   z_a       = a_apex + max(0, -a)
+    //   theta     = atan2(l, z_a)
+    //   theta_eff = max(0, theta - theta_core)
+    //   D         = 1 + (r_eff / S_behind)² + (a_ahead / S_ahead)² + (theta_eff / C)²
+    //   score     = 1 / D
     ScoreTerms t;
     t.ahead = (along > 0.0);
-    double distance = std::sqrt(along * along + lateralDist * lateralDist);
-    if (distance < 1e-6) {
-        t.score = 1.0; t.distTermSq = 0.0; t.angleTermSq = 0.0;
-        return t;  // At the rabbit position
-    }
-    // Angle from "directly behind" direction (-tangent).
-    double cosAngle = -along / distance;
-    if (cosAngle > 1.0) cosAngle = 1.0;
-    if (cosAngle < -1.0) cosAngle = -1.0;
-    double angle = std::acos(cosAngle);  // 0 = directly behind, π = directly ahead
 
-    // Clamp angle at π/2 so ahead positions don't saturate the angle term —
-    // the directional distance scale carries the ahead gradient.
-    // kHalfPi, not the obvious name: the Arduino core #defines that identifier,
-    // and this file is now compiled into the xiao firmware too (041 P5-3) so the
-    // objective's gradient has ONE definition rather than a firmware copy.
-    // Value-identical -- a rename, nothing numeric.
-    constexpr double kHalfPi = M_PI / 2.0;
-    double angleClamped = (angle < kHalfPi) ? angle : kHalfPi;
+    const double lat = std::fabs(lateralDist);
+    const double aRel = along - goalAlong_;
+    const double dG = std::hypot(aRel, lat);
 
-    // Directional distance scale: forgiving behind, sharp ahead.
-    double distScale = (along <= 0.0) ? distScaleBehind_ : distScaleAhead_;
+    const double rEff = std::max(0.0, dG - coreRadius_);
+    const double aAhead = std::max(0.0, aRel - coreRadius_);
+    const double zA = apexOffset_ + std::max(0.0, -along);
+    const double theta = (lat > 0.0 || zA > 0.0) ? std::atan2(lat, zA) : 0.0;
+    const double thetaEff = std::max(0.0, theta - coreAngleRad_);
 
-    double effDist  = distance / distScale;
-    double effAngle = angleClamped / coneAngleRad_;
-    t.distTermSq  = effDist * effDist;
+    const double effBehind = rEff / distScaleBehind_;
+    const double effAhead = aAhead / distScaleAhead_;
+    const double effAngle = thetaEff / coneAngleRad_;
+
+    t.distTermSq = effBehind * effBehind + effAhead * effAhead;
     t.angleTermSq = effAngle * effAngle;
     t.score = 1.0 / (1.0 + t.distTermSq + t.angleTermSq);
     return t;
 }
 
 double FitnessComputer::applyStreak(double stepPoints) {
-    // Streak state update is THRESHOLD-based on stepPoints. Operator-visible
-    // intent: a sluggish-but-on-rabbit controller still earns streak credit.
+    // Asymmetric leaky streak: builds +1/tick inside, decays -streakDecayRatio_/tick outside.
+    // Clamped to [0.0, streakStepsToMax_].
+    const double maxLevel = static_cast<double>(streakStepsToMax_);
     if (stepPoints >= streakThreshold_) {
-        streakCount_ = std::min(streakCount_ + 1, streakStepsToMax_);
+        streakLevel_ = std::min(streakLevel_ + 1.0, maxLevel);
         totalStreakSteps_++;
     } else {
-        streakCount_ = 0;
+        streakLevel_ = std::max(0.0, streakLevel_ - streakDecayRatio_);
     }
-    maxStreak_ = std::max(maxStreak_, streakCount_);
-    double multiplier = 1.0 + (streakMultMax_ - 1.0) * static_cast<double>(streakCount_) / static_cast<double>(streakStepsToMax_);
+    maxStreakLevel_ = std::max(maxStreakLevel_, streakLevel_);
+    const double multiplier = getStreakMultiplier();
     maxMultiplier_ = std::max(maxMultiplier_, multiplier);
     return stepPoints * multiplier;
 }
 
 void FitnessComputer::resetStreak() {
-    streakCount_ = 0;
-    maxStreak_ = 0;
+    streakLevel_ = 0.0;
+    maxStreakLevel_ = 0.0;
     totalStreakSteps_ = 0;
     maxMultiplier_ = 1.0;
 }
 
-// 041 P2-2 (FR-039) — see the derivation in fitness_computer.h.
+// 041 P2-2 / 045 Phase 0d — exact closed-form gradient of Unified Surface 2.
 gp_vec3 FitnessComputer::scoreGradientWorld(const gp_vec3& offset,
                                             const gp_vec3& tangent) const {
-    const double d = static_cast<double>(offset.norm());
-    if (d < 1e-6) return gp_vec3::Zero();  // at the rabbit: score is maximal
+    using Vec3d = Eigen::Matrix<double, 3, 1>;
+    const Vec3d p(static_cast<double>(offset.x()),
+                  static_cast<double>(offset.y()),
+                  static_cast<double>(offset.z()));
+    const Vec3d t(static_cast<double>(tangent.x()),
+                  static_cast<double>(tangent.y()),
+                  static_cast<double>(tangent.z()));
 
-    const double along = static_cast<double>(offset.dot(tangent));
-    double cosAngle = -along / d;
-    if (cosAngle > 1.0) cosAngle = 1.0;
-    if (cosAngle < -1.0) cosAngle = -1.0;
-    const double angle = std::acos(cosAngle);
+    const double a = p.dot(t);
+    const Vec3d lVec = p - a * t;
+    const double l = lVec.norm();
+    const double aRel = a - goalAlong_;
+    const double dG = std::hypot(aRel, l);
 
-    // kHalfPi, not the obvious name: the Arduino core #defines that identifier,
-    // and this file is now compiled into the xiao firmware too (041 P5-3) so the
-    // objective's gradient has ONE definition rather than a firmware copy.
-    // Value-identical -- a rename, nothing numeric.
-    constexpr double kHalfPi = M_PI / 2.0;
-    const bool clamped = (angle >= kHalfPi);
-    const double angleClamped = clamped ? kHalfPi : angle;
+    const double rEff = std::max(0.0, dG - coreRadius_);
+    const double aAhead = std::max(0.0, aRel - coreRadius_);
+    const double zA = apexOffset_ + std::max(0.0, -a);
+    const double theta = (l > 0.0 || zA > 0.0) ? std::atan2(l, zA) : 0.0;
+    const double thetaEff = std::max(0.0, theta - coreAngleRad_);
 
-    const double distScale = (along <= 0.0) ? distScaleBehind_ : distScaleAhead_;
-    const double effDist = d / distScale;
-    const double effAngle = angleClamped / coneAngleRad_;
-    const double D = 1.0 + effDist * effDist + effAngle * effAngle;
+    // At the goal peak (or anywhere inside coreRadius / coreAngleDeg) all excess terms vanish.
+    if (rEff <= 0.0 && aAhead <= 0.0 && thetaEff <= 0.0) {
+        return gp_vec3::Zero();
+    }
 
-    // Radial part: (2d/S²)·û
-    const gp_vec3 u = offset / static_cast<gp_scalar>(d);
-    gp_vec3 grad = u * static_cast<gp_scalar>(2.0 * d / (distScale * distScale));
+    const double effBehind = rEff / distScaleBehind_;
+    const double effAhead = aAhead / distScaleAhead_;
+    const double effAngle = thetaEff / coneAngleRad_;
+    const double D = 1.0 + effBehind * effBehind + effAhead * effAhead + effAngle * effAngle;
 
-    // Tangential part: (2θc/C²)·∇θ — zero where the angle is clamped, because
-    // the objective's own angle term is flat there.
-    if (!clamped) {
-        const double lateral = std::sqrt(std::max(0.0, d * d - along * along));
-        if (lateral > 1e-9) {
-            const gp_vec3 gradTheta =
-                tangent / static_cast<gp_scalar>(lateral) -
-                u * static_cast<gp_scalar>(along / (d * lateral));
-            grad += gradTheta * static_cast<gp_scalar>(
-                        2.0 * angleClamped / (coneAngleRad_ * coneAngleRad_));
+    Vec3d gradD = Vec3d::Zero();
+
+    // Radial excess term around goal point r + a_goal*t:
+    //   (2 * r_eff / S_behind^2) * ((p - a_goal * t) / d_g)
+    if (rEff > 0.0 && dG > 1e-12) {
+        const Vec3d pGoal = p - goalAlong_ * t;
+        gradD += (pGoal / dG) * (2.0 * rEff / (distScaleBehind_ * distScaleBehind_));
+    }
+
+    // Ahead-of-goal excess term: (2 * a_ahead / S_ahead^2) * t
+    if (aAhead > 0.0) {
+        gradD += t * (2.0 * aAhead / (distScaleAhead_ * distScaleAhead_));
+    }
+
+    // Angular excess term: (2 * theta_eff / C^2) * grad(theta)
+    // where grad(theta) = (z_a / (l^2 + z_a^2)) * e_l + 1_{a < 0} * (l / (l^2 + z_a^2)) * t
+    if (thetaEff > 0.0 && l > 1e-12) {
+        const double denom = l * l + zA * zA;
+        if (denom > 1e-18) {
+            const Vec3d eL = lVec / l;
+            Vec3d gradTheta = eL * (zA / denom);
+            if (a < 0.0) {
+                gradTheta += t * (l / denom);
+            }
+            gradD += gradTheta * (2.0 * thetaEff / (coneAngleRad_ * coneAngleRad_));
         }
     }
 
-    // score = 1/D ⇒ ∇score = −(1/D²)·∇D, and `grad` above is ∇D.
-    return grad * static_cast<gp_scalar>(-1.0 / (D * D));
+    // score = 1 / D  =>  grad(score) = -(1 / D^2) * grad(D)
+    const Vec3d gradS = gradD * (-1.0 / (D * D));
+    return gp_vec3(static_cast<gp_scalar>(gradS.x()),
+                   static_cast<gp_scalar>(gradS.y()),
+                   static_cast<gp_scalar>(gradS.z()));
 }

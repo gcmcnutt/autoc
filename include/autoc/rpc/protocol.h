@@ -310,6 +310,18 @@ struct WorkerInit {
   double craftGyroBiasSigmaDps = 0.0;
   double craftCompassYawSigmaDeg = 0.0;
 
+  // 045 Phase 0d — Unified Surface 2 (S2B default / S2A via coreRadius, coreAngleDeg)
+  // + leaky streak + composite control-effort slew weight + min rabbit speed for
+  // crash-padding tick horizon (RPC-only; zero .dmp v6 break).
+  double fitCoreRadius = 0.0;
+  double fitApexOffset = 0.5;
+  double fitGoalAlong = -3.0;
+  double fitCoreAngleDeg = 0.0;
+  double fitStreakDecayRatio = 4.0;
+  double controlEffortSlewTau = 2.0;
+  double inavRcExpo = 65.0;
+  double rabbitSpeedMin = 8.0;
+
   template<class Archive>
   void serialize(Archive& ar) {
     int m = static_cast<int>(mode);
@@ -334,7 +346,10 @@ struct WorkerInit {
        windVariation,
        // 045 parity upgrade -- latency/jitter + gyro-bias + compass-yaw
        computeLatencyMsec, computeLatencyJitterSigmaMsec,
-       craftGyroBiasSigmaDps, craftCompassYawSigmaDeg);
+       craftGyroBiasSigmaDps, craftCompassYawSigmaDeg,
+       // 045 Phase 0d -- Unified Surface 2 + leaky streak + control-effort tau/expo + rabbitSpeedMin (RPC-only)
+       fitCoreRadius, fitApexOffset, fitGoalAlong, fitCoreAngleDeg,
+       fitStreakDecayRatio, controlEffortSlewTau, inavRcExpo, rabbitSpeedMin);
     mode = static_cast<Mode>(m);
   }
 };
@@ -937,9 +952,10 @@ struct TrackerDiag {
 // Re-exported via fitness_decomposition.h (which includes protocol.h).
 struct ScenarioScore {
   gp_fitness score;            // Tracking (negated accumulated points, lower = better)
-  gp_fitness stability_score;  // Per-tick (|out_pt|-1) + (|out_rl|-1) summed; lower = better
-  gp_fitness energy_score;     // Convex throttle-power integral (>= 0; lower = better)
-  gp_fitness excess_rotation = 0;  // 043 T102: craft_rotation - path_rotation (rad)
+  gp_fitness stability_score;  // Diagnostic only: per-tick (|out_pt|-1) + (|out_rl|-1) summed
+  gp_fitness energy_score;     // Convex throttle-power integral (>= 0, crash-padded; lower = better)
+  gp_fitness control_effort = 0.0; // 045 Phase 0d: composite magnitude+slew effort (crash-padded, RPC-only; lower = better)
+  gp_fitness excess_rotation = 0;  // 043 T102 diagnostic: craft_rotation - path_rotation (rad)
   gp_fitness craft_rotation = 0;
   gp_fitness path_rotation = 0;
   gp_fitness prediction_score; // 038 US3: tracker aux span/closure-predictor error
@@ -959,6 +975,7 @@ struct ScenarioScore {
 
   ScenarioScore()
       : score(0.0), stability_score(0.0), energy_score(0.0),
+        control_effort(0.0),
         prediction_score(0.0),
         crashed(false), crashReason(CrashReason::None),
         egress_kind(autoc::eval::ArenaEgressKind::NONE),
@@ -969,7 +986,7 @@ struct ScenarioScore {
   void serialize(Archive& ar) {
     int cr = static_cast<int>(crashReason);
     int ek = static_cast<int>(egress_kind);
-    ar(score, stability_score, energy_score,
+    ar(score, stability_score, energy_score, control_effort,
        excess_rotation, craft_rotation, path_rotation,
        prediction_score,
        crashed, cr, ek,

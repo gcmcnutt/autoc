@@ -64,6 +64,7 @@ struct InavFwRateGains {                       // raw-ok: FDM-native config bloc
     double lockTimeMaxMs = 500.0;               // I-lock memory window
     double itermLimitPct = 33.0;                // I clamp as % of pidSumLimit
     double pidSumLimit = 500.0;                 // output clamp, fixed-wing
+    double rcExpo = 0.0;                        // INAV rc_expo [0..100] % (0 = linear; flying config = 65)
 };
 
 // Per-axis mutable state, reset at scenario init (determinism). ⛔ No attitude
@@ -100,6 +101,19 @@ inline double pt1Gain(double dt, double fcHz) {          // raw-ok: FDM-native
     if (fcHz <= 0.0) return 1.0;  // 0 = disabled → pass-through
     const double rc = 1.0 / (2.0 * M_PI * fcHz);
     return dt / (dt + rc);
+}
+
+// INAV native RC expo curve (~/inav/src/main/fc/rc_curves.c rcLookup(), called
+// in fc_core.c:397-398 via getAxisRcCommand()). Normalized stick command x in
+// [-1, +1] maps to stickDeflection = 500*x (tmpf = 5*x):
+//   rcLookup(500*x, expo) / 500 = ((2500 + expo*(25*x^2 - 25)) * 5*x / 25) / 500
+//                               = x * ((1 - e) + e * x^2),  e = expo / 100.
+// Clamps command to [-1, +1] (matching INAV constrain(rawData - 1500, -500, 500))
+// and rcExpoPct to [0, 100]. At rcExpoPct == 0 this is an exact identity.
+inline double applyInavRcExpo(double command, double rcExpoPct) {  // raw-ok: FDM-native
+    const double x = std::clamp(command, -1.0, 1.0);
+    const double e = std::clamp(rcExpoPct, 0.0, 100.0) / 100.0;
+    return x * ((1.0 - e) + e * x * x);
 }
 
 // Gaussian setpoint-attenuation width. The well's FWHM is
@@ -151,7 +165,8 @@ inline double inavFwRateStep(const InavFwRateGains& g, InavFwRateState& s,
     }
     const double filteredGyro = s.gyroPt1;
 
-    double rateTarget = command * g.maxRate;                              // deg/s
+    const double shapedCmd = applyInavRcExpo(command, g.rcExpo);
+    double rateTarget = shapedCmd * g.maxRate;                            // deg/s
     rateTarget = std::clamp(rateTarget, -kGyroSaturationLimitDps, kGyroSaturationLimitDps);
     const double rateError = rateTarget - filteredGyro;
 
