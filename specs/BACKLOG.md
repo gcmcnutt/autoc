@@ -1,6 +1,6 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-11-30
+**Last Updated**: 2026-12-03
 
 > ⭐ **045 RESCOPED 2026-11-30 → M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).**
 > Following the end-to-end audit ([`045-m2-tracking/coordinate-audit.md`](045-m2-tracking/coordinate-audit.md)), 045 Phase 0c sweeps CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17), `.ini` sync + entry dither + `inih` hardening (F-04, F-07), renderer/protocol fixes (F-14, F-15), INAV/Xiao safety + log v7 (F-01 semantic flags with bit 24 reserved, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` without PG/CLI changes, L9 INAV IWDG reverted/deferred, F-13b, BLE boot-hang, `timestamp_us`, `embedded_pathgen_selector.h`), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (incl. **F-02** external compass alignment), and a fresh M1 800-gen baseline + flight. Former M2 phases (US8–US11) and M2 audit/backlog items (F-13a, FR-022, 041 predictor E1–E2, `tracker_dmp_inspect`, occlusion & `SignalAmbientKnee`) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md).
@@ -43,7 +43,17 @@
 
 ---
 
-## 045 deferrals (filed 2026-11-12, updated 2026-11-30)
+## 045 deferrals (filed 2026-11-12, updated 2026-12-03)
+
+### [045 US10 / t2-m1 postmortem, filed 2026-12-03 · training / selection] Micro-Segment Lexicase Scoring
+
+**Motivation:** Today's lexicase selection collapses each ~30 s scenario flight into a single scalar tracking score, relying on a game-style 5× streak multiplier (with a 76-point 1-tick hard reset cliff) to force sustained whole-flight tracking rather than single-burst peaking ([`t2-m1-postmortem.md`](045-m2-tracking/t2-m1-postmortem.md)). Splitting each flight into **3–5 s or regime-tagged micro-segments** (e.g., entry/acquisition, straight/level, steady turn, Split-S reversal, gust recovery) and presenting each micro-segment as its own lexicase case applies direct per-segment selection pressure across the entire flight without artificial streak multipliers or 1-tick guillotines.
+
+**Design caveats to resolve before adopting:**
+- **Temporal credit assignment / exit-to-entry coupling:** Adjacent segments are physically coupled — a policy can sacrifice exit airspeed, altitude, or attitude at the end of segment $k$ to pad segment $k$'s score while sabotaging segment $k+1$. Lexicase across all segments penalizes chronic bleed-over, but may still need overlapping windows, terminal-state continuity terms, or crash propagation so early segments cannot free-ride on later failure.
+- **`EvalResultsLite` & cache/selection sizing:** Splitting 294 scenarios into 6–10 segments expands the per-genome case vector from 294 to ~1,800–3,000 floats (~36–60 MB/gen at `pop = 5,000` for score + tie-break arrays). Keep `EvalResultsLite` compact, check worker→parent serialization overhead, and watch lexicase case-sampling / cache-locality cost so the `T111b` 2.1× training speedup is preserved.
+
+**Trigger:** Revisit after `045-t3` tests the simpler flat-top flight tube + leaky duration bonus + expo/effort cleanup on whole-scenario scores; promote if leaky duration still leaves uneven regime coverage or streak-gaming artifacts.
 
 ### [045 US9 / L9, filed 2026-11-30 · INAV fork · REVERTED / DEFERRED] INAV STM32F7 IWDG flight-controller watchdog (R-4)
 
