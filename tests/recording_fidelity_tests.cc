@@ -258,6 +258,18 @@ TEST(RecordingFidelity, RecordedRunConfigSurvivesAndIncludes041Knobs_T043) {
     rc.flightArena.radius_m      = 66.5f;
     rc.flightArena.floor_agl_m   = 17.25f;
     rc.flightArena.ceiling_agl_m = 88.75f;
+    // 045 Phase 0d (v7) — all 10 provenance fields set to non-default values so
+    // any silent fallback to defaults fails immediately.
+    rc.fitCoreRadius            = 1.25;
+    rc.fitApexOffset            = 0.75;
+    rc.fitGoalAlong             = -4.25;
+    rc.fitCoreAngleDeg          = 12.5;
+    rc.fitStreakDecayRatio      = 3.5;
+    rc.inavRcExpo               = 55.0;
+    rc.controlEffortTiebreak    = false;
+    rc.controlEffortSlewTau     = 2.75;
+    rc.lexicographicElitismBand = 0.0125;
+    rc.nnWeightDecay            = 0.0075;
 
     std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
     {
@@ -296,6 +308,42 @@ TEST(RecordingFidelity, RecordedRunConfigSurvivesAndIncludes041Knobs_T043) {
     EXPECT_DOUBLE_EQ(back.envelopeSpanLo, 0.02);
     EXPECT_DOUBLE_EQ(back.envelopeSpanHi, 0.35);
     EXPECT_DOUBLE_EQ(back.envelopeCentroidRadius, 0.5);
+
+    // 045 Phase 0d (v7) provenance tail — all 10 fields round-trip cleanly.
+    EXPECT_DOUBLE_EQ(back.fitCoreRadius, 1.25);
+    EXPECT_DOUBLE_EQ(back.fitApexOffset, 0.75);
+    EXPECT_DOUBLE_EQ(back.fitGoalAlong, -4.25);
+    EXPECT_DOUBLE_EQ(back.fitCoreAngleDeg, 12.5);
+    EXPECT_DOUBLE_EQ(back.fitStreakDecayRatio, 3.5);
+    EXPECT_DOUBLE_EQ(back.inavRcExpo, 55.0);
+    EXPECT_EQ(back.controlEffortTiebreak, false);
+    EXPECT_DOUBLE_EQ(back.controlEffortSlewTau, 2.75);
+    EXPECT_DOUBLE_EQ(back.lexicographicElitismBand, 0.0125);
+    EXPECT_DOUBLE_EQ(back.nnWeightDecay, 0.0075);
+
+    // Full EvalResults v7 archive round-trip carrying the same provenance.
+    EvalResults evOut;
+    evOut.runConfig = rc;
+    std::stringstream evStream(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        cereal::BinaryOutputArchive oa(evStream);
+        oa(evOut);
+    }
+    EvalResults evIn;
+    {
+        cereal::BinaryInputArchive ia(evStream);
+        ia(evIn);
+    }
+    EXPECT_DOUBLE_EQ(evIn.runConfig.fitCoreRadius, 1.25);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.fitApexOffset, 0.75);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.fitGoalAlong, -4.25);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.fitCoreAngleDeg, 12.5);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.fitStreakDecayRatio, 3.5);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.inavRcExpo, 55.0);
+    EXPECT_EQ(evIn.runConfig.controlEffortTiebreak, false);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.controlEffortSlewTau, 2.75);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.lexicographicElitismBand, 0.0125);
+    EXPECT_DOUBLE_EQ(evIn.runConfig.nnWeightDecay, 0.0075);
 }
 
 TEST(RecordingFidelity, RecordedConfigIsIndependentOfTheLiveIni_T043) {

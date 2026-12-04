@@ -178,6 +178,17 @@ static void stampEvalResultsProvenance(EvalResults& results) {
     rc.flightArena.radius_m      = static_cast<gp_scalar>(cfg.flightArenaRadius);
     rc.flightArena.floor_agl_m   = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
     rc.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+    // 045 Phase 0d — Unified Surface 2 + leaky streak + control-effort + decay provenance (v7).
+    rc.fitCoreRadius            = cfg.fitCoreRadius;
+    rc.fitApexOffset            = cfg.fitApexOffset;
+    rc.fitGoalAlong             = cfg.fitGoalAlong;
+    rc.fitCoreAngleDeg          = cfg.fitCoreAngleDeg;
+    rc.fitStreakDecayRatio      = cfg.fitStreakDecayRatio;
+    rc.inavRcExpo               = cfg.inavRcExpo;
+    rc.controlEffortTiebreak    = cfg.controlEffortTiebreak;
+    rc.controlEffortSlewTau     = cfg.controlEffortSlewTau;
+    rc.lexicographicElitismBand = cfg.lexicographicElitismBand;
+    rc.nnWeightDecay            = cfg.nnWeightDecay;
 }
 
 // Compute (and cache) the scenarioSeed table once the per-run scenario

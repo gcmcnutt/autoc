@@ -56,9 +56,10 @@ struct EnvelopeState {
     //
     // Matches FitnessComputer::applyStreak step-for-step at 50 ms ticks while
     // remaining invariant across control cadences (25/50/100 ms).
+    // Constitution III/VII: all 4 arguments are REQUIRED — no silent default
+    // parameters.
     void advance(bool inside, double tick_msec,
-                 double ramp_sec = kDefaultRampSec,
-                 double streak_decay_ratio = kDefaultStreakDecayRatio) {
+                 double ramp_sec, double streak_decay_ratio) {
         in_envelope = inside;
         const double ramp_msec = (ramp_sec > 0.0) ? (ramp_sec * 1000.0) : 0.0;
         if (inside) {

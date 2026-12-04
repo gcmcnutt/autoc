@@ -547,6 +547,21 @@ struct RecordedRunConfig {
   // the FLOOR, so a reader without the floor cannot recompute it.
   autoc::eval::FlightArena flightArena;
 
+  // 045 Phase 0d — Unified Surface 2 + leaky streak + post-expo control-effort
+  // tie-break + weight decay provenance (EvalResults v7). Stamped autoc-side so
+  // every v7 dmp is 100% self-describing for renderer, dmp-dump, and analytics
+  // without reading a drifted .ini or falling back to compiled defaults.
+  double fitCoreRadius = 0.0;
+  double fitApexOffset = 0.5;
+  double fitGoalAlong = -3.0;
+  double fitCoreAngleDeg = 0.0;
+  double fitStreakDecayRatio = 4.0;
+  double inavRcExpo = 65.0;
+  bool controlEffortTiebreak = true;
+  double controlEffortSlewTau = 2.0;
+  double lexicographicElitismBand = 0.005;
+  double nnWeightDecay = 0.003;
+
   template<class Archive>
   void serialize(Archive& ar) {
     ar(fitDistScaleBehind, fitDistScaleAhead, fitConeAngleDeg,
@@ -559,7 +574,12 @@ struct RecordedRunConfig {
        envelopeSpanLo, envelopeSpanHi, envelopeCentroidRadius,
        // 041 P2-4 — appended; the EvalResults v4 bump is what makes older dmps
        // fail loud rather than mis-read this tail.
-       flightArena);
+       flightArena,
+       // 045 Phase 0d — appended; the EvalResults v7 bump makes v6 and older
+       // dmps fail loud rather than mis-read this tail.
+       fitCoreRadius, fitApexOffset, fitGoalAlong, fitCoreAngleDeg,
+       fitStreakDecayRatio, inavRcExpo, controlEffortTiebreak,
+       controlEffortSlewTau, lexicographicElitismBand, nnWeightDecay);
   }
 };
 
@@ -743,7 +763,12 @@ struct EvalResults {
   // craft-sensor history (layout v4). AircraftState's count check already
   // refuses a 45-wide tick; the bump names the cause. v5 dmps (smoke A, the
   // 45-input baselines) are read by tag `044-last-45in`.
-  static constexpr std::uint32_t kSchemaVersion = 6;
+  // 045 Phase 0d — v6 → v7: RecordedRunConfig gained the 10 Phase 0d provenance
+  // fields (Unified Surface 2 geometry, leaky streak decay, INAV RC expo,
+  // control-effort tie-break, lexicographic elitism band, weight decay) so
+  // renderer and dmp-dump carry zero silent fallback defaults. v6 dmps fail
+  // loud on v7 readers (Constitution V & VII).
+  static constexpr std::uint32_t kSchemaVersion = 7;
 
   template<class Archive>
   void serialize(Archive& ar, const std::uint32_t version) {
@@ -907,8 +932,8 @@ struct EvalResults {
 //
 // ⚠️ Keep this in step with EvalResults::kSchemaVersion — the static_assert
 // below makes a one-sided edit a compile error rather than a runtime surprise.
-CEREAL_CLASS_VERSION(EvalResults, 6)
-static_assert(EvalResults::kSchemaVersion == 6,
+CEREAL_CLASS_VERSION(EvalResults, 7)
+static_assert(EvalResults::kSchemaVersion == 7,
               "EvalResults::kSchemaVersion and CEREAL_CLASS_VERSION(EvalResults, N) "
               "must agree — bump both or neither.");
 

@@ -49,13 +49,13 @@ public:
     static constexpr double kDefaultStreakMultMax    = 5.0;
     static constexpr double kDefaultStreakDecayRatio = 4.0;   // FitStreakDecayRatio
 
+    // Constitution III/VII: all 11 parameters are REQUIRED — no silent default
+    // arguments. Use the named kDefault* constants above only when explicitly
+    // constructing a reference fixture.
     FitnessComputer(double distScaleBehind, double distScaleAhead, double coneAngleDeg,
                     double streakThreshold, int streakStepsToMax, double streakMultMax,
-                    double coreRadius = kDefaultCoreRadius,
-                    double apexOffset = kDefaultApexOffset,
-                    double goalAlong = kDefaultGoalAlong,
-                    double coreAngleDeg = kDefaultCoreAngleDeg,
-                    double streakDecayRatio = kDefaultStreakDecayRatio);
+                    double coreRadius, double apexOffset, double goalAlong,
+                    double coreAngleDeg, double streakDecayRatio);
 
     // Compute step score from along-track and cross-track distances.
     // along: positive = ahead of rabbit/target, negative = behind (preferred)

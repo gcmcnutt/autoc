@@ -197,15 +197,16 @@ TEST(EnvelopeAccelInputs, EnvelopeSecsRampsLeakyDecaysAndSaturates_T040d) {
 TEST(EnvelopeAccelInputs, EnvelopeSecsDecaysOnExitOnly_NotOnAnythingElse_T040d2) {
     constexpr double kRampSec = 5.0;
     constexpr double kTickMsec = 50.0;
+    constexpr double kDecayRatio = 4.0;
 
     EnvelopeState env;
-    for (int k = 0; k < 20; ++k) env.advance(true, kTickMsec, kRampSec);
+    for (int k = 0; k < 20; ++k) env.advance(true, kTickMsec, kRampSec, kDecayRatio);
     const float held = env.normalizedSecs(kRampSec);
 
     // Staying inside keeps accumulating — nothing else (regime change,
     // visibility, engage) is even expressible here, which is the point: the
     // decay condition has exactly one input.
-    env.advance(true, kTickMsec, kRampSec);
+    env.advance(true, kTickMsec, kRampSec, kDecayRatio);
     EXPECT_GT(env.normalizedSecs(kRampSec), held);
 }
 
@@ -267,7 +268,12 @@ TEST(EnvelopeAccelInputs, M1FlagMatchesObjectiveThresholdTickForTick_T040f) {
     constexpr double kThreshold = 0.5;
     const FitnessComputer scorer(
         /*distScaleBehind=*/5.0, /*distScaleAhead=*/2.0, /*coneAngleDeg=*/45.0,
-        kThreshold, /*rampTicks=*/100, /*multiplierMax=*/1.0);
+        kThreshold, /*rampTicks=*/100, /*multiplierMax=*/1.0,
+        FitnessComputer::kDefaultCoreRadius,
+        FitnessComputer::kDefaultApexOffset,
+        FitnessComputer::kDefaultGoalAlong,
+        FitnessComputer::kDefaultCoreAngleDeg,
+        FitnessComputer::kDefaultStreakDecayRatio);
 
     int transitions = 0;
     bool prev = false;
@@ -277,7 +283,9 @@ TEST(EnvelopeAccelInputs, M1FlagMatchesObjectiveThresholdTickForTick_T040f) {
         const double stepScore = scorer.decomposeStepScore(along, lateral).score;
 
         EnvelopeState env;
-        env.advance(stepScore >= kThreshold, 50.0);
+        env.advance(stepScore >= kThreshold, 50.0,
+                    EnvelopeState::kDefaultRampSec,
+                    EnvelopeState::kDefaultStreakDecayRatio);
 
         AircraftState st = makeState(gp_quat::Identity());
         st.setInEnvelope(env.in_envelope);
@@ -486,7 +494,13 @@ TEST(BoundaryClosureRate, IsCadenceInvariantByConstruction_P2_2g) {
 // At the score maximum (Unified Surface 2 goal peak a = -3.0 m) there is no
 // improvement direction, and the honest answer is zero rather than an arbitrary unit vector.
 TEST(ScoreGradient, IsZeroAtGoalPeak_P2_2h) {
-    const FitnessComputer scorer(5.0, 2.0, 45.0, 0.5, 100, 5.0);
+    const FitnessComputer scorer(
+        5.0, 2.0, 45.0, 0.5, 100, 5.0,
+        FitnessComputer::kDefaultCoreRadius,
+        FitnessComputer::kDefaultApexOffset,
+        FitnessComputer::kDefaultGoalAlong,
+        FitnessComputer::kDefaultCoreAngleDeg,
+        FitnessComputer::kDefaultStreakDecayRatio);
     const gp_vec3 tangent(1.0f, 0.0f, 0.0f);
     // Exactly at the S2B goal peak (-3.0 m behind rabbit/target).
     EXPECT_NEAR(static_cast<double>(scorer.scoreGradientWorld(gp_vec3(-3.0f, 0.0f, 0.0f), tangent).norm()),
@@ -510,7 +524,13 @@ TEST(ScoreGradient, IsZeroAtGoalPeak_P2_2h) {
 // same formula — a gradient that agrees with a second copy of its own algebra
 // proves nothing about whether either matches the score.
 TEST(ScoreGradient, PointsUphillOnTheActualScoringSurface_P2_2h) {
-    const FitnessComputer scorer(5.0, 2.0, 45.0, 0.5, 100, 5.0);
+    const FitnessComputer scorer(
+        5.0, 2.0, 45.0, 0.5, 100, 5.0,
+        FitnessComputer::kDefaultCoreRadius,
+        FitnessComputer::kDefaultApexOffset,
+        FitnessComputer::kDefaultGoalAlong,
+        FitnessComputer::kDefaultCoreAngleDeg,
+        FitnessComputer::kDefaultStreakDecayRatio);
     const gp_vec3 tangent(1.0f, 0.0f, 0.0f);
 
     // ⚠️ The finite difference runs in DOUBLE, deliberately. gp_vec3 is

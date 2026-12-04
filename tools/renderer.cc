@@ -3600,75 +3600,38 @@ void Renderer::createStopwatch() {
   stopwatchTimeActor->GetTextProperty()->SetJustificationToCentered();
 }
 
-// 037 P-O12 — running PATH score to `currentTime` for arena `arena`, replayed
-// through the SAME FitnessComputer math as autoc/dmp_dump so the HUD number IS
-// the recorded fitness (not a lookalike). Returns Σ(stp×mult×cadenceTickScale)
-// over revealed ticks; sets outMult to the current ×multiplier. Mirrors
-// dmp_dump.cc's per-tick along/lateral→computeStepScore→applyStreak.
-// 038 P0-B (T010): fitness cone + cadence come from the dmp-recorded,
-// self-describing RecordedRunConfig, NOT the live .ini (M2 greenfield — no
-// fallback; a pre-038 dmp is replayed by checking out the matching code).
+// 037 P-O12 / 045 Phase 0d — running PATH score to `currentTime` for arena `arena`,
+// replayed through the SAME FitnessComputer streak math as autoc/dmp_dump using
+// the recorded per-tick `stepScore` from `evalResults.tickList[arena].ticks[ti - 1]`
+// (matching src/eval/fitness_decomposition.cc:245) — zero recompute drift and zero
+// silent fallback defaults. Returns Σ(stp×mult×cadenceTickScale) over revealed ticks;
+// sets outMult to the current ×multiplier.
+// 038 P0-B (T010) + 045 v7: all 11 fitness cone/streak params + cadence come from
+// the dmp-recorded, self-describing RecordedRunConfig, NOT the live .ini.
 double Renderer::replayScore(int arena, gp_scalar currentTime, double& outMult) {
   outMult = 1.0;
-  if (arena < 0 || arena >= static_cast<int>(statesByScenario.size())) return 0.0;
-  const std::vector<AircraftState>& states = statesByScenario[arena];
-  if (states.empty()) return 0.0;
-
-  // Mode dispatch: tracker iff this arena carries a target trajectory. Tracker
-  // dmps have NO pathList, so the score must replay against the trail-rabbit
-  // (target_pos − v̂·trail_distance) with the target-velocity tangent — exactly
-  // as fitness_decomposition.cc's tracker branch and dmp_dump.cc do. Before
-  // this branch existed, tracker runs fell through the pathgen-empty
-  // early-return and the HUD showed a flat ×1.0 (no streak) for every M2 run.
-  const bool isTracker = arena < static_cast<int>(targetsByScenario.size())
-                         && !targetsByScenario[arena].empty();
-  const std::vector<Path>* path = nullptr;
-  if (!isTracker) {
-    if (arena >= static_cast<int>(evalResults.pathList.size())) return 0.0;
-    path = &evalResults.pathList[arena];
-    if (path->empty()) return 0.0;
-  }
+  if (arena < 0 || arena >= static_cast<int>(evalResults.tickList.size())) return 0.0;
+  const std::vector<EvalTick>& ticks = evalResults.tickList[arena].ticks;
+  if (ticks.empty()) return 0.0;
 
   const RecordedRunConfig& rc = evalResults.runConfig;
   const double dtSec = rc.simTimeStepMsec / 1000.0;
   int streakStepsToMax = static_cast<int>(rc.fitStreakRampSec / dtSec);
   if (streakStepsToMax < 1) streakStepsToMax = 1;
   FitnessComputer fc(rc.fitDistScaleBehind, rc.fitDistScaleAhead, rc.fitConeAngleDeg,
-                     rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax);
+                     rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax,
+                     rc.fitCoreRadius, rc.fitApexOffset, rc.fitGoalAlong,
+                     rc.fitCoreAngleDeg, rc.fitStreakDecayRatio);
   fc.resetStreak();
 
   const unsigned long curMs = static_cast<unsigned long>(currentTime * 1000.0f);
-  gp_vec3 prevTangent = gp_vec3::UnitX();
   double score = 0.0;
-  for (size_t ti = 1; ti < states.size(); ++ti) {
-    if (states[ti].getSimTimeMsec() > curMs) break;
-    const gp_vec3 pos = states[ti].getPosition();
-    gp_vec3 tangent, anchor;
-    if (isTracker) {
-      // Trail-rabbit anchor + target-velocity tangent (both already shifted to
-      // display altitude in lockstep with `pos`, so the offset below cancels it).
-      const std::vector<CopiedTargetSample>& targets = targetsByScenario[arena];
-      const size_t tgi = std::min(ti, targets.size() - 1);
-      anchor = targets[tgi].trail_rabbit_position;
-      const gp_vec3 tvel = targets[tgi].velocity;
-      const double vn = tvel.norm();
-      if (vn > 0.01) { tangent = tvel / vn; prevTangent = tangent; } else tangent = prevTangent;
-    } else {
-      const int pIdx = std::clamp(states[ti].getThisPathIndex(), 0,
-                                  static_cast<int>(path->size()) - 1);
-      if (pIdx + 1 < static_cast<int>(path->size())) {
-        tangent = path->at(pIdx + 1).start - path->at(pIdx).start;
-        double tn = tangent.norm();
-        if (tn > 0.01) { tangent /= tn; prevTangent = tangent; } else tangent = prevTangent;
-      } else tangent = prevTangent;
-      anchor = path->at(pIdx).start;
-    }
-    const gp_vec3 off = pos - anchor;
-    const double along = off.dot(tangent);
-    const double lateral = (off - along * tangent).norm();
-    const double stp = fc.computeStepScore(along, lateral);
+  for (size_t ti = 1; ti <= ticks.size(); ++ti) {
+    const EvalTick& tk = ticks[ti - 1];
+    if (tk.state.getSimTimeMsec() > curMs) break;
+    const double stp = static_cast<double>(tk.stepScore);
     const double ms = fc.applyStreak(stp);
-    outMult = (stp > 0.0) ? ms / stp : 1.0;
+    outMult = fc.getStreakMultiplier();
     score += ms * rc.cadenceTickScale;  // 038 P0-B — recorded cadence, not compiled kCadenceTickScale
   }
   return score;

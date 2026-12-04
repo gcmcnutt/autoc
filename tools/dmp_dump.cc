@@ -640,6 +640,28 @@ int main(int argc, char** argv) {
       std::cout << "    up_m: " << (fa.ceiling_agl_m - arm_agl) << "\n";
       std::cout << "    down_m: " << (arm_agl - fa.floor_agl_m) << "\n";
     }
+    // 045 Phase 0d (EvalResults v7) — full self-describing run config provenance.
+    {
+      const RecordedRunConfig& rc = results.runConfig;
+      std::cout << "  schema_version: " << EvalResults::kSchemaVersion << "\n";
+      std::cout << "  run_config:\n";
+      std::cout << "    fit_dist_scale_behind: " << rc.fitDistScaleBehind << "\n";
+      std::cout << "    fit_dist_scale_ahead: " << rc.fitDistScaleAhead << "\n";
+      std::cout << "    fit_cone_angle_deg: " << rc.fitConeAngleDeg << "\n";
+      std::cout << "    fit_core_radius: " << rc.fitCoreRadius << "\n";
+      std::cout << "    fit_apex_offset: " << rc.fitApexOffset << "\n";
+      std::cout << "    fit_goal_along: " << rc.fitGoalAlong << "\n";
+      std::cout << "    fit_core_angle_deg: " << rc.fitCoreAngleDeg << "\n";
+      std::cout << "    fit_streak_threshold: " << rc.fitStreakThreshold << "\n";
+      std::cout << "    fit_streak_ramp_sec: " << rc.fitStreakRampSec << "\n";
+      std::cout << "    fit_streak_multiplier_max: " << rc.fitStreakMultiplierMax << "\n";
+      std::cout << "    fit_streak_decay_ratio: " << rc.fitStreakDecayRatio << "\n";
+      std::cout << "    inav_rc_expo: " << rc.inavRcExpo << "\n";
+      std::cout << "    control_effort_tiebreak: " << (rc.controlEffortTiebreak ? "true" : "false") << "\n";
+      std::cout << "    control_effort_slew_tau: " << rc.controlEffortSlewTau << "\n";
+      std::cout << "    lexicographic_elitism_band: " << rc.lexicographicElitismBand << "\n";
+      std::cout << "    nn_weight_decay: " << rc.nnWeightDecay << "\n";
+    }
     std::cout << "scenarios:\n";
     for (size_t i = 0; i < scores.size(); ++i) {
       const auto& s = scores[i];
@@ -769,7 +791,9 @@ int main(int argc, char** argv) {
         (si < results.pathList.size()) ? &results.pathList[si] : nullptr;
 
     FitnessComputer fc(rc.fitDistScaleBehind, rc.fitDistScaleAhead, rc.fitConeAngleDeg,
-                       rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax);
+                       rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax,
+                       rc.fitCoreRadius, rc.fitApexOffset, rc.fitGoalAlong,
+                       rc.fitCoreAngleDeg, rc.fitStreakDecayRatio);
     fc.resetStreak();
     gp_vec3 prevTangent = gp_vec3::UnitX();
     // 041 P2-4 — per-scenario Ps state. Reset here, per scenario, so the first

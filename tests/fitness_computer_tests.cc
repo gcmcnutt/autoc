@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <cmath>
+#include <type_traits>
 #include <vector>
 
 #include "autoc/eval/cone_constants.h"
@@ -68,19 +69,38 @@ double refScore(double along, double lat,
 // Unified Surface 2 (S2B default + S2A configurable) scoring tests (045 Phase 0d)
 // ========================================================================
 
-TEST(FitnessComputer045, DefaultArgsMatchExplicitS2BDefaults) {
-    // 6-arg constructor must pick up locked S2B defaults automatically.
-    const FitnessComputer sixArg(kBehindScale, kAheadScale, kCrossSectionDeg,
-                                 kStreakThresh, kStreakSteps, kStreakMultMax);
+TEST(FitnessComputer045, NamedDefaultConstantsMatchExplicitS2BAndNoSilentFallback) {
+    // Constitution III/VII: FitnessComputer requires all 11 explicit arguments
+    // (no silent 6-arg constructor) and EnvelopeState::advance requires all 4.
+    static_assert(!std::is_constructible_v<FitnessComputer,
+                                           double, double, double, double, int, double>,
+                  "FitnessComputer must not allow silent 6-arg fallback construction");
+    static_assert(std::is_constructible_v<FitnessComputer,
+                                          double, double, double, double, int, double,
+                                          double, double, double, double, double>,
+                  "FitnessComputer must require all 11 explicit parameters");
+
+    const FitnessComputer fromDefaults(
+        FitnessComputer::kDefaultBehindScale,
+        FitnessComputer::kDefaultAheadScale,
+        FitnessComputer::kDefaultCrossSectionDeg,
+        FitnessComputer::kDefaultStreakThreshold,
+        FitnessComputer::kDefaultStreakStepsToMax,
+        FitnessComputer::kDefaultStreakMultMax,
+        FitnessComputer::kDefaultCoreRadius,
+        FitnessComputer::kDefaultApexOffset,
+        FitnessComputer::kDefaultGoalAlong,
+        FitnessComputer::kDefaultCoreAngleDeg,
+        FitnessComputer::kDefaultStreakDecayRatio);
     const FitnessComputer explicitArg = makeDefaultS2B();
 
     const std::pair<double, double> pts[] = {
         {-3.0, 0.0}, {-1.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {-3.0, 5.0}, {-6.0, 5.0}, {-10.0, 0.0},
     };
     for (const auto& [a, l] : pts) {
-        EXPECT_DOUBLE_EQ(sixArg.computeStepScore(a, l), explicitArg.computeStepScore(a, l));
+        EXPECT_DOUBLE_EQ(fromDefaults.computeStepScore(a, l), explicitArg.computeStepScore(a, l));
     }
-    EXPECT_DOUBLE_EQ(sixArg.getStreakDecayRatio(), kStreakDecayRatio);
+    EXPECT_DOUBLE_EQ(fromDefaults.getStreakDecayRatio(), kStreakDecayRatio);
 }
 
 TEST(FitnessComputer045, ConeConstantsDefaultMemberInitializersMatchS2B) {
