@@ -1,0 +1,366 @@
+===== version
+version
+# INAV/MATEKF722MINI 8.0.0 Dec  1 2026 / 20:37:43 (64c4ee39) 
+# GCC-13.2.1 20231009
+
+# 
+===== status
+status
+INAV/MATEKF722MINI 8.0.0 Dec  1 2026 / 20:37:43 (64c4ee39) 
+GCC-13.2.1 20231009
+System Uptime: 498 seconds
+Current Time: 2026-12-05T16:25:53.566-08:00
+Voltage: 0.48V (0S battery - NOT PRESENT)
+CPU Clock=216MHz, GYRO=MPU6000, ACC=MPU6000, BARO=SPL06, MAG=QMC5883
+STM32 system clocks:
+  SYSCLK = 216 MHz
+  HCLK   = 216 MHz
+  PCLK1  = 54 MHz
+  PCLK2  = 108 MHz
+Sensor status: GYRO=OK, ACC=OK, MAG=OK, BARO=OK, RANGEFINDER=NONE, OPFLOW=NONE, GPS=OK
+Stack size: 6144, Stack address: 0x20010000, Heap available: 1820
+I2C Errors: 50, config size: 10885, max available config: 16384
+ADC channel usage:
+   BATTERY : configured = ADC 1, used = ADC 1
+      RSSI : configured = ADC 3, used = none
+   CURRENT : configured = ADC 2, used = none
+  AIRSPEED : configured = ADC 4, used = none
+System load: 14, cycle time: 515, PID rate: 1941, RX rate: 49, System rate: 9
+Arming disabled flags: NAV RX CLI
+  DISABLE NAVIGATION FIRST
+  FIRST WP TOO FAR
+OSD: not enabled
+VTX: not detected
+GPS: HW Version: UBLOX8 Proto: 18.00 Baud: 57600
+  SATS: 17
+  HDOP:  1.620
+  EPH :  1.140 m
+  EPV :  1.920 m
+  GNSS Capabilities:
+    GNSS Provider active/default
+    GPS 1/1
+    Galileo 1/0
+    BeiDou 0/0
+    Glonass 1/1
+    Max concurrent: 3
+
+# 
+===== get gps_ublox
+get gps_ublox
+gps_ublox_use_galileo = ON
+Allowed values: OFF, ON
+
+gps_ublox_use_beidou = OFF
+Allowed values: OFF, ON
+
+gps_ublox_use_glonass = ON
+Allowed values: OFF, ON
+
+gps_ublox_nav_hz = 10
+Allowed range: 5 - 200
+
+
+# 
+===== get gps_dyn_model
+get gps_dyn_model
+gps_dyn_model = AIR_4G
+Allowed values: PEDESTRIAN, AUTOMOTIVE, AIR_1G, AIR_2G, AIR_4G, SEA, MOWER
+
+
+# 
+===== get inav_default_alt_sensor
+get inav_default_alt_sensor
+inav_default_alt_sensor = GPS
+Allowed values: GPS, BARO, GPS_ONLY, BARO_ONLY
+
+
+# 
+===== get inav_max_eph_epv
+get inav_max_eph_epv
+inav_max_eph_epv =  3000.000
+Allowed range: 0 - 9999
+
+
+# 
+===== get acczero
+get acczero
+acczero_x = 61
+Allowed range: -32768 - 32767
+
+acczero_y = 24
+Allowed range: -32768 - 32767
+
+acczero_z = -143
+Allowed range: -32768 - 32767
+
+
+# 
+===== blackbox
+blackbox
+Enabled: NAV_ACC NAV_POS MAG ACC ATTI RC_COMMAND MOTORS GYRO_RAW PEAKS_P SERVOS 
+
+# 
+===== gpssats
+gpssats
+UBLOX Satelites
+satelite[2]: 0:6
+sigId: 0 (GPS L1C/A)
+signal strength: 37 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[3]: 0:11
+sigId: 0 (GPS L1C/A)
+signal strength: 25 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[4]: 0:12
+sigId: 0 (GPS L1C/A)
+signal strength: 41 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[5]: 0:13
+sigId: 0 (GPS L1C/A)
+signal strength: 32 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[6]: 0:14
+sigId: 0 (GPS L1C/A)
+signal strength: 21 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[7]: 0:15
+sigId: 0 (GPS L1C/A)
+signal strength: 0 dbHz
+quality: 1 (Searching signal...)
+signal flags: 0x01
+signal: Healthy
+
+satelite[8]: 0:17
+sigId: 0 (GPS L1C/A)
+signal strength: 26 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[9]: 0:19
+sigId: 0 (GPS L1C/A)
+signal strength: 34 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[10]: 0:22
+sigId: 0 (GPS L1C/A)
+signal strength: 34 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[11]: 0:24
+sigId: 0 (GPS L1C/A)
+signal strength: 27 dbHz
+quality: 6 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[12]: 0:25
+sigId: 0 (GPS L1C/A)
+signal strength: 0 dbHz
+quality: 1 (Searching signal...)
+signal flags: 0x01
+signal: Healthy
+
+satelite[13]: 1:131
+sigId: 0 (SBAS L1C/A)
+signal strength: 0 dbHz
+quality: 1 (Searching signal...)
+signal flags: 0x01
+signal: Healthy
+
+satelite[14]: 1:133
+sigId: 0 (SBAS L1C/A)
+signal strength: 30 dbHz
+quality: 6 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[15]: 1:135
+sigId: 0 (SBAS L1C/A)
+signal strength: 0 dbHz
+quality: 1 (Searching signal...)
+signal flags: 0x01
+signal: Healthy
+
+satelite[16]: 2:4
+sigId: 0 (Galileo E1 C)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[17]: 2:13
+sigId: 0 (Galileo E1 C)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[18]: 2:15
+sigId: 0 (Galileo E1 C)
+signal strength: 27 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[19]: 2:18
+sigId: 0 (Galileo E1 C)
+signal strength: 32 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x02
+signal: Unhealthy
+
+satelite[20]: 2:19
+sigId: 0 (Galileo E1 C)
+signal strength: 18 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[21]: 2:21
+sigId: 0 (Galileo E1 C)
+signal strength: 36 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[22]: 2:23
+sigId: 0 (Galileo E1 C)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[23]: 2:26
+sigId: 0 (Galileo E1 C)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[24]: 2:27
+sigId: 0 (Galileo E1 C)
+signal strength: 33 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[25]: 2:28
+sigId: 0 (Galileo E1 C)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[26]: 2:29
+sigId: 0 (Galileo E1 C)
+signal strength: 10 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[27]: 2:30
+sigId: 0 (Galileo E1 C)
+signal strength: 8 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[28]: 2:34
+sigId: 0 (Galileo E1 C)
+signal strength: 9 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[29]: 6:5
+sigId: 0 (GLONASS L1 OF)
+signal strength: 22 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[30]: 6:6
+sigId: 0 (GLONASS L1 OF)
+signal strength: 0 dbHz
+quality: 0 (No signal)
+signal flags: 0x01
+signal: Healthy
+
+satelite[31]: 6:13
+sigId: 0 (GLONASS L1 OF)
+signal strength: 15 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[32]: 6:14
+sigId: 0 (GLONASS L1 OF)
+signal strength: 37 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[33]: 6:15
+sigId: 0 (GLONASS L1 OF)
+signal strength: 26 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[34]: 6:17
+sigId: 0 (GLONASS L1 OF)
+signal strength: 25 dbHz
+quality: 4 (Code locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[35]: 6:23
+sigId: 0 (GLONASS L1 OF)
+signal strength: 34 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[36]: 6:24
+sigId: 0 (GLONASS L1 OF)
+signal strength: 38 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[37]: 6:24
+sigId: 0 (GLONASS L1 OF)
+signal strength: 37 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+satelite[38]: 6:24
+sigId: 0 (GLONASS L1 OF)
+signal strength: 37 dbHz
+quality: 7 (Code and carrier locked and time sync)
+signal flags: 0x01
+signal: Healthy
+
+
+# 

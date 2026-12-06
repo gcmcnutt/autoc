@@ -1,0 +1,19 @@
+get gps_ublox_use_glonass
+gps_ublox_use_glonass = ON
+Allowed values: OFF, ON
+
+
+# 
+set gps_ublox_use_glonass = OFF
+gps_ublox_use_glonass set to OFF
+# 
+get gps_ublox_use_glonass
+gps_ublox_use_glonass = OFF
+Allowed values: OFF, ON
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting

@@ -1,0 +1,49 @@
+===== get align_mag
+get align_mag
+align_mag = CW0
+Allowed values: DEFAULT, CW0, CW90, CW180, CW270, CW0FLIP, CW90FLIP, CW180FLIP, CW270FLIP
+
+align_mag_roll = 1730
+Allowed range: -1800 - 3600
+
+align_mag_pitch = 0
+Allowed range: -1800 - 3600
+
+align_mag_yaw = 900
+Allowed range: -1800 - 3600
+
+
+# 
+===== get magzero
+get magzero
+magzero_x = -357
+Allowed range: -32768 - 32767
+
+magzero_y = -395
+Allowed range: -32768 - 32767
+
+magzero_z = -519
+Allowed range: -32768 - 32767
+
+
+# 
+===== get maggain
+get maggain
+maggain_x = 1461
+Allowed range: -32768 - 32767
+
+maggain_y = 1422
+Allowed range: -32768 - 32767
+
+maggain_z = 1456
+Allowed range: -32768 - 32767
+
+
+# 
+===== get mag_declination
+get mag_declination
+mag_declination = 0
+Allowed range: -18000 - 18000
+
+
+# 

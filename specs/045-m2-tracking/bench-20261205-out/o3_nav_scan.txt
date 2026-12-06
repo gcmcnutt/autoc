@@ -1,0 +1,84 @@
+thresholds: eph/epv cap 3000 cm, step xy 5 / z 5 m per 0.05 s tick, frozen >= 2 ticks, sats < 6, GPS gap > 0.2 s, spans >= 3 s
+== o3_t054b.01 span 1: 46.9 s, 938 ticks  (no xiao CSV given)  ⚠️ FROZEN, GPS_GAP
+  FROZEN         8.20–  8.30 s (0.10 s)
+  FROZEN        13.25– 13.35 s (0.10 s)
+  FROZEN        15.65– 15.80 s (0.15 s)
+  FROZEN        18.25– 18.35 s (0.10 s)
+  FROZEN        25.00– 25.10 s (0.10 s)
+  FROZEN        31.75– 31.90 s (0.15 s)
+  FROZEN        39.35– 39.45 s (0.10 s)
+  FROZEN        41.65– 41.75 s (0.10 s)
+  GPS_GAP        0.33–  0.53 s (0.20 s)  0.202 s between frames
+  GPS_GAP        1.13–  1.33 s (0.20 s)  0.202 s between frames
+  GPS_GAP        1.92–  2.20 s (0.28 s)  0.281 s between frames
+  GPS_GAP        3.09–  3.29 s (0.20 s)  0.202 s between frames
+  GPS_GAP        3.47–  3.67 s (0.20 s)  0.201 s between frames
+  GPS_GAP        3.77–  4.05 s (0.28 s)  0.282 s between frames
+  GPS_GAP        4.35–  4.56 s (0.20 s)  0.201 s between frames
+  GPS_GAP        4.74–  5.04 s (0.30 s)  0.302 s between frames
+  GPS_GAP        5.42–  5.62 s (0.20 s)  0.202 s between frames
+  GPS_GAP        5.72–  5.93 s (0.20 s)  0.201 s between frames
+  GPS_GAP        7.61–  7.92 s (0.30 s)  0.302 s between frames
+  GPS_GAP        7.92–  8.12 s (0.20 s)  0.201 s between frames
+  GPS_GAP        8.72–  8.92 s (0.20 s)  0.202 s between frames
+  GPS_GAP        9.83– 10.03 s (0.20 s)  0.201 s between frames
+  GPS_GAP       10.13– 10.33 s (0.20 s)  0.201 s between frames
+  GPS_GAP       11.92– 12.13 s (0.20 s)  0.202 s between frames
+  GPS_GAP       12.31– 12.51 s (0.20 s)  0.201 s between frames
+  GPS_GAP       12.61– 12.81 s (0.20 s)  0.200 s between frames
+  GPS_GAP       12.91– 13.11 s (0.20 s)  0.201 s between frames
+  GPS_GAP       13.52– 13.82 s (0.30 s)  0.302 s between frames
+  GPS_GAP       13.92– 14.12 s (0.20 s)  0.201 s between frames
+  GPS_GAP       14.12– 14.32 s (0.20 s)  0.200 s between frames
+  GPS_GAP       14.60– 14.80 s (0.20 s)  0.201 s between frames
+  GPS_GAP       15.10– 15.41 s (0.30 s)  0.303 s between frames
+  GPS_GAP       17.22– 17.42 s (0.20 s)  0.201 s between frames
+  GPS_GAP       18.81– 19.01 s (0.20 s)  0.201 s between frames
+  GPS_GAP       20.20– 20.50 s (0.30 s)  0.302 s between frames
+  GPS_GAP       20.70– 21.00 s (0.30 s)  0.302 s between frames
+  GPS_GAP       22.51– 22.71 s (0.20 s)  0.201 s between frames
+  GPS_GAP       22.71– 22.91 s (0.20 s)  0.200 s between frames
+  GPS_GAP       22.91– 23.11 s (0.20 s)  0.201 s between frames
+  GPS_GAP       23.70– 23.90 s (0.20 s)  0.201 s between frames
+  GPS_GAP       23.90– 24.10 s (0.20 s)  0.202 s between frames
+  GPS_GAP       24.10– 24.30 s (0.20 s)  0.201 s between frames
+  GPS_GAP       24.30– 24.70 s (0.40 s)  0.402 s between frames
+  GPS_GAP       24.70– 25.21 s (0.50 s)  0.503 s between frames
+  GPS_GAP       25.41– 25.61 s (0.20 s)  0.201 s between frames
+  GPS_GAP       27.20– 27.40 s (0.20 s)  0.201 s between frames
+  GPS_GAP       29.50– 29.70 s (0.20 s)  0.201 s between frames
+  GPS_GAP       30.70– 30.90 s (0.20 s)  0.201 s between frames
+  GPS_GAP       31.00– 31.21 s (0.20 s)  0.201 s between frames
+  GPS_GAP       31.41– 31.79 s (0.38 s)  0.382 s between frames
+  GPS_GAP       33.60– 33.80 s (0.20 s)  0.201 s between frames
+  GPS_GAP       33.80– 34.10 s (0.30 s)  0.301 s between frames
+  GPS_GAP       35.29– 35.59 s (0.30 s)  0.302 s between frames
+  GPS_GAP       35.89– 36.09 s (0.20 s)  0.202 s between frames
+  GPS_GAP       36.70– 36.90 s (0.20 s)  0.201 s between frames
+  GPS_GAP       37.50– 37.79 s (0.28 s)  0.282 s between frames
+  GPS_GAP       37.99– 38.19 s (0.20 s)  0.201 s between frames
+  GPS_GAP       38.79– 38.99 s (0.20 s)  0.202 s between frames
+  GPS_GAP       39.52– 39.72 s (0.20 s)  0.201 s between frames
+  GPS_GAP       39.72– 40.12 s (0.40 s)  0.403 s between frames
+  GPS_GAP       40.52– 40.73 s (0.20 s)  0.204 s between frames
+  GPS_GAP       40.93– 41.13 s (0.20 s)  0.201 s between frames
+  GPS_GAP       41.13– 41.33 s (0.20 s)  0.202 s between frames
+  GPS_GAP       41.65– 41.85 s (0.20 s)  0.202 s between frames
+  GPS_GAP       42.56– 42.86 s (0.30 s)  0.302 s between frames
+  GPS_GAP       43.14– 43.44 s (0.30 s)  0.302 s between frames
+  GPS_GAP       45.50– 45.78 s (0.28 s)  0.282 s between frames
+  GPS_GAP       46.48– 46.79 s (0.30 s)  0.302 s between frames
+  GPS_GAP       46.79– 46.99 s (0.20 s)  0.201 s between frames
+
+== flag summary
+                   o3_t054b.01 span 1   46.9 s                                                     -  FROZEN GPS_GAP
+
+flight_gates.py --drop arguments for the flagged spans:
+  (none)
+  ⚠️ flagged but not mapped to a xiao span: o3_t054b.01 span 1 (no xiao CSV given)
+  residual clean       horizontal n   599  p50 0.00  p99 0.01  p99.9 0.01  max 0.01 m
+  residual clean       vertical   n   599  p50 0.01  p99 0.02  p99.9 0.02  max 0.02 m
+  residual near_faults horizontal n   338  p50 0.00  p99 0.01  p99.9 0.01  max 0.01 m
+  residual near_faults vertical   n   338  p50 0.01  p99 0.02  p99.9 0.02  max 0.02 m
+  residual all         horizontal n   937  p50 0.00  p99 0.01  p99.9 0.01  max 0.01 m
+  residual all         vertical   n   937  p50 0.01  p99 0.02  p99.9 0.02  max 0.02 m

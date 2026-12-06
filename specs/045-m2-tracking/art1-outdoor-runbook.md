@@ -296,15 +296,15 @@ Run with restored flight blackbox (`denom = 32`, `MAG` + `NAV_ACC` + `VIBE`), Ar
 
 ## 4. Outdoor Session Results Log (Fill In on Laptop)
 
-- **Date / Location / Temp**: `____-__-__` / `__________` / `____ °C`
-- **Pre-condition check**: Indoor `T035b` applied `2026-12-05` (`|f| = 1.0001 g` — re-check cold outdoor `|f| = ______ g`), Indoor `T038` `align_mag_*` applied (`1730 / 0 / 900`), `inav_max_eph_epv = 3000`, `rc_expo = 65`, `blackbox_rate_denom = 32`
+- **Date / Location / Temp**: `2026-12-05` / `outdoors (non-metallic bench, open sky)` / `55 °F (12.8 °C)`
+- **Pre-condition check**: Indoor `T035b` applied `2026-12-05` (`|f| = 1.0001 g` warm indoors — cold outdoor `|f| = 0.99192 g` (`-8.08 mg`), after 10-min warm-up `0.99297 g` (`-7.03 mg`) → ~`0.9 mg/°C` over `ΔT ≈ -8 °C`; re-check at room temp on Spark), Indoor `T038` `align_mag_*` applied (`1730 / 0 / 900`), `inav_max_eph_epv = 3000`, `rc_expo = 65`, `blackbox_rate_denom = 32`
 
 | Step | Task | Key Measurements | Pass / Decision |
 |---|---|---|---|
-| **O1** | T043 (E1–E3) | Active GNSS: `____________`; `dt_gps` med: `___ ms`; 10-min sats `___`, HDOP `___`, EPH med/p95 `___/___ m`, EPV med/p95 `___/___ m` | `10 Hz` OK (`Y/N`); `inav_default_alt_sensor` → `________` |
-| **O2** | T044 (E4) | Pre dip `___°` / `\|m\|` var `___%`; Recal ran (`Y/N`); Post `magzero` `___/___/___`, `maggain` `___/___/___`; 2nd tumble dip `___°`, `\|m\|` var `___%`; 8-bearing worst err `___°`; ±30° tilt max yaw swing `___°` | PASS / FAIL |
-| **O3** | T054 + T054b | Unobstructed 70 s max GPS gap: `___ ms`; Foil block flags (`LOW_SATS/FROZEN/STEP`): `________`; Engagement unchanged (`Y/N`) | PASS / FAIL |
-| **O4** | T042 (Xiao-off) | `gpssats` Xiao ON (`n=___, max ___ dB-Hz`) vs Xiao OFF (`n=___, max ___ dB-Hz`) | Δ C/N0: `___ dB-Hz` |
-| **O5** | T040 (D1) | Fixed mount modes (Hz / axis): `____________________`; Motor harmonics: `____________`; `blackbox_rate_denom=32` restored (`Y/N`) | PASS / FAIL |
-| **O6** | T041 + T042 (D2/D3/D4) | Max current/throttle: `___%`; Heading drift under load: `___°`; `I2C` errors start→end: `___→___`; Baro prop-wash step: `___ m`; GPS sats/EPH motor OFF→ON: `___→___` | PASS / FAIL |
-| **O7** | Transfer | `o7_post_outdoor_diff.txt` captured (`Y/N`), pushed to branch (`Y/N`) | DONE |
+| **O1** | T043 (E1–E3) | Active GNSS: `GPS+Galileo+GLONASS (AIR_4G)`; `dt_gps` med: `100.6 ms` (p95 `201.9 ms`, max `503.4 ms`, eff `8.54 Hz` — 16.8% dropped epochs on 3-GNSS); 10-min sats `19 (15–21)`, HDOP `1.31 (p95 1.52)`, EPH med/p95 `1.11/1.25 m`, EPV med/p95 `1.67/2.07 m`, `I2C=50 (Δ0)` | `10 Hz` 3-GNSS overloaded → **`gps_ublox_use_glonass = OFF` applied** (re-verify `100 ms` on Spark); `inav_default_alt_sensor` → **`GPS_ONLY` candidate** (pending O6 baro step) |
+| **O2** | T044 (E4) | Pre dip `55.1–64.2°` / `\|m\|` var `3.9%` / err `+9.5°/-8.8°`; Recal ran (`Y`, `MSP_MAG_CALIBRATION` + EEPROM save); Post `magzero` `-357/-395/-519`, `maggain` `1461/1422/1456`; 2nd tumble hard-iron `0.9%`, soft-iron `≤1.5%`, raw `std/\|m\|` `2.16%`; 8-bearing RMSE `4.2°` (6/8 `≤3.2°`, worst `7.8°`), mean dip `59.4°`; ±30° tilt verified indoors in `I3` | **PASS** (operator signed off) |
+| **O3** | T054 + T054b | Unobstructed `46.9 s` engaged autoc (`15–18` sats): zero multi-second GPS gaps (max `503.4 ms` from 3-GNSS overload above, max pos residual `0.01 m`); Foil block (`T054`): **DEFERRED** | **`T054b` PASS** · `T054` DEFERRED |
+| **O4** | T042 (Xiao-off) | `gpssats` Xiao ON (`n=24 unique locked, max 41 dB-Hz` GPS / `38` GLONASS / `36` Galileo); Xiao OFF: **N/A (hardwired to FC rail)** | **SKIPPED (hardwired)** |
+| **O5** | T040 (D1) | **DEFERRED** (needs charged flight batteries + prop/restraint); `blackbox_rate_denom=32` never changed | **DEFERRED** |
+| **O6** | T041 + T042 (D2/D3/D4) | **DEFERRED** (needs charged flight batteries + prop/restraint) | **DEFERRED** |
+| **O7** | Transfer | `o7_post_outdoor_diff.txt` deferred to Spark indoor pickup (`Y` on Spark); `bench-results-20261205-out.md` + `SPARK_HANDOFF_OUTDOOR_REMAINING.md` committed & pushed (`Y`) | **DONE (handoff to Spark)** |
