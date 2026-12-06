@@ -19,6 +19,7 @@ flight-results/**/*.[0-9][0-9].gps.gpx
 flight-results/**/*.[0-9][0-9].event
 # Decoded xiao flight logs: regenerable from the tracked .bin (decoder per version tag: 045 MANIFEST § Preservation).
 flight-results/**/flight_log_*.csv
+flight-results/**/align.npz
 nn_weights.dat
 nohup.out
 core.*

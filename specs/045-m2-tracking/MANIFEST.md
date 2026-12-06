@@ -127,7 +127,10 @@ Captures: [`bench-20261112/`](bench-20261112/) (probe JSON with the page's own l
   - **Gate 2 (`T112e` zero-bake ablation):** `SPECIFIC_ENERGY` `+2.0%` better when zeroed (immediate `046` cut); `SCORE_GRAD` `-12.5%` (prune w/ fresh retrain in `046`); `craft_hist_8` `-38.6%` (keep unless 200-gen retrain A/B clears under `25±6 ms` latency).
   - **Xiao flashed (`T112b`):** `pio run -t upload` SUCCESS (`RAM 53.9% / 127,948 B`, `Flash 46.9% / 380,084 B`), post-flash `mspOK=Y nav=XZ drops=0` verified.
 - **2026-12-05 — `T110` Hardware Bench Gate: ✅ PASS** ([`bench-results-20261205.md`](bench-results-20261205.md), [`bench-results-20261205-out.md`](bench-results-20261205-out.md)).
-- *(G2 T068 / T112d `outcome.md` & US6 decision T069 follow Article 1 acceptance flight.)*
+- **2026-12-06 — `T112c`/`T112d` Article 1 Acceptance Flight 1 & `outcome.md`: ✅ PLATFORM & BASELINE READY FOR 046** ([`outcome.md`](outcome.md)):
+  - Raw logs: `flight-results/flight-20261206/blackbox_log_2026-12-06.TXT` + `flight_log_2026-12-06T19-24-44_flight_001.bin` (`4` spans, `2,119` ticks, `0` failsafes/drops/overruns/nav-jumps; USB = BLE v2 byte-identical; `dwtEvalCycles = 40,931`).
+  - Platform verified: `GPS_ONLY` halved vertical error (`7.58 → 3.77 m`), `AIR_4G` fixed load clamping (`0.92–0.95×` up to `5 g`), 2-GNSS `9.94 Hz`, external compass `+0.66°` bias / `0` motor EMI, v7 airborne transport delay **`26.6 ms` (deconvolved `σ ≈ 0.6–2.0 ms`, `n = 2,175`)**.
+  - Gates: `roll35 = 34.18 °/s` (**SC-001 PASS**, `−66%`), `dist = 9.50 m` / `8.05 m` to goal (**SC-003 PASS**, `13.1%` streak), `pitch35 = 46.56 °/s` raw PASS / `42.81` mean-rem (`−13.9%`); `pitch23 = 79.01 °/s` (**SC-002 low MISS**) & `az_osc_m = 2.21 g` (**SC-005 MISS**) traced to stiff fresh-band `3.22 Hz` plant + untuned `fw_ff_pitch = 70` (`1.8–2.4×` pilot ACRO overshoot). Sim A/B (`294` scenarios) confirms `fw_ff_pitch = 50` restores `0/294` crashes on the `12-06` plant and cuts `p23 −32%` / `p35 −54%` at `−2.6%` fitness. US6 shadow IMU deferred (`T069`).
 
 ## § Safety ladder
 

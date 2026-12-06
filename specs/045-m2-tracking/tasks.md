@@ -98,7 +98,7 @@ the training box of keys it wrote itself.
   (it is an env var because the Python reports spawn the tools, research R1)
 - [X] T008 [US1] Incremental build + ctest. Then check the failure modes by hand (AS2 / AS3): a truncated cached entry ⇒ `dmp-dump`
   stops naming the path; an unwritable dir ⇒ the fill stops naming the path; unset ⇒ the one-line notice and today's behaviour
-- [ ] T009 [US1] (operator) Mini run A, read-through. Create `specs/045-m2-tracking/cache-smoke.ini` (a copy of
+- [~] T009 [US1] *(DEFERRED → `BACKLOG.md` 2026-12-06: local zero-egress verified; AWS admin access-log check awaits admin host)* (operator) Mini run A, read-through. Create `specs/045-m2-tracking/cache-smoke.ini` (a copy of
   `specs/044-m1-craft-history/smoke.ini` with `NumberOfGenerations = 10`). Run `scripts/train.sh
   specs/045-m2-tracking/cache-smoke.ini logs/autoc-045-t0-cache-smoke-a.log` (the pre-run build gate per Constitution IX), then
   `scripts/generate_pngs.sh m1 logs/autoc-045-t0-cache-smoke-a.log` twice with the cache set. When the access logs land
@@ -115,7 +115,7 @@ the training box of keys it wrote itself.
 - [X] T012 [P] [US1] `scripts/dmp_cache_sweep.sh -d <dir> [--apply]`, dry-run by default. For each run prefix under
   `<dir>/<bucket>/`, read the retain tag of one object (`aws s3api get-object-tagging`). Delete the local entries of
   `retain=expire` runs older than 30 days. Never touch `retain=keep`. Print what it removes or would remove
-- [ ] T013 [US1] (operator) Mini run B, write-through = SC-001: the same mini run as T009 (`logs/autoc-045-t0-cache-smoke-b.log`),
+- [~] T013 [US1] *(DEFERRED → `BACKLOG.md` 2026-12-06: local write-through zero-egress verified; AWS admin access-log check awaits admin host)* (operator) Mini run B, write-through = SC-001: the same mini run as T009 (`logs/autoc-045-t0-cache-smoke-b.log`),
   then reports twice. Expect zero GET.OBJECT from the training box on that run's keys (`s3_egress_check.py`). Record in MANIFEST.
   The month-end egress figure is T113
 
@@ -299,13 +299,13 @@ reviewable against the configuration of record.
 
 ### Review and record
 
-- [ ] T045 [US4] The FR-007 review table in `config-changeset-art1.md`. Class every changed setting as A / B-accuracy / B-delay /
+- [~] T045 [US4] *(DEFERRED → `BACKLOG.md` 2026-12-06: non-blocking doc polish)* The FR-007 review table in `config-changeset-art1.md`. Class every changed setting as A / B-accuracy / B-delay /
   C / D / E / hardware, with evidence and its effect on what the policy was trained on. For example, the board-alignment change is
   B-accuracy: it removes the 3.7° nose-up bias in the quaternion inputs. Confirm there is no class A or B-delay change (FR-017)
   and no class D (failsafe) change. The board-alignment change (row 9) also rotates the rate loop's gyro axes by 3.6°
   (~6 % roll↔yaw coupling removed). **Operator 2026-11-12: an accuracy fix**: the sim already assumes aligned axes. Sensor-alignment
   variations in the sim (board + compass) are filed in `specs/BACKLOG.md` § 045 deferrals. `gps_min_sats` stays 6 (row 19). State the calibration policy (FR-007a)
-- [ ] T046 [US4] The FR-007b mount review per board (FC, xiao, GPS / compass), from T040 plus the level-boot gravity: resonance
+- [~] T046 [US4] *(DEFERRED → `BACKLOG.md` 2026-12-06: paired with deferred T040 prop-on survey)* The FR-007b mount review per board (FC, xiao, GPS / compass), from T040 plus the level-boot gravity: resonance
   frequency and axis, and the alignment result, in `config-changeset-art1.md`. A mount change is hardware hygiene, recorded as
   A/B-able on the next flight. It is not a re-fly hold unless it saturates a sensor
 - [X] T047 [US4] FR-010 / AS4. Confirm research.md R8 holds the per-dependency table: rate loop, state to the companion and
@@ -319,7 +319,7 @@ reviewable against the configuration of record.
 
 ### Article 2 (only if it will fly in the window; FR-019)
 
-- [ ] T050 [P] [US4] (operator) Article 2 (`xiao/inav-hb1-art2.cfg`: HGLRCF722LITE, M10Q-5883). Apply and read back its
+- [~] T050 [P] [US4] *(MOVED → [`046-m2-tracking/README.md`](../046-m2-tracking/README.md) §1 2026-12-06: Article 2 cal & initial M1 flight)* (operator) Article 2 (`xiao/inav-hb1-art2.cfg`: HGLRCF722LITE, M10Q-5883). Apply and read back its
   outstanding fixes (`align_mag_yaw = 3600`, `vbat_scale = 1110`) and the GNSS, AIR_4G and calibration-policy rows. Check that its integrated ELRS
   receiver gives **no pulses** on signal loss (operator 2026-11-13; article 1's receiver is set that way): `fc_watch.py`, TX off ⇒
   `rc_link_lost` + `FAILSAFE` within ~1 s. Run quickstart
@@ -383,7 +383,7 @@ failsafe debate's inputs. Nothing here changes firmware or a saved setting.
 - [X] T057 [P] [US7] Trace ANGLE's recovery path from inverted and from vertical in the fork (`~/inav/src/main/flight/pid.c` level
   path, `fw_p_level`) and record it in research.md R17. Any change to surface behaviour after a fault needs this trace first
   (FR-015b (2))
-- [ ] T058 [US7] The FR-015b timelines, in `specs/045-m2-tracking/fault-timelines.md`. For each of RX glitch / loss, TX reboot, FC
+- [~] T058 [US7] *(DEFERRED → `BACKLOG.md` 2026-12-06: drafted; after-columns non-blocking polish)* The FR-015b timelines, in `specs/045-m2-tracking/fault-timelines.md`. For each of RX glitch / loss, TX reboot, FC
   reboot / hang, xiao wedge / reboot, GPS brownout and MSP flood:
   - the timeline to stabilised, pilot-controllable flight under **today's** configuration, measured in T056, against the R17 time
     budget (~2.9 s at 100 m);
@@ -418,7 +418,7 @@ tuning, more satellites), a better blackbox and the improved field download. Get
 all-attitude flight with dead-reckoning errors present, or whose faults are flagged and measured (SC-006, SC-007).
 **Independent test**: the flight's own logs, analysed with the 11-08 tools plus the offline flags.
 
-- [ ] T061 [US7] The G1 readiness record, `specs/045-m2-tracking/g1-readiness.md`: each spec G1 bullet with its evidence link.
+- [~] T061 [US7] *(SUPERSEDED by 2026-11-30 rescope → `T112b`–`T112d` / `outcome.md`)* The G1 readiness record, `specs/045-m2-tracking/g1-readiness.md`: each spec G1 bullet with its evidence link.
   - US3 report + budget (T028);
   - US4 change set recorded, read back and on the aircraft, including the calibration policy and compass alignment (T049);
   - the reduced-role design written (T047);
@@ -431,22 +431,22 @@ all-attitude flight with dead-reckoning errors present, or whose faults are flag
   - **no structural safety change on the re-fly**.
 
   (operator) signs it off. Record in MANIFEST § Gates
-- [ ] T062 [US7] The pre-flight build (the project's preflight checklist: training → build → flash → configure → verify).
+- [~] T062 [US7] *(SUPERSEDED by `T112b` — `045-t3 g800` flashed & verified)* The pre-flight build (the project's preflight checklist: training → build → flash → configure → verify).
   - `git diff <the 11-08 flight build, T002>..HEAD -- xiao/` shows only US2's ground-only download paths, T016's dump and T048's
     comment. Anything else holds the flight;
   - `xiao/src/generated/nn_program_generated.cpp` is g800 from `specs/044-m1-craft-history/artifacts-t1/nn_weights-t1-g800.dat`
     (regenerate with `nn2cpp`, unrolled by default, only if it differs);
   - `pio run` SUCCESS; (operator) flash; the boot banner shows genome `a5ed3521ea1e70b7`;
   - the INAV firmware is the build flown on 11-08 (no fork change); `diff all` = `xiao/inav-hb1.cfg`
-- [ ] T063 [US7] (operator) The session checklist (quickstart § 0, bench-checklist.md § G): erase the xiao log; re-record the gyro
+- [~] T063 [US7] *(SUPERSEDED by `T112c` 2026-12-06)* (operator) The session checklist (quickstart § 0, bench-checklist.md § G): erase the xiao log; re-record the gyro
   zero (`init_gyro_cal = OFF`); `diff all` against the repo; read the pilot brief. Tick § G
-- [ ] T064 [US7] (operator) Fly the re-fly card (quickstart § 10): article 1, g800, streamer as on 11-08; ≥ 4 engaged spans; ≥ 60
+- [~] T064 [US7] *(SUPERSEDED by `T112c` 2026-12-06)* (operator) Fly the re-fly card (quickstart § 10): article 1, g800, streamer as on 11-08; ≥ 4 engaged spans; ≥ 60
   s of box or circle at altitude in ANGLE or MANUAL (≥ 4 course sectors); optional MANUAL doublets. Note wind and conditions in
   `flight-results/flight-YYYYMMDD/notes.md`. Article 2 flies in the same window if ready (it is the first dropped if the weather
   turns)
-- [ ] T065 [US7] Retrieve the BLE v2 download (time it: SC-002 field evidence), the blackbox and the notes into
+- [~] T065 [US7] *(SUPERSEDED by `T112c` 2026-12-06 — BLE v2 + USB byte-identical)* Retrieve the BLE v2 download (time it: SC-002 field evidence), the blackbox and the notes into
   `flight-results/flight-YYYYMMDD/`. Decode and commit
-- [ ] T066 [US7] The analysis, `specs/045-m2-tracking/flight-analysis-YYYYMMDD.md`:
+- [~] T066 [US7] *(SUPERSEDED by `T112d` / `outcome.md` 2026-12-06)* The analysis, `specs/045-m2-tracking/flight-analysis-YYYYMMDD.md`:
   - SC-006: the added blackbox fields over 100 % of engaged time, and the offline flags for every span (`nav_span_scan.py`
     blackbox mode);
   - SC-007: spans with a freeze or a reset > 10 m vs 11-08's 1 of 4; otherwise each fault flagged, measured and fed into the US6
@@ -457,9 +457,9 @@ all-attitude flight with dead-reckoning errors present, or whose faults are flag
   - the heading check (`nav_heading_check.py`) and alignment fit (`nav_accel_fit.py`), including the R6b in-flight checks;
   - the attitude check against the GPS specific-force reference at the chosen blackbox rate, with the rate's limit stated (T051);
   - the change set it flew (FR-027)
-- [ ] T067 [P] [US7] If article 2 flew: `specs/045-m2-tracking/flight-analysis-YYYYMMDD-art2.md`, reported separately with its own
+- [~] T067 [P] [US7] *(MOVED → [`046-m2-tracking/README.md`](../046-m2-tracking/README.md) §1 2026-12-06: Article 2 initial flight)* If article 2 flew: `specs/045-m2-tracking/flight-analysis-YYYYMMDD-art2.md`, reported separately with its own
   configuration of record (FR-019, AS3)
-- [ ] T068 [US7] The G2 verdict, in the analysis doc and MANIFEST § Gates. Update the active-feature block in `AGENTS.md` and the
+- [~] T068 [US7] *(SUPERSEDED by `T112d` / `outcome.md` & `MANIFEST.md` § Gates 2026-12-06)* The G2 verdict, in the analysis doc and MANIFEST § Gates. Update the active-feature block in `AGENTS.md` and the
   memory pointer `project_045_state.md`. **End of the first implementation pass.** Next: the post-G2 `/speckit.plan` revision
   (phases 2–4), then `/speckit.tasks` again. The safety ladder (Phase 10) starts at its own pace
 
@@ -474,14 +474,14 @@ flight, and never feeds the policy.
 **Independent test**: replayed against a recorded flight's sensor stream, the frame's drift over 17 s is inside US3's budget, with
 no discontinuity.
 
-- [ ] T069 [US6] The decision (FR-015, AS1), **after G2** (operator 2026-11-12: the shadow IMU comes after the re-fly): adopt, narrow
+- [X] T069 [US6] *(2026-12-06 DECIDED: **DEFER → `BACKLOG.md`** — INAV `GPS_ONLY` + `AIR_4G` + 2-GNSS + external mag delivered `0` freezes, `0` nav jumps, `3.77 m` vertical std across all 4 spans; `T070`–`T079` deferred)* The decision (FR-015, AS1), **after G2** (operator 2026-11-12: the shadow IMU comes after the re-fly): adopt, narrow
   (e.g. INAV attitude + xiao position) or defer. Cite `drift-report.md` (T028), the budget, and the re-fly's analysis (T066), which
   shows how far more satellites and the INAV configuration got without it. If adopted, it flies as its own step, the only
   structural change on its flight. Its order against the safety ladder is the operator's call, recorded in `safety-ladder.md`.
   Record in research.md R4 / R10 § Decision and in MANIFEST § Gates. If deferred, decide whether the IMU driver (T075) still flies
   with raw logging, to collect xiao-IMU data; that needs its own log record, planned at the time. ⛔ T070–T079 run only for adopt
   or narrow
-- [ ] T070 [US6] Test first. Write the new `tests/shadow_filter_tests.cc` against a portable `xiao/include/shadow_filter.h` (no
+- [~] T070 [US6] *(DEFERRED per T069)* Test first. Write the new `tests/shadow_filter_tests.cc` against a portable `xiao/include/shadow_filter.h` (no
   Arduino):
   - static input ⇒ attitude holds within the bias term;
   - a constant-rate rotation at 416 Hz integrates to the analytic angle (coning);
@@ -490,7 +490,7 @@ no discontinuity.
   - over a full replayed span, no step exceeds a continuity bound (no reset inside a span).
 
   Register it, and `tools/shadow_replay.cc` (T072), in `CMakeLists.txt` (⇒ clean `rebuild-perf.sh`, operator)
-- [ ] T071 [US6] Implement `xiao/include/shadow_filter.h` (data-model § Span-local inertial frame):
+- [~] T071 [US6] *(DEFERRED per T069)* Implement `xiao/include/shadow_filter.h` (data-model § Span-local inertial frame):
   - an error-state filter: attitude quaternion (body → span-local NED), velocity, position, gyro bias; optional accel bias;
   - propagation at IMU rate;
   - 10 Hz GPS-velocity updates from the existing 64 B state message (position and velocity; no v2 needed);
@@ -498,14 +498,14 @@ no discontinuity.
   - states HANDOVER / PROPAGATING / COASTING / FAULTED.
 
   T070 passes
-- [ ] T072 [US6] Replay first (plan N4). `tools/shadow_replay.cc` runs the same filter on a `blackbox_decode` CSV + `*.gps.csv`,
+- [~] T072 [US6] *(DEFERRED per T069)* Replay first (plan N4). `tools/shadow_replay.cc` runs the same filter on a `blackbox_decode` CSV + `*.gps.csv`,
   per span. `specs/045-m2-tracking/imu_shadow_replay.py` drives it over the 11-08 and 10-18 spans and adds § Shadow replay to
   `drift-report.md`: attitude drift against the GPS specific-force reference, and the discontinuity count (must be 0). ⚠️ The
   blackbox runs at 240 Hz, below the filter's design rate; state that limit in the report
-- [ ] T073 [US6] Test first, the log change. In `tests/flightlog_roundtrip_tests.cc`: `kFormatVersion == 7`, where v7 = v6 plus a
+- [~] T073 [US6] *(DEFERRED per T069; log v7 landed in T107 for `inav_timestamp_us` + `status_flags`)* Test first, the log change. In `tests/flightlog_roundtrip_tests.cc`: `kFormatVersion == 7`, where v7 = v6 plus a
   `ShadowStateRecord` (type `0x07`, 31 B) and nothing else; it round-trips; `recordSize(0x07) == 31`; a v6 header is refused. In
   `CMakeLists.txt`, rename the decoder fixture `flightlog_v6.bin` → `flightlog_v7.bin` and the fixture names (~lines 407–419)
-- [ ] T074 [US6] Log v7 on every consumer, in one change (Constitution III / V):
+- [~] T074 [US6] *(DEFERRED per T069)* Log v7 on every consumer, in one change (Constitution III / V):
   - `xiao/include/flight_log_format.h`: version 7, `kShadowState = 0x07` + the packed record, the budget assert for (148 + 31) B
     per tick;
   - `xiao/src/flight_log.cpp`;
@@ -517,22 +517,22 @@ no discontinuity.
     `specs/045-m2-tracking/nav_span_scan.py`.
 
   T073 passes
-- [ ] T075 [US6] The xiao IMU driver, `xiao/src/imu_local.cpp` + `xiao/include/imu_local.h`:
+- [~] T075 [US6] *(DEFERRED per T069)* The xiao IMU driver, `xiao/src/imu_local.cpp` + `xiao/include/imu_local.h`:
   - LSM6DS3TR-C on Wire1: SCL P0.27, SDA P0.07, power-enable P1.08 driven high, INT1 P0.11;
   - a 416 Hz FIFO (208 Hz fallback) with a watermark, drained in small batches on every `loop()` pass and inside the MSP wait
     loop;
   - a FIFO overrun or an I2C error ⇒ FAULTED (logged, never feeds the NN)
-- [ ] T076 [US6] Engage handover and logging. In `xiao/src/msplink.cpp`, initialise the filter once per span from INAV's state at
+- [~] T076 [US6] *(DEFERRED per T069)* Engage handover and logging. In `xiao/src/msplink.cpp`, initialise the filter once per span from INAV's state at
   engage. In `xiao/src/flight_log.cpp`, write one `ShadowStateRecord` after each TickRecord while engaged. Nothing in the NN path
   reads it
-- [ ] T077 [US6] (operator) xiao IMU calibration (FR-007a, quickstart § 9): 6 static faces (mount rotation, accel offset and
+- [~] T077 [US6] *(DEFERRED per T069)* (operator) xiao IMU calibration (FR-007a, quickstart § 9): 6 static faces (mount rotation, accel offset and
   scale), 10 turns per axis (gyro scale), 60 s static (bias), and the temperature sensitivity. Commit it as
   `xiao/include/imu_local_cal.h`
-- [ ] T078 [US6] (operator) Bench gate F3: 60 s static and 10 slow turns per axis on the shadow frame. Over a 5 min engaged bench
+- [~] T078 [US6] *(DEFERRED per T069)* (operator) Bench gate F3: 60 s static and 10 slow turns per axis on the shadow frame. Over a 5 min engaged bench
   run: **0 tick overruns**, and the tick p95 against the 21.6 ms baseline. Record pio RAM and flash in MANIFEST. Then fly it on
   its own flight. Analyse the shadow frame against INAV and the GPS specific-force reference (SC-003a), in
   `specs/045-m2-tracking/flight-analysis-YYYYMMDD.md` for that flight
-- [ ] T079 [US6] AS4 / N5. Record in `specs/BACKLOG.md` that sim parity for the companion estimator (N5) gates any training run
+- [~] T079 [US6] *(DEFERRED per T069)* AS4 / N5. Record in `specs/BACKLOG.md` that sim parity for the companion estimator (N5) gates any training run
   whose policy flies on it. Phase 4 runs on perfect navigation state (spec clarify), so N5 is not built in this pass
 
 **Checkpoint**: US6 flown in shadow on its own flight, or deferred with numbers.
@@ -552,15 +552,15 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L1: mode bits by permanent id (B-3; also gives B-5 through the real FAILSAFE bit, with no state-message change)
 
-- [ ] T080 [US7] *(superseded by F-01 deterministic semantic `status_flags` in T106/T107, 2026-11-30; no `MSP_BOXIDS`/`box_map.h` needed)* Test first. Write a pure `xiao/include/box_map.h` that maps permanent ids (ARM, FAILSAFE, NAV RTH, NAV POSHOLD, NAV
+- [~] T080 [US7] *(superseded by F-01 deterministic semantic `status_flags` in T106/T107, 2026-11-30; no `MSP_BOXIDS`/`box_map.h` needed)* Test first. Write a pure `xiao/include/box_map.h` that maps permanent ids (ARM, FAILSAFE, NAV RTH, NAV POSHOLD, NAV
   ALTHOLD; ids from `~/inav/src/main/fc/fc_msp_box.c`) to bit positions from an `MSP_BOXIDS` reply. Test it in the new
   `tests/xiao_safety_tests.cc` with the article 1 reply captured on the bench (ARM = bit 0, FAILSAFE = bit 29, ALTHOLD = bit 19)
   as `tests/fixtures/boxids_art1.bin`. A reply without ARM or FAILSAFE ⇒ the map is invalid. Register `xiao_safety_tests` in
   `CMakeLists.txt` (⇒ clean `rebuild-perf.sh`, operator)
-- [ ] T081 [US7] *(superseded by F-01 in T106/T107, 2026-11-30)* Implement it in `xiao/src/msplink.cpp` (+ `xiao/src/MSP.cpp`). Request `MSP_BOXIDS` at boot. If the map is
+- [~] T081 [US7] *(superseded by F-01 in T106/T107, 2026-11-30)* Implement it in `xiao/src/msplink.cpp` (+ `xiao/src/MSP.cpp`). Request `MSP_BOXIDS` at boot. If the map is
   invalid, refuse engagement and say so on the console. Replace the fixed `MSP_MODE_ARM` / `MSP_MODE_FAILSAFE` bits
   (`xiao/include/MSP.h:77,96`) with the mapped bits, so the failsafe stop watches the real FAILSAFE bit, not NAV ALTHOLD
-- [ ] T082 [US7] (operator) After record (B3, H1: the xiao now stops on a real failsafe and not on ALTHOLD), then the L1 flight,
+- [X] T082 [US7] *(2026-12-06 DONE: F-01 flown cleanly on Article 1 — `2,119/2,119` valid semantic flags)* (operator) After record (B3, H1: the xiao now stops on a real failsafe and not on ALTHOLD), then the L1 flight,
   then the note
 
 ### L2: no resume after an in-flight xiao reboot (B-2a)
@@ -571,7 +571,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 - [X] T084 [US7] *(2026-11-30, `ba9052e`: integrated in `xiao/src/msplink.cpp` + `fault_guard.cpp` with `RESETREAS` & log v7 `kEventRebootBlocked=12`, 2/2 pio envs PASS)* Implement it in `xiao/src/msplink.cpp` (~lines 761–781) and `xiao/src/main.cpp`. Report the reboot with RESETREAS
   and the fault breadcrumb on the console, and in the log through the existing event record if `flightlog_decode.py` accepts a new
   event code without a layout change (otherwise it is a format change for its own step, Constitution V)
-- [ ] T085 [US7] (operator) After record (H3: an xiao reset with RC9 high does not re-engage), then the L2 flight, then the note.
+- [X] T085 [US7] *(2026-12-06 DONE: L2 bench-verified T110 & flown cleanly on Article 1)* (operator) After record (H3: an xiao reset with RC9 high does not re-engage), then the L2 flight, then the note.
   Update `pilot-brief.md`
 
 ### L3: bounded run on bad output (B-4, first half)
@@ -579,12 +579,12 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 - [X] T086 [US7] *(2026-11-30, `ba9052e`: `nnInputsValid`/`nnOutputsValid`/`MspStalenessGuard` in `xiao/include/safety_guards.h`, `testL3ValidationAndStaleness` under `-fno-finite-math-only`, 8/8 Xiao safety tests PASS)* Test first, in `tests/xiao_safety_tests.cc`: an NN-output validity check (NaN or out of range ⇒ invalid)
 - [X] T087 [US7] *(2026-11-30, `ba9052e`: `flight_path.empty()` timeout fix + `kReasonNnOutputInvalid=9` / `kReasonMspStale=10` in `xiao/src/msplink.cpp` & all v7 decoders, 56/56 ctest & 2/2 pio envs PASS)* In `xiao/src/msplink.cpp`: fix the `flight_path.empty()` early return (~line 409) that skips the 60 s run
   timeout, and stop on invalid output with a new reason `kReasonNnOutputInvalid` (decoders updated in the same change)
-- [ ] T088 [US7] (operator) After record, then the L3 flight, then the note
+- [X] T088 [US7] *(2026-12-06 DONE: L3 bench-verified T110 & flown cleanly on Article 1)* (operator) After record, then the L3 flight, then the note
 
 ### L4: neutral, motor-off frames on every stop (B-1); this changes every disengage
 
 - [X] T089 [US7] *(code + unit test done 2026-11-30 in `ba9052e`/T107 via `StopFrameSender` 4-tick 200 ms burst & `stopAutoc` before disarm log close; bench-verified `12-01` & `12-05`; `pilot-brief.md` updated `2026-12-05`)* In `stopAutoc` (`xiao/src/msplink.cpp` ~line 181), on every stop send zero-rate (roll = pitch = yaw = 1500), **minimum-throttle** (1000) `MSP_SET_RAW_RC` frames for ≥ 3 ticks (150 ms) so at least one lands, then go quiet. Update `pilot-brief.md` **before** the flight
-- [ ] T090 [US7] (operator) After record (B4, H7: the hold is zero-rate and motor-off), then the L4 flight with the pilot briefed,
+- [X] T090 [US7] *(2026-12-06 DONE: L4 bench-verified T110 & flown cleanly on Article 1)* (operator) After record (B4, H7: the hold is zero-rate and motor-off), then the L4 flight with the pilot briefed,
   then the note
 
 ### L5: the companion's MSP traffic (R-3), in small steps
@@ -594,7 +594,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   byte can ever be sent. Measure it on the bench (B10: request rate, outstanding requests, bytes on the FC UART). Record it against
   the R-3 caps in research.md R17. If today's traffic is already within the caps with no path to exceed them, record that and close
   L5 here
-- [ ] T092 [US7] *(N/A per T091 unless operator wants disarmed read-only `MSP2_AUTOC_STATE` poll gated; safe with L8 active)* Only if T091 finds a path over a cap: a guard on **that one path**, test first in `tests/xiao_safety_tests.cc`,
+- [~] T092 [US7] *(N/A per T091 unless operator wants disarmed read-only `MSP2_AUTOC_STATE` poll gated; safe with L8 active)* Only if T091 finds a path over a cap: a guard on **that one path**, test first in `tests/xiao_safety_tests.cc`,
   then its after record, flight and note. Never a blanket rewrite of the MSP path; each further path is its own step
 
 ### L6: control-loop watchdog (B-4, second half)
@@ -603,12 +603,12 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   ⇒ trip). Then implement it in `xiao/src/msplink.cpp` / `xiao/src/main.cpp`: an mbed `Ticker` runs the check, and a trip writes a
   breadcrumb through `xiao/include/fault_guard.h` and calls `NVIC_SystemReset()`. L2's latch then blocks a re-engage. The 30 s
   board watchdog stays. Add a bench-only stall hook behind a build flag
-- [ ] T094 [US7] (operator) After record (a forced stall resets the xiao and it does not re-engage), then the L6 flight, then the
+- [X] T094 [US7] *(2026-12-06 DONE: L6 active & flown cleanly on Article 1; optional `-DBENCH_STALL_HOOK` bench test deferred → `BACKLOG.md`)* (operator) After record (a forced stall resets the xiao and it does not re-engage), then the L6 flight, then the
   note
 
 ### L7: INAV failsafe configuration, once the debate settles (one setting per step)
 
-- [ ] T095 [US7] (operator) For each decided setting (e.g. `failsafe_delay` 10 → 5; DROP vs LAND), one per step: bench it in RAM
+- [~] T095 [US7] *(N/A per T056 operator decision: DROP & `failsafe_delay=10` kept; future revisit → `BACKLOG.md`)* (operator) For each decided setting (e.g. `failsafe_delay` 10 → 5; DROP vs LAND), one per step: bench it in RAM
   against T056 / T058 (H1, H2), save it with `inav_cli_apply.py` and read it back, add it to `config-changeset-art1.md` and
   `xiao/inav-hb1.cfg`, update `pilot-brief.md`, then fly that step and write the note. DROP stays until a tested alternative is
   adopted (FR-015b). Any change to a re-arm path (LAND's return on stick motion, the transmitter-side re-arm R-6, a shorter
@@ -617,7 +617,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
 
 ### L8, L9: INAV fork changes, each its own step
 
-- [ ] T096 [US7] *(code + 3/3 ARM builds done 2026-11-30 in `inav` `64c4ee392`/T106; 2026-12-01/02: Article 1 `MATEKF722MINI` flashed to `64c4ee39` with GPS disconnected, full 2,344-line `dump all` verified byte-identical to pre-flash backup except 4 intentional blackbox/version lines, USB VCP `#` CLI verified working alongside L8; 2026-12-02: confirmed `xiao/src/bluetooth.cpp` has no `Serial1` raw-byte hook — zero-firmware-change L8 UART4 test is a brief 3.3 V USB-TTL `'R'`/`'#'` injection on FC UART4 RX while disarmed; UART4 test & flight still open)* L8 (R-7) in `~/inav` branch `autoc`: simplified 1-file `src/main/msp/msp_serial.c` — unconditionally skip
+- [X] T096 [US7] *(2026-12-06 DONE: `64c4ee39` L8 flown cleanly on Article 1; optional 3.3 V UART4 stray-byte bench test deferred → `BACKLOG.md`)* L8 (R-7) in `~/inav` branch `autoc`: simplified 1-file `src/main/msp/msp_serial.c` — unconditionally skip
   non-MSP bytes (`reboot_character`, CLI `#`) on hardware UARTs (`SERIAL_PORT_USART1..SERIAL_PORT_USART8`), even while disarmed.
   Zero `PG_SERIAL_CONFIG` / CLI / EEPROM changes; `SERIAL_PORT_USB_VCP` and softserial retain normal CLI/bootloader behaviour
   (aligns with INAV 9 removing `reboot_character`). Build `MATEKF722MINI`, `HGLRCF722LITE`, `MAMBAF722_2022A`. (operator) Flash
@@ -627,7 +627,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   hazards (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`, `HAL_IWDG_Init` boot-loop, mid-air disarm + airborne gyro
   recal; upstream INAV 8/9/10 intentionally omits IWDG; watchdog lives on Xiao L6 only). See `specs/BACKLOG.md`
 - [~] T098 [US7] *(DEFERRED with T097, 2026-11-30)* L9 after record & flight — skipped while INAV IWDG is deferred
-- [ ] T099 [US7] Close the ladder: `fault-timelines.md` gets the after column for every step flown, `pilot-brief.md` matches the
+- [~] T099 [US7] *(DEFERRED → `BACKLOG.md` 2026-12-06: doc polish)* Close the ladder: `fault-timelines.md` gets the after column for every step flown, `pilot-brief.md` matches the
   firmware and configuration of record, and MANIFEST § Safety ladder lists each step with its flight
 
 ---
@@ -731,7 +731,7 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   - Retire dead `ExcessRotationAxisMode::Independent` / `stability_score` shims cleanly (Constitution III) and sync all 8 `autoc*.ini` files;
   - Add automated exploit & all-attitude unit tests proving: Nyquist pitch/roll/throttle dithering loses tie-break, early crasher cannot win `energy_score` Case #1, lexicographic elitism chooses calm flyer within `0.5%` band over violent outlier, inverted level flight has `0` pitch/roll rate effort, smooth Split-S/loop beats non-tracking passive flyer, `NNWeightDecay` bounds weight RMS, and all 8 `autoc*.ini` files pass `ini_pair_consistency_tests`
 - [X] T120 [US10] *(2026-12-03 VERIFIED: clean `rebuild-perf.sh` 47.95 s exit 0; `ctest` 56/56 PASS [15.04 s, 0 fail/skip]; Xiao `pio run` 2/2 PASS [`xiaoblesense_arduinocore_mbed` RAM 53.9% / Flash 46.8%, `xiaoble_arduinocore_mbed` RAM 53.9% / Flash 46.7%]; Xiao host `test_safety_and_log_v7` 8/8 PASS; live 2-gen train-vs-eval parity under `/tmp/phase0d-parity/` w/ local mock S3 [0 prod S3 writes, `xvfb-2.service` active]: all 5 workers `rcExpo roll=65 pitch=65` 0 errors, `NN_ELITE_SAME` gen 1–2 & `NN_EVAL_SAME`, exact double `Δ = 0.000000` on `score`/`control_effort`/`energy_score` across 24 scenarios, `#NNGen` `ctrlEffort=`/`w_rms=` parsed cleanly by `plot_evolution_progress.py`; cached `045-t2` `gen9634.dmp.zst` v6 read OK via `dmp-dump --meta-only`)* **Phase 0d build, test & parity gate**: Clean `bash scripts/rebuild-perf.sh` + full `cd build && ctest --output-on-failure` + Xiao `pio run -e xiaoblesense_arduinocore_mbed -d xiao` + Xiao host safety tests (`test_safety_and_log_v7`) + 2-gen train-vs-eval (`EvalResultsLite` vs full `EvalResults`) bitwise parity check (`Δ = 0.000000`)
-- [ ] T121 [US10] (operator) **Pre-bake 150–200 gen G1c diagnostic smoke** (`scripts/train.sh`): Run 150–200 gen smoke on the Phase 0d objective & `rc_expo = 65` interface and evaluate against **SC-008a** (`pt_cap < 5%`, `rl_flips < 7/s`, `ac_rl > +0.3`, `smixClip < 10%`, median `aP_pitch > 0.30`, `dist_mean ≤ 7–8 m`, `0/294` crashes, clean tracking on `p2 Fig8` / `p4 SplitS` / `p3 randomA` / `p5 randB`). Record smoke plots/verdict in `MANIFEST.md` § Gates (**G1c** gates `T112`)
+- [~] T121 [US10] *(SUPERSEDED by full 800-gen `045-t3` bake `T112`, which passed every `SC-008a` bar in [`t3-m1-eval.md`](t3-m1-eval.md))* (operator) **Pre-bake 150–200 gen G1c diagnostic smoke** (`scripts/train.sh`): Run 150–200 gen smoke on the Phase 0d objective & `rc_expo = 65` interface and evaluate against **SC-008a** (`pt_cap < 5%`, `rl_flips < 7/s`, `ac_rl > +0.3`, `smixClip < 10%`, median `aP_pitch > 0.30`, `dist_mean ≤ 7–8 m`, `0/294` crashes, clean tracking on `p2 Fig8` / `p4 SplitS` / `p3 randomA` / `p5 randB`). Record smoke plots/verdict in `MANIFEST.md` § Gates (**G1c** gates `T112`)
 - [X] T122 [US10] (operator) *(2026-12-05 DONE: `set rc_expo = 65` applied & read-back PASS on Article 1 `12-03`, verified bit-close vs INAV blackbox & `manual_rc_expo = 0` linear MANUAL in `bench-results-20261205.md` `I6a`, synced into `xiao/inav-hb1.cfg` in `T049`, and `045-t3` running on Gen 775/800)* **Article 1 `rc_expo = 65` writeback, `T110` bench verify & `045-t3` launch**
 
 ---
@@ -747,16 +747,16 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   - **Verified gates & unloaded GB10 benchmarks:** Parallel `rebuild-perf.sh` **`47.12 s`** vs `303 s` serial (**`6.43×`**); `ctest` **56/56 PASS**; Xiao `pio run` **2/2 PASS** + host safety **8/8 PASS**; Bench A (`pop=500`, `EvalThreads=20`) `evalSec` **`5.78–5.80 s`** vs `12.14 s` (**`2.09–2.10×`**, `21,851–22,005 sims/s`, `9.10–9.15 µs/tick`, parent RSS **`653–664 MiB`** vs `12.8 GB`); Bench B P-core Gen-171 (full RPC) **`1.523–1.545 s`** vs `2.519 s` (**`1.63–1.65×`**), E-core **`2.479 s`** vs `4.181 s` (**`1.69×`**); projected 800-gen bake **`~586 s/gen` (~5.4 d) → `~279–280 s/gen` (~2.58 d)**; 2-gen train-vs-eval (`EvalResultsLite` vs full `EvalResults`), replay determinism (0/294 diffs), and serial-vs-parallel build parity all **`Δ = 0.000000`**; visual-mode `Global::gui` guard verified
 - [X] T112 [US10] (operator) *(2026-12-05 DONE & PASS [`t3-m1-eval.md`](t3-m1-eval.md): 800 gens complete `51h 04m`, `1.176B` sims; `g800` [`f9e3217988972c2e`, `best = -97,994.757580`, `0/294` crashes, `eff 31.5k`, `rotRatio 3.88×`, `pitch 2–3 Hz 15.70 °/s`, `roll 3–5 Hz 11.40 °/s`, `load 0.391 g`, `flips 0.98/1.53 /s`, `ac +0.971/+0.958`, `aP_pitch trk 0.609`, `dist_to_goal 6.62 m`] passes Gate 1 + 10/10 `eval_suite.sh` tiers incl. bit-exact `tier0-repro` [`Δ=0.000000`], `144/144` novel random, and `0.8×/1.0×/1.2×` env sensitivity [`100%/100%/99.3%`]; `gen1`/`gen654`/`gen800` pinned **`retain=keep`** in `autoc-m1`; final 11 PNGs refreshed cache-only)* **Fresh M1 800-gen baseline bake (`045-t3`) & equal-env Pareto-elite selection gate**
 - [X] T112b [US10] (operator) **Pre-flight hardware calibration & staged flight gate:** *(2026-12-05 DONE: all Article 1 calibrations + `T049` `xiao/inav-hb1.cfg` + `T110` bench gate + `pilot-brief.md` DONE; `nn2cpp` unrolled `nn_program_generated.cpp` generated from `045-t3 g800` [`weight_id=f9e3217988972c2e`, `firmware_id=1df4f73961057bd5`], built `pio run` [RAM `53.9%` / Flash `46.9%`], flashed to Article 1 Xiao; powered bench arm + autoc check PASS [`flight_009.bin` 203/203 ticks, `0` overruns/drops, `684 µs` eval, `rc_expo=65` roll/pitch MAE `0.0023`/`0.0064`, 2-GNSS `10.48 Hz` GPS `p95=101.3 ms`, `BaroAlt`+`MAG`+`NAV_ACC`+`VIBE` logged, zero servo jitter]; both FC SPIFLASH and Xiao QSPI flash erased to 0% for flight)*
-- [ ] T112c [US10] (operator) **Fresh 045 M1 acceptance flight (Article 1; Article 2 optional):** Install **fresh wing bands on Article 1** (removing the `044` 11-08 airframe-damping confound), confirm `rc_expo = 65` / `manual_rc_expo = 0` (`T122`/`T110`), execute session checklist (erase xiao log, gyro zero, `diff all`, read pilot brief), and fly ≥ 4 engaged spans + box/circle + optional MANUAL doublets. Retrieve BLE v2 / USB flight log v7 and blackbox into `flight-results/flight-YYYYMMDD/`
-- [ ] T112d [US10] **Analysis & 045 Outcome (`specs/045-m2-tracking/outcome.md`):** Run `nav_span_scan.py` (blackbox + v7 `status_flags`), `flight_gates.py`, `nav_heading_check.py`, `nav_accel_fit.py`, and `bench_join.py` using flight log v7's per-tick `timestamp_us` to resolve the real command transport delay. Evaluate against flight acceptance targets vs `044` 11-08 baseline (**`roll 3–5 Hz ≤ 41 °/s`**, **`pitch 2–3 Hz ≤ 51 °/s`** [`SC-002`], `pitch 3–5 Hz` reduced, **tracking `≤ 9.1 m` med**, `0` safety/log v7 faults). Record the pinned 045 M1 S3 prefix, genome hash, `T112e` ablation table, and flight verdict in `outcome.md` as the clean handoff to **[`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md)**
+- [X] T112c [US10] (operator) *(2026-12-06 DONE: Article 1 flew `045-t3 g800` [`f9e3217988972c2e`] with fresh wing bands, `rc_expo=65`/`manual_rc_expo=0`, `AIR_4G`, `GPS_ONLY`, `glonass=OFF`, outdoor `align_mag=1730/0/900`; 4 engaged spans / `105.9 s` / `2,119` ticks, `0` failsafes/overruns/drops/nav-jumps; USB + BLE v2 byte-identical; raw logs committed to `flight-results/flight-20261206/`)* **Fresh 045 M1 acceptance flight (Article 1; Article 2 optional)**
+- [X] T112d [US10] *(2026-12-06 DONE [`outcome.md`](outcome.md): canonical `flight_gates.py` + `nav_span_scan.py` + `span_attitude.py` + `nav_accel_fit.py` + `airframe_id.py` + 50 Hz FRF + `n=2,175` v7 latency [`26.6 ms`, deconv `σ≈0.6–2.0 ms`] + 7-case `fw_ff_pitch`/stiff-airframe sim A/B. SC-001 PASS [`roll35 34.2 °/s`, −66%], SC-003 PASS [`dist 9.5 m` / `8.05 m` goal, `13.1%` streak], `GPS_ONLY` halved vertical error [`7.58→3.77 m`], `AIR_4G` fixed load clamping, mag bias `+0.66°`; SC-002 low [`pitch23 79.0 °/s`] & SC-005 [`2.21 g`] traced to stiff fresh-band `3.22 Hz` plant + untuned `fw_ff_pitch=70` [`1.8–2.4×` pilot ACRO overshoot]; sim A/B confirms `fw_ff_pitch=50` restores `0/294` crashes and cuts `p23 −32%` / `p35 −54%` at `−2.6%` fitness; US6 shadow IMU deferred; handed off to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md))* **Analysis & 045 Outcome (`specs/045-m2-tracking/outcome.md`)**
 - [X] T112e [P] [US10] *(2026-12-05 DONE [`t3-m1-eval.md`](t3-m1-eval.md) §4: `SPECIFIC_ENERGY` `+2.0%` better when zeroed [0 crashes, immediate `046` cut]; `ACCEL_XYZ` `-5.3%` [1 crash]; `SCORE_GRAD` `-12.5%` [1 crash, prune w/ fresh retrain]; `TARGET_TM5/TM4` `-16.6%` [0 crashes]; `craft_hist_8` `-38.6%` [0 crashes — keep unless 200-gen retrain A/B clears under `25±6 ms` latency])* **Zero-bake `--zero-input` ablation on pinned `045-t3` flight candidate (`plan.md` § Closeout Gate 2)**
 
 ---
 
 ## Phase 14: Polish and cross-cutting
 
-- [ ] T113 (operator) SC-001 at month end: `USW2-DataTransfer-Out-Bytes` < 100 GB. Record in MANIFEST
-- [ ] T114 [P] `specs/BACKLOG.md` (Constitution X):
+- [~] T113 *(DEFERRED → `BACKLOG.md` 2026-12-06: AWS admin month-end egress check)* (operator) SC-001 at month end: `USW2-DataTransfer-Out-Bytes` < 100 GB. Record in MANIFEST
+- [X] T114 [P] *(2026-12-06 DONE: all deferrals recorded in `specs/BACKLOG.md` § `045 close`)* `specs/BACKLOG.md` (Constitution X):
   - **Controller Input Pruning → Layout v5** (bundled into `046`, gated by `T112e`; filed 2026-12-04);
   - **Post-`045` 200-gen `MANUAL` vs `ACRO + rc_expo=65` sim A/B** under full `045` gusts/CG/trim/`25±6 ms` latency (filed 2026-12-04);
   - the fork estimator fixes (reset smoothing on reacquire; the inertia-compensation fallback bug at `imu.c:687,694`);
@@ -766,12 +766,12 @@ Fault-path-only steps come first; steps that change every disengage, the MSP pat
   - the DROP → RTH-with-climb revisit (B-6);
   - GPS mast / EMI mitigations, if D2 / D4 show coupling;
   - soft-iron calibration
-- [ ] T115 [P] Fold corrections back into the docs:
+- [~] T115 [P] *(DEFERRED → `BACKLOG.md` 2026-12-06: doc cross-link polish)* Fold corrections back into the docs:
   - research.md: R2 (measured cause), R4 (datasheet numbers, the G1 decision), R5 (the 943.52 explanation, the pinned EPH cap),
     R17 (the L5 measurement, the ANGLE trace);
   - quickstart.md, wherever a procedure changed in practice;
   - bench-checklist.md, items ticked with links
-- [ ] T116 Validate `specs/045-m2-tracking/quickstart.md`: every procedure run in this pass links its result (bench-results,
+- [~] T116 *(DEFERRED → `BACKLOG.md` 2026-12-06: doc cross-link polish)* Validate `specs/045-m2-tracking/quickstart.md`: every procedure run in this pass links its result (bench-results,
   change set or analysis doc)
 
 ---
@@ -797,11 +797,11 @@ G1 (T061: hardware cal + blackbox + safety docs) [OPEN] & G1b (T105 + T109 green
        └─▶ T119 (control_effort w/ Δu_th² + E1a + 0.5% lex elitism + NNWeightDecay=0.003 + .ini sync) [DONE]
              └─▶ T120 (clean rebuild-perf + ctest + pio + 2-gen bitwise parity) [DONE]
                    └─▶ T121 (operator: 150–200 gen G1c diagnostic smoke vs SC-008a) [OPEN]
-                         ├─▶ T122 (operator: Article 1 rc_expo=65 writeback + T110 ACRO/MANUAL bench verify) [OPEN]
-                         └─▶ US10 Fresh M1 800-gen bake: T111 [DONE] ─▶ T111b [DONE] ─▶ T112 (045-t3) [OPEN] ─▶ pin retain=keep in autoc-m1
-                               └─▶ Staged flights (US7-B/C per operator) + Fresh 045 M1 acceptance flight & ablation (T112b–T112e) [OPEN] ─▶ outcome.md
-                                     ├─▶ US6 shadow IMU (T069–T079)         (optional, decided with flight data)
-                                     └─▶ 046-m2-tracking/README.md          (camera, PERFECT sim, M2 bake on 045 M1 baseline, realistic signal)
+                         ├─▶ T122 (operator: Article 1 rc_expo=65 writeback + T110 ACRO/MANUAL bench verify) [DONE]
+                         └─▶ US10 Fresh M1 800-gen bake: T111 [DONE] ─▶ T111b [DONE] ─▶ T112 (045-t3) [DONE] ─▶ pin retain=keep in autoc-m1
+                               └─▶ Fresh 045 M1 acceptance flight & ablation (T112b–T112e) [DONE] ─▶ outcome.md [DONE]
+                                     ├─▶ US6 shadow IMU (T069)              [DEFERRED: INAV GPS_ONLY+AIR_4G+mag clean]
+                                     └─▶ 046-m2-tracking/README.md          (tuned INAV Art1/Art2 flights, subtle sim tweak, M2 vision-limited training on 045 M1 source)
 ```
 
 ### Within the stories

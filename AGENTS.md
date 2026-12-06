@@ -77,19 +77,17 @@ tests/
 
 C++17: Follow standard conventions
 
-## Active feature — 045 M1 platform cleanup, sim-real parity, safety & fresh M1 baseline (rescoped 2026-11-30; M2 split → 046)
+## Active feature — 046 M2 Tracking (045 CLOSED 2026-12-06)
 
-**045 start here**: [`specs/045-m2-tracking/spec.md`](specs/045-m2-tracking/spec.md) § Execution order governs (Phase 0 completed front/pre-tasks → remaining Article 1 hardware cal incl. **F-02** external compass alignment → Phase 0c 2026-11-30 M1 parity, config, safety & doc sweep → Mars Climate Orbiter ctest & bench gates → fresh M1 800-gen baseline bake & Article 1 acceptance flight); see also [`coordinate-audit.md`](specs/045-m2-tracking/coordinate-audit.md), [`plan.md`](specs/045-m2-tracking/plan.md), [`tasks.md`](specs/045-m2-tracking/tasks.md), and [`docs/COORDINATE_CONVENTIONS.md`](docs/COORDINATE_CONVENTIONS.md).
-- **M2 tracking moved to [046](specs/046-m2-tracking/README.md)** (former 045 US8–US11: camera model, `TrackerSignalMode=PERFECT`, sim-only M2 bake on the fresh 045 M1 baseline, realistic signal, plus F-13a, FR-022 input audit, 041 predictor E1–E2, `tracker_dmp_inspect` warts, occlusion & `SignalAmbientKnee`).
+**046 start here**: [`specs/046-m2-tracking/README.md`](specs/046-m2-tracking/README.md) — uses pinned **`045-t3 g800`** (`s3://autoc-m1/autoc-9223370240511720344-2026-12-04T00:10:55.463Z/gen9200.dmp.zst`, `weight_id = f9e3217988972c2e`) as the M1 source baseline while training M2 on vision-limited sensors, alongside Article 1 Flight 2 (`fw_ff_pitch: 70 → 50` + mechanical pitch reflex trim), Article 2 (`HGLRCF722LITE`) cal/initial flight, the 2-line `crrcsim/models/hb1_streamer.xml` pitch stiffness/FF tweak (`Cm_a = -0.85, Cm_de = -0.52`, `kFF = 1.613`), and in-flight camera simulations.
+- **045 is CLOSED** (2026-12-06, [`specs/045-m2-tracking/outcome.md`](specs/045-m2-tracking/outcome.md)): platform cleanup (dmp cache, BLE v2/USB dump, `GPS_ONLY` + `AIR_4G` + 2-GNSS + external mag `+0.66°` bias, flight log v7 `26.6 ms` airborne delay, F-01/L2/L3/L4/L6/L8 safety) and `045-t3 g800` (`0/294` crashes, `roll35 = 34.2 °/s` SC-001 PASS, `dist = 9.5 m` / `8.05 m` goal SC-003 PASS, `13.1%` streak) verified in flight; `pitch 2–3 Hz` (`79.0 °/s`) traced to stiff fresh-band `3.22 Hz` airframe + untuned `fw_ff_pitch = 70` (sim A/B confirms `fw_ff_pitch = 50` cuts `p23 −32%` / `p35 −54%`, `0/294` crashes). US6 shadow IMU deferred.
 - ⛔ **Pilot escape during autoc** is the **RC9 override switch**, not MANUAL (MANUAL sits on overridden RC6; research R8).
 - ⛔ **Mars Climate Orbiter rule (2026-11-30):** Every coordinate, sign, unit, or polarity tweak MUST have an automated unit/sim cross-check test (proving BOTH sign and physical magnitude), and every hardware-facing tweak MUST pass an explicit bench verification check before flight.
 
 ### Background (2026-11-08)
 
 **044 is CLOSED** (2026-11-08, [`outcome.md`](specs/044-m1-craft-history/outcome.md), **partly met**): the honest roll plant cut 3–5 Hz
-roll 60 % in the air and tracking improved, but pitch moved into 2–3 Hz (+35 %) and SC-002 missed; the flight's airframe fit changed
-vs 10-18 with nothing configured differently (wing bands suspected), so the miss is unattributed — carried in
-[`specs/BACKLOG.md`](specs/BACKLOG.md) § 044 close. Inherits the 53/74-input layout v4 (craft history in the shared block), the honest pitch + roll plant, flight log v6 → **v7** (`timestamp_us` + semantic `status_flags`), NN01 v2. Prior flight baseline of record: **044-t1 g800** (`a5ed3521ea1e70b7`, flown 11-08), to be succeeded by the fresh **045 M1 800-gen baseline**. `nn2cpp` emits unrolled by default (`-p` for analytics).
+roll 60 % in the air and tracking improved, but pitch moved into 2–3 Hz (+35 %) and SC-002 missed. Succeeded by **045-t3 g800** (`f9e3217988972c2e`, flown 2026-12-06) with 53/74-input layout v4 (`craft_hist_8` kept per `T112e`), flight log v7 (`inav_timestamp_us` + semantic `status_flags`), NN01 v2, unrolled `nn2cpp` default (`-p` for analytics).
 
 ## 043 background (the notes below remain true of the architecture; 044 added the roll plant and craft history)
 

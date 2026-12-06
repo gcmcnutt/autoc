@@ -1,9 +1,10 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-12-05
+**Last Updated**: 2026-12-06
 
-> ⭐ **045 RESCOPED 2026-11-30 → M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).**
-> Following the end-to-end audit ([`045-m2-tracking/coordinate-audit.md`](045-m2-tracking/coordinate-audit.md)), 045 Phase 0c sweeps CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17), `.ini` sync + entry dither + `inih` hardening (F-04, F-07), renderer/protocol fixes (F-14, F-15), INAV/Xiao safety + log v7 (F-01 semantic flags with bit 24 reserved, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` without PG/CLI changes, L9 INAV IWDG reverted/deferred, F-13b, BLE boot-hang, `timestamp_us`, `embedded_pathgen_selector.h`), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (incl. **F-02** external compass alignment), and a fresh M1 800-gen baseline + flight. Former M2 phases (US8–US11) and M2 audit/backlog items (F-13a, FR-022, 041 predictor E1–E2, `tracker_dmp_inspect`, occlusion & `SignalAmbientKnee`) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md).
+> ✅ **045 CLOSED 2026-12-06** — [outcome](045-m2-tracking/outcome.md). Platform cleanup, M1 sim-to-real parity, safety hardening, hardware calibration, and fresh 800-gen M1 baseline (`045-t3 g800`, `f9e3217988972c2e`, `0/294` crashes, pinned **`retain=keep`** in `autoc-m1`) all verified in flight on Article 1 (`2026-12-06`: `4` spans / `2,119` ticks, `0` failsafes/drops/overruns/nav-jumps; `GPS_ONLY` halved vertical error `7.58 → 3.77 m`; `AIR_4G` eliminated high-G GPS clamping; external mag `+0.66°` bias / `0` motor EMI; v7 airborne latency **`26.6 ms`**, true `σ ≈ 0.6–2.0 ms`; `roll35 = 34.2 °/s` **SC-001 PASS**, `dist = 9.5 m` / `8.05 m` goal **SC-003 PASS**, `13.1%` streak). `pitch 2–3 Hz` (`79.0 °/s`, SC-002 low) & load (`2.21 g`, SC-005) traced cleanly to Article 1's stiffer fresh-band `3.22 Hz` airframe + untuned INAV `fw_ff_pitch = 70` (`1.8–2.4×` pilot ACRO overshoot); 294-scenario sim A/B confirms `fw_ff_pitch = 50` cuts `p23 −32%` / `p35 −54%` with `0/294` crashes. **Routing: [`046-m2-tracking`](046-m2-tracking/README.md)** — Article 1 tuned-INAV & trim re-fly + Article 2 cal/initial flight + subtle `hb1_streamer.xml` stiffness tweak + M2 vision-limited training on the pinned `045-t3` M1 source.
+
+> *(Prior rescope, 2026-11-30: 045 rescoped to M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).)*
 
 > ✅ **044 CLOSED 2026-11-08** — [outcome](044-m1-craft-history/outcome.md), **partly met**. The roll-plant correction worked in the air
 > (3–5 Hz roll −60 %, tracking 12.2 → 9.1 m) but pitch moved into 2–3 Hz (+35 %) and **SC-002 missed**; the flight's airframe fit
@@ -43,7 +44,15 @@
 
 ---
 
-## 045 deferrals (filed 2026-11-12, updated 2026-12-05)
+## 045 deferrals (filed 2026-11-12, updated 2026-12-06 at 045 close)
+
+### [045 close, filed 2026-12-06 · wrap-up routing] Remaining Non-Blocking 045 Tasks Deferred Here
+Active follow-ups (**Article 1 Flight 2 `fw_ff_pitch: 70 → 50` + mechanical pitch-reflex trim**, **Article 2 `T050`/`T067` cal & initial flight**, **2-line `hb1_streamer.xml` pitch stiffness/FF tweak**, and **`nav_heading_check.py` 59 Hz threshold**) moved directly to [`046-m2-tracking/README.md`](046-m2-tracking/README.md). Remaining non-blocking `045` tasks deferred here:
+- **US6 Shadow IMU (`T069`–`T079`):** **DEFERRED** on 2026-12-06 flight evidence — INAV with `GPS_ONLY` + `AIR_4G` + 2-GNSS + external mag delivered `0` freezes, `0` nav jumps, and `3.77 m` vertical std across all 4 spans. Revive only if future flights expose nav estimator drops.
+- **US1 S3 admin egress verification (`T009`/`T013` access-log check, `T113` month-end `< 100 GB`):** Local cache zero-egress is verified; run `s3_egress_check.py` and month-end billing check from a host with the AWS admin profile.
+- **Safety / calibration doc & bench polish (`T045`, `T046`, `T058`, `T095`, `T099`, `T114`, `T115`, `T116`):** `F-01`, `L2`, `L3`, `L4`, `L6`, `L8` all flew cleanly on 2026-12-06; formal FR-007/FR-007b tables (`T045`/`T046`), `fault-timelines.md` after-columns (`T058`/`T099`), `quickstart.md`/`research.md` cross-links (`T115`/`T116`), and `T114` fork/failsafe items (estimator reset smoothing, `imu.c:687,694` inertia fallback, `H5` MSP flood once hard power cycle exists, `B-2b`/`B-2c`/`R-5`/`DROP→RTH`, soft-iron cal, GPS mast EMI) stay deferred here.
+- **2-GNSS satellite margin watch:** With `gps_ublox_use_glonass = OFF`, 2026-12-06 held `9.94 Hz` cleanly (`navEPH ≤ 3.83 m`) on `7–8` sats (`89%` at `8` sats) with one benign `0.65 s` dip to `5` sats in Span 2 (`LOW_SATS`). Monitor on future high-G flights in case banking ever pushes `< 5` sats.
+- **T112e update to Layout v5 pruning below (2026-12-06):** Zero-bake ablation on `045-t3 g800` ([`t3-m1-eval.md`](045-m2-tracking/t3-m1-eval.md) §4) reversed the 1-tick Jacobian on `craft_hist_8` (`−38.6%` fitness when zeroed under `25 ± 6 ms` latency) and `TARGET_TM5/TM4` (`−16.6%`) — **keep both** unless a 200-gen retrain A/B clears; cut `SPECIFIC_ENERGY` (`+2.0%` better!) and `SCORE_GRAD_X/Y/Z` (with fresh training in `046`).
 
 ### [045 US4/US5/US9 bench closeout, filed 2026-12-05 · hardware bench · deferred by operator] Remaining Article 1 Prop-On / Foil-Block / Optional Safety Bench Items
 Operator 2026-12-05: Article 1 indoor (`I1–I6`, [`bench-results-20261205.md`](045-m2-tracking/bench-results-20261205.md)) and outdoor (`O0–O3`, [`bench-results-20261205-out.md`](045-m2-tracking/bench-results-20261205-out.md)) calibrations are well inside the simulator's trained variation envelopes (accel temp-coeff `~0.9 mg/°C` vs `50 mg` sim sigma; gyro scale `1.0–2.1%` vs `5%` sim sigma; outdoor 3D compass cal `0.9%` hard-iron / `4.2°` 8-bearing RMSE; `GPS + Galileo` 2-GNSS `19 sats` / `EPH 1.25 m` / `EPV 2.07 m`; `T054b` zero GPS gaps outdoors). Remaining non-blocking bench items deferred here:

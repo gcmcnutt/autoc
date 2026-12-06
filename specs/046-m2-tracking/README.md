@@ -2,19 +2,27 @@
 
 > **Created 2026-11-30** when [045](../045-m2-tracking/spec.md) was rescoped to finish M1 platform cleanup, sim-to-real parity (audit findings F-01–F-17), the safety ladder, hardware calibration, and a clean fresh M1 baseline flight. All M2-specific phases (former 045 US8–US11) and M2 audit/backlog items moved here cleanly so M2 launches on top of the verified **045 M1 baseline** rather than pre-parity `044-t1 g800`.
 >
-> **Status:** Seeded — not started. **Prerequisite:** 045 closes with a clean, parity-verified M1 800-gen source dmp (`retain=keep` in `autoc-m1`) and flight validation.
+> **Status:** Ready to start (`2026-12-06`). **045 prerequisite MET:** [`045-t3 g800`](../045-m2-tracking/outcome.md) is pinned **`retain=keep`** in `s3://autoc-m1/autoc-9223370240511720344-2026-12-04T00:10:55.463Z/gen9200.dmp.zst` (`weight_id = f9e3217988972c2e`, `0/294` crashes, bit-exact `tier0-repro`) and platform-validated in flight (`2026-12-06`).
 
 ---
 
-## 1. Goal & Scope
+## 1. Goal, Scope & Near-Term Flight/Training Roadmap
 
-Answer the core M2 question — **"does M2 work at all on the current camera architecture?"** — in simulation first (perfect signal, field-measured camera geometry, on the fresh 045 M1 baseline), before layering realistic optical signal degradation and hardware flight.
+Answer the core M2 question — **"does M2 work on vision-limited sensors with the current camera architecture?"** — using **`045-t3` M1 as the source flight library** while keeping the underlying ACRO flight-control interface closely aligned across M1, M2, Article 1, and Article 2.
 
-M2 continues to follow the two-phase field roadmap (`BACKLOG.md` § Post-041 direction):
-- **046 (Simulation first, never flown):** Field-measured camera geometry + perfect-signal M2 bake (US1–US3 below), followed by realistic-signal M2 (US4) once perfect-signal M2 proves out.
-- **Later flight phases:**
-  - *M2 Flight Phase 1:* Virtual target + synthetic camera on Xiao (identity-stable port/starboard mapping, no second aircraft needed; `SCORE_GRAD_*` slated for removal in Layout v5 — see §3.7).
-  - *M2 Flight Phase 2:* Real target with beacons + real camera/FPGA (real optical link budget; no `SCORE_GRAD_*` oracle once Layout v5 lands).
+- **Flight hardware track (parallel to / supporting M2 training):**
+  - **Article 1 Flight 2 — Tuned INAV & Trim (immediate next Article 1 work):**
+    1. Mechanical pitch-up reflex / CG check to remove the `−78 µs` (`~16%`) manual glide pitch trim and reclaim pull-up servo headroom (`servoSat` was `34.6%` in AUTOC).
+    2. Tune INAV ACRO **`fw_ff_pitch: 70 → 50`** (optionally add gentle `tpa_rate = 20–25` at `tpa_breakpoint = 1500`).
+    3. Verify in `PILOT_ACRO` first (`±30 °/s` pulses should drop from `~2.2×` toward `~1.4–1.5×` while steady turns remain solid), then re-fly the **same flashed `045-t3 g800` genome** (`f9e3217988972c2e`) to confirm `SC-002` (`pitch 2–3 Hz`) and `SC-005` (`az_osc_m`) clear in the air.
+    4. Once confirmed in flight, sync `fw_ff_pitch = 50` (and `tpa_rate`, if kept) into `xiao/inav-hb1.cfg` and `crrcsim/models/hb1_streamer.xml` (`kFF = 1.613`).
+  - **Article 2 (`HGLRCF722LITE`, M10Q-5883) calibration & initial flight (carried from `045` `T050`/`T067`):** Bring Article 2 (`xiao/inav-hb1-art2.cfg`) onto the same calibrated + tuned ACRO + `GPS_ONLY` + `AIR_4G` + external-mag baseline for an initial M1 flight (building toward two-aircraft / target-chaser operations).
+  - **In-flight camera simulations & real-flight-like M1 sources:** Bridge sim-to-real M2 by running synthetic/in-flight camera simulations on Xiao and training M2 on source trajectories closer to real M1 flights.
+- **M2 simulation & training track (`046` core):**
+  - **Phase 1–3 (Perfect-signal M2 on `045-t3` M1 source):** Field-measured 042/031 camera geometry + `TrackerSignalMode = PERFECT` + Layout v5 input pruning + major M2 training run, pinned `retain=keep` in `autoc-m2`.
+  - **Phase 4 (Realistic vision-limited sensors):** Layer measured optical acquisition latency, lock retention/loss, occlusion, and estimator parity onto Phase 3, preparing toward actual M2 flight:
+    - *M2 Flight Phase 1:* Virtual target + in-flight camera simulation on Xiao (identity-stable port/starboard mapping, no second aircraft needed; `SCORE_GRAD_*` removed in Layout v5).
+    - *M2 Flight Phase 2:* Real target with beacons + real camera/FPGA (real optical link budget; no `SCORE_GRAD_*` oracle).
 
 ---
 
@@ -64,19 +72,33 @@ From [`specs/BACKLOG.md`](../BACKLOG.md) (§ 041 predictor / alignment bugs):
 ### 3.6 Renderer Camera Geometry Sync (`coordinate-audit.md` F-14 note)
 - `tools/renderer.cc` currently hardcodes `kCamOffsetY = 0.2032`, `kCamOffsetZ = -0.03175`, `kBeaconSepM = 0.772`, and default `CameraConfig{}`. Wire it to the consolidated `camera_config.h` / active config when Phase 1 updates the lens or mount so HUD overlays never silently drift from the sim.
 
-### 3.7 Layout v5 Input Pruning (Gated by `045` `T112e` Ablation)
-From the `045-t3 g341` 34,121-tick analytical Jacobian (`max|u_pred - u_csv| = 0.00024`; see [`BACKLOG.md`](../BACKLOG.md) § `045 deferrals`), 15 of 53 M1 inputs contribute `< 3.5%` combined `‖Δu‖²`. Bundle the clean **Layout v5** cut into `046` once `045` `T112e` (`--zero-input` ablation on the pinned `045-t3` flight candidate) signs off:
-- **Shrink M2 topology `74 → ~61` inputs** (and **`7 → 3` outputs** if §3.2 E1 retires the dead predictor → **`−15%` weights**, keeping `16r` recurrent width which sits at `Whh eff_rank ~11/16`):
-  - **Explicitly remove `SCORE_GRAD_X/Y/Z`** (−3 inputs) **before M2 Phase 2** — closes the M2 Phase 2 oracle hazard (real beacons carry no ground-truth score gradient) and deletes `fitness_computer.cc`, `ConeConstants`, and `EnvelopeState` (~55 LOC) from Xiao `msplink.cpp` + `nn2cpp` + flight log.
-  - **Remove `044` craft history (`p/q/r/az` @ −50/−100 ms)** (−8 inputs, `1.80%` `‖Δu‖²`, 0 smoothness gain in `044` SC-006; removes `CraftSample` ring), gated by `T112e`.
-  - **Remove `ACCEL_X/Y/Z` (`0.13%`) & `SPECIFIC_ENERGY` (`0.01%`)** (−4 inputs; confirm `ACCEL_Z` G-load safety in `T112e`), and ablate oldest target lags (`−800/−400 ms`) on blind-gap reacquisition before cutting.
-- **Never prune:** `DIST_TO_BOUNDARY`, `BOUNDARY_CLOSURE_RATE`, `INWARD_BODY_X/Y/Z` (`17.83%` `‖Δu‖²`, `#3` rare-event wall trigger), `035` `energy_score`, `037` 20 Hz + servo v2, `041` P2-8 scaling, or honest sim physics.
+### 3.7 Layout v5 Input Pruning (Signed Off by `045` `T112e` Ablation)
+Updated with the completed **`045` `T112e` zero-bake `--zero-input` ablation** on `045-t3 g800` ([`t3-m1-eval.md`](../045-m2-tracking/t3-m1-eval.md) §4, [`outcome.md`](../045-m2-tracking/outcome.md) §4):
+- **Cut unconditionally:** **`SPECIFIC_ENERGY`** (`−1` slot — zeroing it actually scored **`+2.0%` BETTER** with `0/294` crashes!).
+- **Cut with fresh training in `046` Phase 2:** **`SCORE_GRAD_X/Y/Z`** (`−3` slots, `−12.5%` zero-shot) — closes the M2 Phase 2 oracle hazard (real beacons carry no ground-truth score gradient) and deletes `fitness_computer.cc`, `ConeConstants`, and `EnvelopeState` (~55 LOC) from Xiao `msplink.cpp` + `nn2cpp` + flight log. Also drop **`ACCEL_X/Y`** (`−2`; `ACCEL_XYZ` combined was `−5.3%`, check `ACCEL_Z` G-load before dropping).
+- **KEEP (crucial `T112e` reversal of 1-tick Jacobian):** **`044` craft history (`craft_hist_8`: `p/q/r/az` @ −50/−100 ms)** caused a **`−38.6%` fitness drop** when ablated under `25 ± 6 ms` latency + gyro bias (`TARGET_TM5/TM4` caused `−16.6%`). **Do NOT prune `craft_hist_8` or `-800/-400 ms` target lags** unless a dedicated 200-gen retrain A/B proves zero regression under `25 ± 6 ms` latency.
+- **Expected Layout v5 M2 shape:** `74 → ~68` inputs (and `7 → 3` outputs if §3.2 E1 retires the dead predictor; keep `16r` recurrent width).
+- **Never prune:** `DIST_TO_BOUNDARY`, `BOUNDARY_CLOSURE_RATE`, `INWARD_BODY_X/Y/Z`, `035` `energy_score`, `037` 20 Hz + servo v2, `041` P2-8 scaling, or honest sim physics.
 
 ### 3.8 Unified `Surface 2` Objective (Already Landed in `045` Phase 0d)
 - `FitGoalAlong = -3.0 m` (`S2B` smooth dome peaked 3 m behind target/rabbit) and `TrailDistance = 0.0` in `autoc-tracker*.ini` (with `effectiveTrail_m` spawn) **already landed in `045` Phase 0d (`5b692bb` / `582ac9d`)**, unifying M1 and M2 scoring geometry ahead of `046` Phase 2.
 
 ### 3.9 Optional Post-`045` Control-Loop A/B (`MANUAL` vs `ACRO + rc_expo=65`)
 - Before locking `046`'s control loop, consider running the one cheap **200-gen sim A/B** (`BACKLOG.md` § `045 deferrals`) comparing Phase 0d in `MANUAL` vs `ACRO + rc_expo=65` under full `045` gusts/CG/trim/`25±6 ms` latency. Keep `ACRO + rc_expo=65` unless `MANUAL` matches **both** tracking and `2–5 Hz` gust rejection (`~86–95 ms` 20 Hz outer-loop lag = `81°–97°` at `2.5–3 Hz`, `162°` at `5 Hz`).
+
+### 3.10 Slight INAV ACRO Tuning & Subtle Sim Plant Tweak (From `045` Flight 1 `2026-12-06`)
+See [`../045-m2-tracking/outcome.md`](../045-m2-tracking/outcome.md) §3 for the full blackbox FRF, airframe ID, and 294-scenario sim A/B:
+- **Flight hardware (slight ACRO tune only — same `rc_expo = 65` control interface):**
+  - On Article 1 with fresh wing bands, `fw_ff_pitch = 70` (`tpa_rate = 0`) overshot **`1.8–2.4×`** in `PILOT_ACRO` (even at idle glide) and drove a `2.5 Hz` closed-loop pitch PIO under Xiao (`|H_cl(2.73 Hz)| = 2.20`, `pitch 2–3 Hz = 79.0 °/s`).
+  - Sim A/B on `045-t3 g800` across both nominal and `12-06`-stiff plants proves **`fw_ff_pitch = 50` (`kFF = 1.613`)** is the sweet spot (`0/294` crashes, `pitch 2–3 Hz −32%`, `pitch 3–5 Hz −54%`, `az_osc −29%`, fitness `−2.6%`), whereas `ff = 40` under-gains steady turns (`H(0.5) = 0.41`, crashes `1–2/294` even with higher P/I).
+  - **Action for next Article 1 flight (and Article 2 initial setup):** add slight mechanical up-elevon reflex (clearing the `−78 µs` manual trim), set **`fw_ff_pitch = 50`** (optionally gentle `tpa_rate = 20–25` at `tpa_breakpoint = 1500`), verify in `PILOT_ACRO`, and re-fly `g800`. Once confirmed in the air, sync `fw_ff_pitch = 50` (`kFF = 1.613`) into `xiao/inav-hb1.cfg` and `crrcsim/models/hb1_streamer.xml`.
+- **Exact 2-line `crrcsim/models/hb1_streamer.xml` tweak before the next `046` bake (no rebuild, no schema break):**
+  - `CraftCmQSigma = 0.5` (center `−2.25`, clamp `[−3.5, −1.0]`) and `CraftClPSigma = 0.10` (center `−0.36`, ~3 Hz roll corner) already cover pitch damping (`12-06` fit `−1.92`) and roll corner variation per scenario. The remaining gap is static pitch stiffness `Cm_a`, which is not varied and sits at `−0.55` (`f_n = 2.2–2.4 Hz`) against all three flights (`10-18`: `−0.70 / 2.70 Hz`, `11-08`: `−0.90 / 2.68 Hz`, `12-06` fresh bands: `−0.95 / 3.22 Hz`).
+  - **Line 49 (`<m ... />`):** change `Cm_a="-0.55" ... Cm_de="-0.36"` → **`Cm_a="-0.85" ... Cm_de="-0.52"`** (centers short-period at `f_n ≈ 2.9–3.05 Hz` across all three flights while preserving the flight-verified steady-turn ratio `Cm_de / Cm_a ≈ 0.61–0.65`; keep `Cm_q="-1.0"` as XML base since `CraftCmQSigma` overrides it).
+  - **Line 197 (`<InavFwRate><pitch ... />`):** change `kFF="2.258"` → **`kFF="1.613"`** (`fw_ff_pitch = 50 / 31.0`), synced with `xiao/inav-hb1.cfg` once Article 1 Flight 2 confirms `fw_ff_pitch = 50` in the air.
+  - Keep `ComputeLatencyMsec = 25` (v7 flight verified `26.6 ms` mean, true jitter `σ ≈ 0.6–2.0 ms`, so `25 ± 6 ms` is conservative and honest).
+- **Tooling note:** Lower `specs/045-m2-tracking/nav_heading_check.py`'s `m.sum() < 50` gate to `≥ 15` so straight-and-level compass checks run cleanly on `59 Hz` (`blackbox_rate_denom = 32`) logs.
+- **M1 source trajectories for `046`:** Repoint `TrackerSourceRun` to pinned `045-t3` (`s3://autoc-m1/autoc-9223370240511720344-2026-12-04T00:10:55.463Z/gen9200.dmp.zst`) — and consider supplementing with smoother / closer-to-real-flight M1 target trajectories as `046` moves toward in-flight camera simulations and actual M2 flight.
 
 ---
 
