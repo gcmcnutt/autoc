@@ -1,0 +1,4 @@
+gyro-scale axis z: 2 moving spans, 3 static segments (static bias estimate +0.000 °/s, quantized), N = 5.0 turns = 1800°
+  span t    16.02–   44.99 ( 29.0 s): ∫ω =   -1765.8°  one-way scale error (bias-corrected) -1.9012%
+  span t    47.03–   75.99 ( 29.0 s): ∫ω =   +1778.5°  one-way scale error (bias-corrected) -1.1967%
+  CW/CCW pair (bias-free): scale error -1.5490%   R6b: record; > 0.5% ⇒ note in the R4 budget: NOTE

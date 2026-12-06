@@ -318,3 +318,30 @@ No constitution violations to justify.
 
 Re-checked after data-model and contracts: log v7 and state v2 are clean cuts with all consumers listed (III, V); the cache's
 failure modes are loud (VII); new CMake registrations are flagged for clean `rebuild-perf.sh` (IV). **PASS.**
+
+---
+
+## Closeout & Success Gate (045-t3 Selection, Flight Acceptance & 046 Handoff)
+
+*(Added 2026-12-04 after cross-era comparison `037-t10 → 045-t3 g342` and the `045-t3 g341` input/architecture simplification audit.)*
+
+### Gate 1 — Equal-Env Gen-800 Pareto Selection (`EvalVariationScale = 1.0`)
+
+Do **NOT** blindly select `g800` if it sits on a transient ~5-gen hot spike (as observed at `g304–g309` before `#EliteLexPick` snapped `045-t3` back into the calm basin at `g310`). Evaluate `g800` **plus** the calmest late-gen Pareto troughs (`ctrlEffort` minima within `~1–2%` of peak score) at full **`EvalVariationScale = 1.0`** (noting live `g342` is at `ramp_scale = 0.42`). Required pass criteria for the selected flight candidate:
+
+- **Zero crashes:** `0 / 294` scenarios.
+- **Control saturation & mixer headroom:** `pt_cap < 5–10%` (tracking `< 5%`), `smixClip < 10–15%`.
+- **INAV ACRO P/D active:** tracking median `aP_pitch > 0.30` and `aP_roll > 0.65`.
+- **Command smoothness:** `rl_flips < 5/s`, `ac_rl > +0.70`.
+- **Oscillation & G-load transfer headroom:** **`pitch 2–3 Hz ≤ 18–20 °/s`** (preserving `~2.5×` sim→flight transfer headroom for Article 1's `SC-002 ≤ 51 °/s` flight gate), `roll 3–5 Hz ≤ 25 °/s`, `load 1.5–5 Hz ≤ 0.58 g`.
+- **Tracking & all-attitude coverage:** `dist_to_goal ≤ 7–8 m`, clean all-attitude tracking across `p2` (Fig8), `p4` (SplitS), `p3` (randomA), and `p5` (randB).
+
+### Gate 2 — Zero-Bake Input Ablation (`T112e`)
+
+Run zero-bake `--zero-input` ablation on the pinned `045-t3` elite for `SCORE_GRAD_X/Y/Z`, `044` craft history (`p/q/r/az` @ −50/−100 ms), `ACCEL_X/Y/Z` (confirming G-load safety on `ACCEL_Z`), `SPECIFIC_ENERGY`, and `−800/−400 ms` target lags (confirming `p3`/`p5`). Record the exact score, crash, load, and path deltas in `specs/045-m2-tracking/outcome.md` as the empirical gate for `046` Layout v5 input pruning (`specs/BACKLOG.md` § `045 deferrals`).
+
+### Gate 3 — Pre-Flight Hardware & Acceptance Flight (`T112b–T112d`)
+
+- **Article 1 pre-flight readiness:** **Fresh wing bands on Article 1** (removing the `044` 11-08 airframe-damping confound), `rc_expo = 65` / `manual_rc_expo = 0` bench-verified (`T122` / `T110`), and all remaining calibrations (`T035b`, `T037`–`T044` incl. **F-02** external compass alignment, `T049`, `T054`/`T054b`) complete and signed off.
+- **Acceptance flight targets (vs `044` 11-08 baseline):** `roll 3–5 Hz ≤ 41 °/s`, **`pitch 2–3 Hz ≤ 51 °/s`** (`SC-002`), `pitch 3–5 Hz` reduced, tracking **`≤ 9.1 m` median**, and **`0` safety or flight log v7 faults**.
+- **046 Handoff:** Pin the flight-verified `045-t3` run `retain=keep` in `autoc-m1` and record its S3 prefix, genome hash, flight verdict, and `T112e` ablation table in `outcome.md` as the handoff to [`specs/046-m2-tracking/README.md`](../046-m2-tracking/README.md).

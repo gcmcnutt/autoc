@@ -1,6 +1,6 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-12-03
+**Last Updated**: 2026-12-04
 
 > ⭐ **045 RESCOPED 2026-11-30 → M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).**
 > Following the end-to-end audit ([`045-m2-tracking/coordinate-audit.md`](045-m2-tracking/coordinate-audit.md)), 045 Phase 0c sweeps CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17), `.ini` sync + entry dither + `inih` hardening (F-04, F-07), renderer/protocol fixes (F-14, F-15), INAV/Xiao safety + log v7 (F-01 semantic flags with bit 24 reserved, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` without PG/CLI changes, L9 INAV IWDG reverted/deferred, F-13b, BLE boot-hang, `timestamp_us`, `embedded_pathgen_selector.h`), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (incl. **F-02** external compass alignment), and a fresh M1 800-gen baseline + flight. Former M2 phases (US8–US11) and M2 audit/backlog items (F-13a, FR-022, 041 predictor E1–E2, `tracker_dmp_inspect`, occlusion & `SignalAmbientKnee`) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md).
@@ -43,7 +43,27 @@
 
 ---
 
-## 045 deferrals (filed 2026-11-12, updated 2026-12-03)
+## 045 deferrals (filed 2026-11-12, updated 2026-12-04)
+
+### [045 US10 / simplification audit, filed 2026-12-04 · NN / 046 layout v5] Controller Input Pruning → Layout v5 (bundled into `046`)
+
+**Evidence (`045-t3 g341` analytical Jacobian):** Verified over **34,121 contiguous ticks** (60 full scenarios, 10/path; `max|u_pred - u_csv| = 0.00024`), **15 of 53 M1 inputs (480 weights)** contribute **`< 3.5%` combined `‖Δu‖²`** (while `W1` fan-in accounts for `1,696 / 2,563` weights = `66.2%` of ES search dimensionality):
+- **`SCORE_GRAD_X/Y/Z`** (−3 inputs, `1.50%` `‖Δu‖²`, −96 w) — **highest code-coupling win:** deletes `fitness_computer.cc`, `ConeConstants`, and `EnvelopeState` (~55 LOC) from Xiao `msplink.cpp` + `nn2cpp` + flight log, and eliminates a known `046` M2 Phase 2 oracle hazard (real beacons have no true score gradient).
+- **`044` craft history (`p/q/r/az` @ −50/−100 ms)** (−8 inputs, `1.80%` `‖Δu‖²`, −256 w) — removes `CraftSample` ring (already showed 0 smoothness gain in `044` SC-006).
+- **`ACCEL_X/Y/Z` (`0.13%`) + `SPECIFIC_ENERGY` (`0.01%`)** (−4 inputs, −128 w) — confirm `ACCEL_Z` via `--zero-input` G-load check before cutting.
+- **Oldest target lags (`−800 ms` `2.69%`, `−400 ms` `3.77%`)** — ablate on `p3`/`p5` and `046` M2 blind-gap reacquisition before cutting.
+
+**Keep / never prune:**
+- **Keep `16r` recurrent layer:** `Whh eff_rank` is flat at `10.8–11.4 / 16` (`r90 = 8`) across eras and `ρ(Whh)` dropped cleanly `3.88 → 1.35` under Phase 0d `NNWeightDecay`; `030` T-102 already proved `32r` worse.
+- **NEVER prune:** `DIST_TO_BOUNDARY`, `BOUNDARY_CLOSURE_RATE`, `INWARD_BODY_X/Y/Z` (`17.83%` `‖Δu‖²`, `#3` ablation rare-event wall trigger), `035` `energy_score` (steady-throttle magnitude axis; `control_effort` charges slew `Δu_th²` only), `037` 20 Hz + servo v2, `041` P2-8 input scaling, or honest physics (`I_yy`, `Cl_p`, `smix ±100`, 25 Hz PT1, `25±6 ms` latency).
+
+**Gate:** Do NOT interrupt `045-t3`; gate `046` Layout v5 pruning on the zero-bake `--zero-input` ablation (`T112e`) run on the pinned `045-t3` flight candidate (`53 → 38..40` M1 inputs / `74 → ~61` M2 inputs).
+
+### [045 US10 / simplification audit, filed 2026-12-04 · control architecture · post-045 A/B] Phase 0d `MANUAL` vs `ACRO + rc_expo=65` Sim A/B
+
+**Hypothesis:** Under `045-t2`'s bang-bang objective, INAV's 2 kHz ACRO P/D was suppressed (`aP < 0.05` on `95.6%` of ticks); under Phase 0d (`045-t3 g341`), ACRO P/D is genuinely active (`aP_pitch` active on `53.9%`, `aP_roll` med `0.751` / active `86.7%`). Run **one cheap 200-gen sim A/B** post-`045` under full `045` gusts, CG (`±7% MAC`), trim (`±1.15°`), and `25±6 ms` latency to test whether Phase 0d's calm objective removes the need for INAV's 2 kHz ACRO inner loop.
+
+**Phase-margin caveat & decision rule:** Article 1's 20 Hz outer loop carries `~86–95 ms` lag (`81°–97°` phase lag at `2.5–3 Hz`, `162°` at `5 Hz`), leaving negative phase margin for MANUAL to damp real gusts or airframe shifts at `2–5 Hz`. **Keep ACRO + `rc_expo=65` unless MANUAL matches BOTH tracking and `2–5 Hz` gust rejection** (if it does, dropping ACRO eliminates `rc_expo`, `inav_fw_rate.h` sim mirror, and FC rate-gain coupling before locking `046`).
 
 ### [045 US10 / t2-m1 postmortem, filed 2026-12-03 · training / selection] Micro-Segment Lexicase Scoring
 
