@@ -66,6 +66,8 @@ python3 specs/045-m2-tracking/nav_span_scan.py --blackbox
 
 *(T033 / T049: article 1; T050: article 2.)*
 
+**2026-12-05, T049 COMPLETE**: Full Article 1 045 change set applied, verified post-reboot ([`t049_final_capture.txt`](bench-20261205-out/t049_final_capture.txt)), and synced 1-for-1 into [`xiao/inav-hb1.cfg`](../../xiao/inav-hb1.cfg) (`INAV/MATEKF722MINI 8.0.0 64c4ee39`, `rc_expo = 65` / `manual_rc_expo = 0`, `align_mag = 1730/0/900`, `magzero = -357/-395/-519`, `maggain = 1461/1422/1456`, `acczero = 61/24/-143`, `align_board = 1738/17/900`, `gyro_zero = -31/31/8`, `ins_gravity_cmss = 980.621`, `gps_dyn_model = AIR_4G`, `gps_ublox_use_galileo = ON`, `gps_ublox_use_glonass = OFF`, `inav_max_eph_epv = 3000`, `inav_default_alt_sensor = GPS_ONLY`, `blackbox_rate_denom = 32` + `MAG` + `NAV_ACC` + `debug_mode = VIBE`).
+
 **2026-11-18 check, article 1 vs the 11-08 flight**: a read-only `dump all` ([capture](bench-20261118/art1_cli_dumpall_20261118.txt)) differs from `xiao/inav-hb1.cfg` in exactly the 13 settings of change-set rows 1–11; INAV firmware `38ff0d29` and the NN (`firmware_id cdf4efb6bb6e120b`, `weight_id a5ed3521ea1e70b7`) unchanged; the xiao firmware differs in ground-side code only ([results](bench-results-20261118.md)).
 
 **2026-11-18, T035**: accel calibration 52 / 25 / −68, 4106 / 4071 / 4050 → 56 / 26 / −126, 4100 / 4071 / 4052 and board alignment 1736 / 7 → 1740 / 20 (yaw 900) applied and read back; after-check worst 1.2 mg, level −0.01 / −0.02° ([results](bench-results-20261118.md)). Not yet in `xiao/inav-hb1.cfg` (T049).
@@ -118,7 +120,14 @@ Captures: [`bench-20261112/`](bench-20261112/) (probe JSON with the page's own l
 
 ## § Gates
 
-*(G1 T061, G2 T068, US6 decision T069, G3, G4.)*
+- **2026-12-05 — `T112` Gate 1 (`045-t3-m1` g800) & Brittleness Sensitivity (`0.8× / 1.0× / 1.2×`): ✅ PASS** ([`t3-m1-eval.md`](t3-m1-eval.md)):
+  - S3: `s3://autoc-m1/autoc-9223370240511720344-2026-12-04T00:10:55.463Z/` (`gen9999`, `gen9346`, `gen9200` pinned **`retain=keep`**); weights [`artifacts-t3/nn_weights-t3-g800.dat`](artifacts-t3/nn_weights-t3-g800.dat); **`weight_id = f9e3217988972c2e`**, **`firmware_id = 1df4f73961057bd5`**.
+  - **Gate 1 (`r = 1.000`, 294 scenarios):** `0/294` crashes, `-97,994.757580` bit-exact `tier0-repro` (`Δ = 0.000000`), `pitch 2–3 Hz = 15.70 °/s`, `roll 3–5 Hz = 11.40 °/s`, `load 1.5–5 Hz = 0.391 g`, `flips = 0.98/1.53 /s`, `ac = +0.971/+0.958`, `aP_pitch trk = 0.609`, `aP_roll = 0.831`, `pt_cap trk = 4.86%` (`≥0.95 = 0.42%`), `dist_to_goal = 6.62 m` (`med 3.84 m`), `rotRatio = 3.88×`.
+  - **Generalization & Brittleness (`eval-results/2026-12-06T03:16:56Z/`):** 10/10 tiers PASS — `tier2-random 144/144 (100%)`, `tier3-stress 143/144 (99.3%)`, `sens-080 294/294 (374.8)`, `sens-100 294/294 (333.3)`, `sens-120 292/294 (99.3%, 268.2)`.
+  - **Gate 2 (`T112e` zero-bake ablation):** `SPECIFIC_ENERGY` `+2.0%` better when zeroed (immediate `046` cut); `SCORE_GRAD` `-12.5%` (prune w/ fresh retrain in `046`); `craft_hist_8` `-38.6%` (keep unless 200-gen retrain A/B clears under `25±6 ms` latency).
+  - **Xiao flashed (`T112b`):** `pio run -t upload` SUCCESS (`RAM 53.9% / 127,948 B`, `Flash 46.9% / 380,084 B`), post-flash `mspOK=Y nav=XZ drops=0` verified.
+- **2026-12-05 — `T110` Hardware Bench Gate: ✅ PASS** ([`bench-results-20261205.md`](bench-results-20261205.md), [`bench-results-20261205-out.md`](bench-results-20261205-out.md)).
+- *(G2 T068 / T112d `outcome.md` & US6 decision T069 follow Article 1 acceptance flight.)*
 
 ## § Safety ladder
 

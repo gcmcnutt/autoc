@@ -1,0 +1,19 @@
+get inav_default_alt_sensor
+inav_default_alt_sensor = GPS
+Allowed values: GPS, BARO, GPS_ONLY, BARO_ONLY
+
+
+# 
+set inav_default_alt_sensor = GPS_ONLY
+inav_default_alt_sensor set to GPS_ONLY
+# 
+get inav_default_alt_sensor
+inav_default_alt_sensor = GPS_ONLY
+Allowed values: GPS, BARO, GPS_ONLY, BARO_ONLY
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting

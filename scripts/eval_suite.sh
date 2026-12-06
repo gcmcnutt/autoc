@@ -4,7 +4,7 @@
 # Usage: ./scripts/eval_suite.sh <weights_file> [tier] [master_seed] [eval_scale]
 #   weights_file: NN01 weight file from `nnextractor -g <gen>` (NOT a gen*.dmp --
 #                 runNNEvaluation calls nn_detect_format and exit(1)s on a dmp)
-#   tier: 0 (repro), 1 (quick), 2 (generalization), 3 (stress), all (default)
+#   tier: 0 (repro), 1 (quick), 2 (generalization), 3 (stress), s (0.8x/1.0x/1.2x env sensitivity), all (default)
 #   master_seed: REQUIRED for a meaningful tier 0. The bake's "Effective master
 #                 seed" from its run log; without it tier 0 draws a novel table
 #                 and cannot reproduce the stored fitness.
@@ -39,7 +39,7 @@ RESULTS_ROOT=eval-results
 usage() {
     echo "Usage: $0 <weights_file> [tier] [master_seed] [eval_scale]"
     echo "  weights_file: NN01 file from nnextractor (NOT a gen*.dmp)"
-    echo "  tier: 0 (repro), 1, 2, 3, all (default: all)"
+    echo "  tier: 0 (repro), 1, 2, 3, s (env 0.8x/1.0x/1.2x sensitivity), all (default: all)"
     echo "  master_seed: the bake master seed — required for a real tier 0"
     echo "  eval_scale: EvalVariationScale for every tier (0..1; default: the stored scale)"
     exit 1
@@ -158,7 +158,7 @@ run_eval() {
     # Tier-specific pass criteria
     # score is negative (lower = better), maxStrk is in ticks (higher = better)
     case "$name" in
-        tier1-*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
+        tier1-*|sens-*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
         tier2-*|tier3-stress*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
         tier3-quiet*) [[ $crash_count -gt 0 ]] && result="FAIL" ;;
     esac
@@ -354,11 +354,12 @@ run_tier3() {
     echo "  TIER 3: Stress / Envelope"
     echo "=============================="
 
-    # Random at 120% of *037* training ENV sigmas (craft/servo left at training
+    # Random at 120% of *045* training ENV sigmas (craft/servo left at training
     # values per operator 2026-06-15 — this tier stresses the env envelope only).
-    # 037 training: ConeSigma=18, RollSigma=30, SpeedSigma=0.06, WindDirSigma=45,
-    #               RabbitSpeedSigma=2.0, Position R/Alt=0 (disabled).
-    # 120%:         Cone=21.6, Roll=36, Speed=0.072, WindDir=54, Rabbit=2.4.
+    # 045 training: Cone=18, Roll=30, Speed=0.06, PosR=10, PosAlt=5, WindDir=60,
+    #               WindMax=8.0, TurbMax=2.0, ThermMax=1.5, Rabbit=2.0, LatJitter=6.0.
+    # 120%:         Cone=21.6, Roll=36, Speed=0.072, PosR=12.0, PosAlt=6.0, WindDir=72,
+    #               WindMax=9.6, TurbMax=2.4, ThermMax=1.8, Rabbit=2.4, LatJitter=7.2.
     make_eval_ini "$RESULTS_DIR/tier3-stress.ini" \
         "PathGeneratorMethod = random" \
         "SimNumPathsPerGeneration = 12" \
@@ -369,8 +370,14 @@ run_tier3() {
         "EntryConeSigma = 21.6" \
         "EntryRollSigma = 36" \
         "EntrySpeedSigma = 0.072" \
-        "WindDirectionSigma = 54" \
-        "RabbitSpeedSigma = 2.4"
+        "EntryPositionRadiusSigma = 12.0" \
+        "EntryPositionAltSigma = 6.0" \
+        "WindDirectionSigma = 72" \
+        "WindSpeedMaxMps = 9.6" \
+        "WindTurbIntensityMax = 2.4" \
+        "ThermalStrengthScaleMax = 1.8" \
+        "RabbitSpeedSigma = 2.4" \
+        "ComputeLatencyJitterSigmaMsec = 7.2"
     run_eval "tier3-stress" "$RESULTS_DIR/tier3-stress.ini"
 
     # Quiet throttle baseline — no wind, no variation, constant 12 m/s rabbit
@@ -383,6 +390,8 @@ run_tier3() {
         "EnableEntryVariations = 0" \
         "EnableWindVariations = 0" \
         "EnableRabbitSpeedVariations = 0" \
+        "EnableCraftVariations = 0" \
+        "ComputeLatencyJitterSigmaMsec = 0.0" \
         "RabbitSpeedNominal = 12.0" \
         "WindSpeedMinMps = -1" \
         "WindSpeedMaxMps = -1" \
@@ -398,6 +407,61 @@ run_tier3() {
     #   which is right — so the quiet tier clears them to their OFF values instead.
     #   (Found 2026-10-07 at the t4 close-out: tier3-quiet aborted on exactly this.)
     run_eval "tier3-quiet" "$RESULTS_DIR/tier3-quiet.ini"
+}
+
+# ============================================================================
+# SENSITIVITY: Matched 294-scenario aeroStandard brittleness check (0.8x / 1.0x / 1.2x env)
+# ============================================================================
+run_sensitivity() {
+    echo ""
+    echo "=========================================="
+    echo "  SENSITIVITY: 0.8x / 1.0x / 1.2x Env"
+    echo "=========================================="
+    local sens_seed="${MASTER_SEED:-424242}"
+    echo "  Matched seed: $sens_seed (294 aeroStandard scenarios)"
+
+    # 0.8x (-20% easier env; craft/sensor sigmas kept at 1.0x nominal)
+    make_eval_ini "$RESULTS_DIR/sens-080.ini" \
+        "PathGeneratorMethod = aeroStandard" \
+        "Seed = $sens_seed" \
+        "EvalVariationScale = 1.0" \
+        "EntryConeSigma = 14.4" \
+        "EntryRollSigma = 24.0" \
+        "EntrySpeedSigma = 0.048" \
+        "EntryPositionRadiusSigma = 8.0" \
+        "EntryPositionAltSigma = 4.0" \
+        "WindDirectionSigma = 48.0" \
+        "WindSpeedMaxMps = 6.4" \
+        "WindTurbIntensityMax = 1.6" \
+        "ThermalStrengthScaleMax = 1.2" \
+        "RabbitSpeedSigma = 1.6" \
+        "ComputeLatencyJitterSigmaMsec = 4.8"
+    run_eval "sens-080-env" "$RESULTS_DIR/sens-080.ini"
+
+    # 1.0x nominal env (same matched seed)
+    make_eval_ini "$RESULTS_DIR/sens-100.ini" \
+        "PathGeneratorMethod = aeroStandard" \
+        "Seed = $sens_seed" \
+        "EvalVariationScale = 1.0"
+    run_eval "sens-100-env" "$RESULTS_DIR/sens-100.ini"
+
+    # 1.2x (+20% harder env OOD; craft/sensor sigmas kept at 1.0x nominal)
+    make_eval_ini "$RESULTS_DIR/sens-120.ini" \
+        "PathGeneratorMethod = aeroStandard" \
+        "Seed = $sens_seed" \
+        "EvalVariationScale = 1.0" \
+        "EntryConeSigma = 21.6" \
+        "EntryRollSigma = 36.0" \
+        "EntrySpeedSigma = 0.072" \
+        "EntryPositionRadiusSigma = 12.0" \
+        "EntryPositionAltSigma = 6.0" \
+        "WindDirectionSigma = 72.0" \
+        "WindSpeedMaxMps = 9.6" \
+        "WindTurbIntensityMax = 2.4" \
+        "ThermalStrengthScaleMax = 1.8" \
+        "RabbitSpeedSigma = 2.4" \
+        "ComputeLatencyJitterSigmaMsec = 7.2"
+    run_eval "sens-120-env" "$RESULTS_DIR/sens-120.ini"
 }
 
 # ============================================================================
@@ -419,7 +483,8 @@ case "$TIER" in
     1)   run_tier1 ;;
     2)   run_tier2 ;;
     3)   run_tier3 ;;
-    all) run_tier0; run_tier1; run_tier2; run_tier3 ;;
+    s)   run_sensitivity ;;
+    all) run_tier0; run_tier1; run_tier2; run_tier3; run_sensitivity ;;
     *)   usage ;;
 esac
 

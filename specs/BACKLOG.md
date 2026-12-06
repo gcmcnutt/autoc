@@ -1,6 +1,6 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-05
 
 > ⭐ **045 RESCOPED 2026-11-30 → M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).**
 > Following the end-to-end audit ([`045-m2-tracking/coordinate-audit.md`](045-m2-tracking/coordinate-audit.md)), 045 Phase 0c sweeps CRRCSim/ACRO parity (F-03, F-05–F-11, F-13c, F-16–F-17), `.ini` sync + entry dither + `inih` hardening (F-04, F-07), renderer/protocol fixes (F-14, F-15), INAV/Xiao safety + log v7 (F-01 semantic flags with bit 24 reserved, L2/L3/L4/L6/L8/C1 — L8 simplified to 1-file `msp_serial.c` without PG/CLI changes, L9 INAV IWDG reverted/deferred, F-13b, BLE boot-hang, `timestamp_us`, `embedded_pathgen_selector.h`), `docs/COORDINATE_CONVENTIONS.md` rewrite, remaining Article 1 calibration (incl. **F-02** external compass alignment), and a fresh M1 800-gen baseline + flight. Former M2 phases (US8–US11) and M2 audit/backlog items (F-13a, FR-022, 041 predictor E1–E2, `tracker_dmp_inspect`, occlusion & `SignalAmbientKnee`) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md).
@@ -43,7 +43,15 @@
 
 ---
 
-## 045 deferrals (filed 2026-11-12, updated 2026-12-04)
+## 045 deferrals (filed 2026-11-12, updated 2026-12-05)
+
+### [045 US4/US5/US9 bench closeout, filed 2026-12-05 · hardware bench · deferred by operator] Remaining Article 1 Prop-On / Foil-Block / Optional Safety Bench Items
+Operator 2026-12-05: Article 1 indoor (`I1–I6`, [`bench-results-20261205.md`](045-m2-tracking/bench-results-20261205.md)) and outdoor (`O0–O3`, [`bench-results-20261205-out.md`](045-m2-tracking/bench-results-20261205-out.md)) calibrations are well inside the simulator's trained variation envelopes (accel temp-coeff `~0.9 mg/°C` vs `50 mg` sim sigma; gyro scale `1.0–2.1%` vs `5%` sim sigma; outdoor 3D compass cal `0.9%` hard-iron / `4.2°` 8-bearing RMSE; `GPS + Galileo` 2-GNSS `19 sats` / `EPH 1.25 m` / `EPV 2.07 m`; `T054b` zero GPS gaps outdoors). Remaining non-blocking bench items deferred here:
+- **`T054` (E5 / SC-005):** Outdoor foil/metal-cup GPS satellite-block test while autoc engaged (offline detector `nav_span_scan.py --blackbox` already unit-tested against real 11-08 span-1 freeze/reset via `test_nav_flags.py`).
+- **`T040` (D1):** Restrained prop-on `blackbox_rate_denom = 1` (2 kHz) mount resonance survey (`mount_survey.py` / `T046`).
+- **`T041` (D2 loaded) & `T042` (D3 baro prop-wash / D4 motor-on GPS):** Restrained prop-on 15–25 A compass heading drift, baro prop-wash step, and motor-on GPS C/N0 (no-prop ESC EMI + servo-sweep EMI + indoor 10-min baro drift + open-sky Xiao-ON `41 dB-Hz` already PASS; Xiao is hardwired to FC rail so Xiao-OFF is N/A).
+- **`T110` optional checks:** `MAMBAF722_2022A` bench FC mirror check, **L6** forced `STALL` hook (`-DBENCH_STALL_HOOK` build), and **L8 (`T096`)** 3.3 V USB-TTL stray-byte injection on FC UART4 RX (USB VCP `#` CLI already verified alongside L8, and L2/L3/L4/F-01/C1/`rc_expo=65` all hardware-verified on Article 1).
+- **`T043 E2` 2-GNSS 10 Hz blackbox confirmation:** Confirm zero dropped 100 ms GPS epochs with `gps_ublox_use_glonass = OFF` automatically from the first acceptance flight blackbox `*.gps.csv`.
 
 ### [045 US10 / simplification audit, filed 2026-12-04 · NN / 046 layout v5] Controller Input Pruning → Layout v5 (bundled into `046`)
 
