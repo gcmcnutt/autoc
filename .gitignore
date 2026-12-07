@@ -1,4 +1,7 @@
 build/
+# 042 receiver out-of-tree build dirs: build-bcn/ (native tier-0), build-cross/ (aarch64 tier-1, T069)
+build-bcn/
+build-cross/
 logs/
 # CTest scratch when ctest is run from the repo root instead of build/
 # (build/Testing/ is already covered by build/ above)
@@ -97,3 +100,10 @@ specs/**/*_input_investment.csv
 # tonnage — 59 MB of these landed in history before anyone noticed.
 specs/**/*.csv.gz
 specs/**/__pycache__/
+
+# 042 beacon-receiver: raw captures and record streams are large and regenerable — never commit them.
+# The golden byte vectors under tests/golden/record_vectors/ ARE committed on purpose: they are the
+# contract, not build output.
+*.bcnr
+*.bcn1
+firmware/beacon-receiver/**/*.raw
