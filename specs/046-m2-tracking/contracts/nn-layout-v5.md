@@ -23,7 +23,7 @@
 | Target | Command | Mode | Purpose |
 |---|---|---|---|
 | **M1 (`045-final` frozen for Art1/Art2 M1 flights)** | `git checkout 045-final` (or dedicated M1 build) | Layout v4 (`53→32→16r→3`) | Article 1 Flight 2 (already flashed `f9e3217988972c2e`) and Article 2 initial M1 flight |
-| **`xiaoblesense_m1`** | `pio run -e xiaoblesense_m1 -d xiao` | `-DAUTOC_MODE=PATHGEN` (Layout v5, `49→32→16r→3`) | Future Layout v5 M1 builds |
+| **`xiaoblesense_arduinocore_mbed`** *(Constitution II canonical M1 env)* | `pio run -e xiaoblesense_arduinocore_mbed -d xiao` | `-DAUTOC_MODE=PATHGEN` (Layout v5, `49→32→16r→3`) | Future Layout v5 M1 builds & Constitution II compile gate |
 | **`xiaoblesense_m2_sim`** | `pio run -e xiaoblesense_m2_sim -d xiao` | `-DAUTOC_MODE=TRACKER` (Layout v5, `70→32→16r→3`) | Virtual target (embedded `pathgen` rabbit + target attitude) + onboard `PERFECT` synthetic camera (`camera_projection.cc` + `tracker_tick_rule.cc`) for `046` bench verification & `047` M2 Flight Phase 1 |
 
 ### Mars Climate Orbiter Bench Contract (`xiaoblesense_m2_sim`)

@@ -66,7 +66,7 @@
 3. Run Phase 4 per-layer `REALISTIC` sensitivity sweep (`PERFECT`, `+L1`, `+L2 (7s vs 0.7s coast)`, `+L3 (35/60 vs 70/120 °/s)`, `+L4 (8 vs 12 dB terrain)`, combined) → write `specs/046-m2-tracking/camera-gaps.md` hardware-pushback table, then run one targeted mild-to-moderate realistic-layer M2 bake via `scripts/train.sh`.
 4. Build both separated Xiao images and run props-off M2 virtual-target bench verification:
    ```bash
-   pio run -e xiaoblesense_m1 -d xiao
+   pio run -e xiaoblesense_arduinocore_mbed -d xiao
    pio run -e xiaoblesense_m2_sim -d xiao
    ```
    **Expected:** both images compile within RAM/flash budgets; Xiao M2 bench log v7 (`70` inputs / `3` outputs) decodes cleanly with `0` overruns/drops and matches desktop synthetic-camera projections within `1e-5`.

@@ -12,7 +12,7 @@ Dust off M2 vision-limited tracking on top of the verified `045-t3 g800` M1 sour
 
 1. **Track A (Hardware & Plant Alignment):** Fly Article 1 Flight 2 with mechanical pitch-reflex trim (`−78 µs` cleared) + INAV `fw_ff_pitch: 70 → 50` on the unchanged `045-t3` genome to close `SC-002`/`SC-005`; fix `nav_heading_check.py` for 59 Hz blackbox; mirror the confirmed 2-line pitch stiffness/FF update (`Cm_a = -0.85, Cm_de = -0.52`, `kFF = 1.613`) into `crrcsim/models/hb1_streamer.xml` and `xiao/inav-hb1.cfg`; optionally calibrate and fly Article 2 (`HGLRCF722LITE`) on `045-final`.
 2. **Track B/C (M2 Plumbing Parity, `SourceTrajectoryLibrary`, Layout v5, `042` Camera Geometry, Composable Signal Layers & Full PNG Parity):** Export pinned `045-t3` (294 train + 49 novel eval) to a topology-independent `SourceTrajectoryLibrary` (`.srctraj.zst`) before Layout v5 cutover so future M1 layout bumps never orphan M2 sources; fix M2 plumbing misses caught in the M1-vs-M2 audit (shared `subseeds.wind` airspace only + independent chase `entry`/`craft`/`camera`/`simNoise` + target-anchored arena-clamped spawn, unified `applyBoardAlignToQuat` on `aircraftState` with explicit `q_true` camera raycasting, source-length `tick_horizon` crash padding in `computeSingleScenarioScore`, `OobCrashPenaltyWeight = 10.0`, `ExpectedScenarioCount = 294`, `AeroStandardPath3 = randomA`); fix `tracker_dmp_inspect` (`S3Bucket` + `.dmp.zst`); land clean-cut **Layout v5** (`49` M1 / `70` M2 inputs, **`3` control-only outputs** — cutting `SPECIFIC_ENERGY`, `SCORE_GRAD_*`, and the empirically dead `r² ≈ 0` auxiliary span-predictor head while keeping `craft_hist_8`); consolidate `CameraDegPerPixel` (5 → 1) and configure `042` Field Session 1's `1.26 mm` wing-leading-edge optic (`0.548°/px`, `CameraMaxHalfAngleDeg = 73.5°`, `100 m` range, 3-primitive airframe obstruction); sync `tools/renderer.cc` HUD & wide-FOV frustum; add fail-loud `TrackerSignalMode = PERFECT | REALISTIC` plus 4 deterministic composable `REALISTIC` layers (`L1`–`L4`) traveling exclusively in `WorkerInit` (zero `.dmp` schema break); restore full 17-panel M2 PNG parity (`dmp_dump.cc` emitting `dist,along,mult` + analytics script updates); run `input_domain.py` on the first `PERFECT` smoke to gate any isotropic bearing / `log(span)` rescaling.
-3. **Track D (Large-Scale M2 Training, Hardware Pushback & Dual Xiao Bench Prototype):** Run the Phase 3 `PERFECT`-camera 800-gen M2 bake via `scripts/train.sh` and pin `retain=keep` in `autoc-m2`; evaluate the per-layer `REALISTIC` sensitivity matrix on the Phase 3 elite → publish `specs/046-m2-tracking/camera-gaps.md` hardware-pushback table for `042` + run one targeted mild-to-moderate realistic-layer M2 bake; split `xiao/platformio.ini` cleanly into `xiaoblesense_m1` (`PATHGEN`) and `xiaoblesense_m2_sim` (`TRACKER`, virtual target + onboard `PERFECT` synthetic camera, zero `FitnessComputer`) and bench-verify M2 on Xiao ahead of `047` M2 flights.
+3. **Track D (Large-Scale M2 Training, Hardware Pushback & Dual Xiao Bench Prototype):** Run the Phase 3 `PERFECT`-camera 800-gen M2 bake via `scripts/train.sh` and pin `retain=keep` in `autoc-m2`; evaluate the per-layer `REALISTIC` sensitivity matrix on the Phase 3 elite → publish `specs/046-m2-tracking/camera-gaps.md` hardware-pushback table for `042` + run one targeted mild-to-moderate realistic-layer M2 bake; keep `[env:xiaoblesense_arduinocore_mbed]` (`PATHGEN`, Constitution II) cleanly separated from `[env:xiaoblesense_m2_sim]` (`TRACKER`, virtual target + onboard `PERFECT` synthetic camera, zero `FitnessComputer`) in `xiao/platformio.ini` and bench-verify M2 on Xiao ahead of `047` M2 flights.
 
 ---
 
@@ -24,7 +24,7 @@ Dust off M2 vision-limited tracking on top of the verified `045-t3 g800` M1 sour
 
 **Storage**: File-based (`autoc*.ini`, `data.dat`, `data.stc`, local `AUTOC_DMP_CACHE` `/tmp/autoc-dmp-cache`, S3 `autoc-m1`/`autoc-m2`/`autoc-eval`, Xiao QSPI flash v7 logs)
 
-**Testing**: GoogleTest via CTest (`56/56` currently passing, expanding with `046` camera/signal/layout/synthetic-camera unit & contract tests), Python `input_layout_literals` & `flightlog_decode_py`, PlatformIO dual-image compile gate (`pio run -e xiaoblesense_m1` and `xiaoblesense_m2_sim`), Mars Climate Orbiter sign/magnitude cross-checks, and bitwise tier-0 replay (`Δ = 0.000000`)
+**Testing**: GoogleTest via CTest (`56/56` currently passing, expanding with `046` camera/signal/layout/synthetic-camera unit & contract tests), Python `input_layout_literals` & `flightlog_decode_py`, PlatformIO dual-image compile gate (`pio run -e xiaoblesense_arduinocore_mbed` and `xiaoblesense_m2_sim`), Mars Climate Orbiter sign/magnitude cross-checks, and bitwise tier-0 replay (`Δ = 0.000000`)
 
 **Target Platform**: Linux ARM64 GB10 training host (`promaxgb10-4331`, 20 eval threads), Seeed XIAO nRF52840 BLE Sense (Cortex-M4F, 256 KB RAM / 1 MB Flash), INAV 8.0 `MATEKF722MINI` (Article 1) & `HGLRCF722LITE` (Article 2); `firmware/beacon-receiver/` (`042`, Pi 5 / OV9281) is read-only reference
 
@@ -45,7 +45,7 @@ Dust off M2 vision-limited tracking on top of the verified `045-t3 g800` M1 sour
 | Principle | Gate Requirement | `046` Plan Compliance |
 |---|---|---|
 | **I. Testing-First** | TDD for all significant changes (camera projection, signal layers, Layout v5, Xiao synthetic camera) | **PASS** — Unit/contract tests written first for `CameraMaxHalfAngleDeg`, fail-loud `TrackerSignalMode`, L1–L4 deterministic layers, Layout v5 signatures, `tracker_dmp_inspect` `.zst`/bucket, and Mars Climate Orbiter desktop-vs-Xiao projection parity |
-| **II. Build Stability** | `rebuild.sh` / `ctest` green + Xiao `pio run` green | **PASS** — Both `xiaoblesense_m1` and `xiaoblesense_m2_sim` verified via `pio run`; `ctest` 100% pass gate on every milestone |
+| **II. Build Stability** | `rebuild.sh` / `ctest` green + Xiao `pio run -e xiaoblesense_arduinocore_mbed` green | **PASS** — Both `xiaoblesense_arduinocore_mbed` (M1) and `xiaoblesense_m2_sim` (M2) verified via `pio run`; `ctest` 100% pass gate on every milestone |
 | **III. No Compatibility Shims** | Clean-cut Layout v5 (`49`/`70` inputs, `3` outputs) & dead predictor removal | **PASS** — Atomic cutover across all C++/Python/HTML/Xiao consumers; deletes `SPECIFIC_ENERGY`, `SCORE_GRAD_*`, `out[3..6]`, `computeSpanPredictionError`, and Xiao `FitnessComputer` cleanly with zero shims |
 | **IV. Unified Build** | Top-level `CMakeLists.txt` single source; clean `scripts/rebuild-perf.sh` after CMake/layout changes | **PASS** — `042` merge preserved unified CMake (`BEACON_RECEIVER=OFF` default); clean `rebuild-perf.sh` scheduled before smoke and production bakes |
 | **V. Versioned Persistence Artifacts** | Explicit version & fail-loud readers; bump `kNNHistoryLayoutVersion` `4 → 5`; no silent `.dmp` drift | **PASS** — Layout v5 FNV-1a signature rejects v4 genomes loudly; flight log v7 dynamic slot names handle 49/70 inputs cleanly; `tracker_dmp_inspect` gains fail-loud `.zst` inflation; zero `.dmp` schema break (`WorkerInit`-only signal config) |
@@ -75,7 +75,7 @@ specs/046-m2-tracking/
 │   └── nn-layout-v5.md                  # Layout v5 byte contract & dual Xiao M1/M2 targets
 ├── checklists/
 │   └── requirements.md                  # Spec quality checklist (13/13)
-├── input_domain.py                      # New FR-022 M2 input-domain audit script (Phase 2)
+├── input_domain.py                      # New FR-008 M2 input-domain audit script (Phase 2)
 ├── camera-gaps.md                       # Phase 4 per-layer sensitivity & 042 hardware pushback
 └── tasks.md                             # Generated by /speckit-tasks (next step)
 ```
@@ -116,7 +116,7 @@ tools/
 ├── dmp_dump.cc                          # Layout v5 tick export
 └── nn2cpp.cc                            # Layout v5 codegen (drop ConeConstants/SCORE_GRAD)
 xiao/
-├── platformio.ini                       # Separated [env:xiaoblesense_m1] & [env:xiaoblesense_m2_sim]
+├── platformio.ini                       # Separated [env:xiaoblesense_arduinocore_mbed] (M1) & [env:xiaoblesense_m2_sim] (M2)
 ├── inav-hb1.cfg                         # Synced Article 1 tuned fw_ff_pitch=50 after Flight 2
 ├── include/ & src/msplink.cpp           # Layout v5 M1 path + virtual-target synthetic-camera M2 path (zero FitnessComputer)
 └── web/flight_logger.html               # Verified on Layout v5 v7 logs
@@ -149,7 +149,7 @@ firmware/beacon-receiver/                # Merged 042 hardware reference (READ-O
 4. **Phase D — Phase 3 `PERFECT` M2 Bake, Phase 4 Layered Sensitivity & Dual Xiao Bench Prototype:**
    - Run full 800-gen `PERFECT`-camera M2 bake via `scripts/train.sh`, evaluate & render, pin `retain=keep` in `autoc-m2` (`FR-015`, `FR-016`, `SC-004`).
    - Run Phase 4 zero-bake per-layer `REALISTIC` sensitivity sweep (`PERFECT`, `+L1`, `+L2 (7s vs 0.7s)`, `+L3 (35/60 vs 70/120)`, `+L4 (8 vs 12 dB)`, combined) → publish `specs/046-m2-tracking/camera-gaps.md` hardware-pushback table, then run one targeted mild-to-moderate realistic-layer M2 bake (`SC-005`).
-   - Split `xiao/platformio.ini` into `xiaoblesense_m1` and `xiaoblesense_m2_sim`, wire portable synthetic-camera + virtual-target M2 inference, pass desktop-vs-Xiao MCO parity tests + props-off bench verification (`FR-017`, `SC-006`).
+   - Keep `[env:xiaoblesense_arduinocore_mbed]` (M1) and add `[env:xiaoblesense_m2_sim]` (M2) in `xiao/platformio.ini`, wire portable synthetic-camera + virtual-target M2 inference, pass desktop-vs-Xiao MCO parity tests + props-off bench verification (`FR-017`, `SC-006`).
    - *(Optional, post-Phase 3)* Bounded 200-gen retrain A/B on candidate NN history/lag pruning if desired.
 
 ---

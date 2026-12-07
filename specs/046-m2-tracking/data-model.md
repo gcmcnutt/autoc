@@ -74,7 +74,7 @@ enum class SignalHoldMode    : uint8_t { SENTINEL = 0, EXPANDING_CONE = 1 };
 |---|---|---|---|---|
 | **Mode** | `TrackerSignalMode` | enum string | **REQUIRED** (fail-loud) | `PERFECT` bypasses all 4 layers (`TRACKING`, `q=9`, `CEP=0.02`, no CDMA/aspect cutoff) |
 | **L1: SNR & `q_fix`** | `SignalLayerSnrQuality` | `bool` | `false` (opt-in per layer) | Enables `1/r²` link budget, emission aspect, prop attenuation, CDMA penalty, `SignalQFixThreshold` (`0.75` normalized), and `SignalHoldMode` (`SENTINEL` default) |
-| **L2: Acquisition & Coast** | `SignalLayerAcquisition` | `bool` | `false` | Enables `AcquisitionState` FSM (`CodeWordMs=258`, `ColdAcquireMs=500`, `HoldMaxMs=150`, `CoastWindowMs=7000` [sweepable `700..10000` ms]) |
+| **L2: Acquisition & Coast** | `SignalLayerAcquisition` | `bool` | `false` | Enables `AcquisitionState` FSM (`AcquisitionCodeWordMs=258`, `AcquisitionColdMs=500`, `AcquisitionHoldMaxMs=150`, `AcquisitionCoastWindowMs=7000` [sweepable `700..10000` ms]) |
 | **L3: Angular-Rate Smear** | `SignalLayerRateSmear` | `bool` | `false` | Deterministic quality ramp-down above `SignalRateKneeDps` (`35 °/s`), decode cutoff at `SignalRateMaxDps` (`60 °/s`) using per-tick geometric bearing rate `‖Δθ‖ / dt` |
 | **L4: Sky/Terrain Backdrop** | `SignalLayerBackdropClutter` | `bool` | `false` | Deterministic SNR penalty `0 dB` above horizon (`ray_world.z ≤ 0`, black `850 nm` sky), smoothly ramping to `SignalTerrainPenaltyDb` (`8.0 dB` default) when looking below horizon (`ray_world.z > 0`, sunlit foliage) |
 
@@ -107,8 +107,8 @@ SEARCHING ──(visible & signal_pass)──▶ ACQUIRING ──(credit ≥ req
 
 | PlatformIO Env | Compile Flag | NN Source | Included Eval Sources | Target Use |
 |---|---|---|---|---|
-| `xiaoblesense_m1` *(alias / default kept clear)* | `-DAUTOC_MODE=PATHGEN` | `nn_program_m1.cpp` (or `045-final` tag for Layout v4 `045-t3`) | `evaluator.cc`, `sensor_math.cc`, `arena.cc` | M1 flights (Article 1/2) |
-| `xiaoblesense_m2_sim` | `-DAUTOC_MODE=TRACKER` | `nn_program_m2.cpp` (Layout v5, `70→32→16r→3`) | `evaluator.cc`, `sensor_math.cc`, `arena.cc`, `camera_projection.cc`, `signal_model.cc`, `acquisition_state.cc`, `airframe_occlusion.cc`, `tracker_tick_rule.cc` | Virtual-target + synthetic-camera M2 bench prototype (`046`) → M2 Flight Phase 1 (`047`) |
+| `xiaoblesense_arduinocore_mbed` *(canonical M1 env per Constitution II)* | `-DAUTOC_MODE=PATHGEN` | `nn_program_generated.cpp` (Layout v5 M1, `49→32→16r→3`; `045-final` tag stays Layout v4 for Art1/Art2 M1 flights) | `evaluator.cc`, `sensor_math.cc`, `arena.cc` | M1 flights & Constitution II build gate (`pio run -e xiaoblesense_arduinocore_mbed`) |
+| `xiaoblesense_m2_sim` | `-DAUTOC_MODE=TRACKER` | `nn_program_m2.cpp` (Layout v5 M2, `70→32→16r→3`) | `evaluator.cc`, `sensor_math.cc`, `arena.cc`, `camera_projection.cc`, `signal_model.cc`, `acquisition_state.cc`, `airframe_occlusion.cc`, `tracker_tick_rule.cc` | Virtual-target + synthetic-camera M2 bench prototype (`046`) → M2 Flight Phase 1 (`047`) |
 
 *Note:* Neither Layout v5 Xiao image links `fitness_computer.cc`, `ConeConstants`, or `EnvelopeState` (`SCORE_GRAD_*` deleted).
 

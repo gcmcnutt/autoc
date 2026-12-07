@@ -42,7 +42,7 @@ SignalHoldMode                  = SENTINEL     # SENTINEL | EXPANDING_CONE
 # Layer 1-4 parameters (always parsed & validated; active only when corresponding layer = 1)
 SignalQFixThreshold             = 0.75         # normalized q in [0, 1]
 AcquisitionCodeWordMs           = 258.0        # 042 N=31 @ 120.75 Hz
-AcquisitionColdAcquireMs        = 500.0        # sky/dark cold lock; sweepable to 1500-3000 ms
+AcquisitionColdMs               = 500.0        # sky/dark cold lock (existing config.h key); sweepable to 1500-3000 ms
 AcquisitionHoldMaxMs            = 150.0        # 042 beacon-event.ini hold_max_age_ms
 AcquisitionCoastWindowMs        = 7000.0       # 5-10 s target phase-kept coast; sweepable to 700 ms
 SignalRateKneeDps               = 35.0         # 042 trail-search ceiling
@@ -78,9 +78,9 @@ SignalTerrainPenaltyDb          = 8.0          # below-horizon sunlit foliage pe
 
 ## 3. Renderer Sync Contract (`tools/renderer.cc`)
 
-- `renderer.cc` MUST read `CameraConfig` / `BeaconConfig` (`mount_offset_body`, `beacon_sep_m`, `deg_per_px`, `max_half_angle_deg`) from shared `camera_config.h` / loaded config rather than hardcoded local literals (`kCamOffsetY`, `kCamOffsetZ`, `kBeaconSepM`).
+- `renderer.cc` MUST read `CameraConfig` / `BeaconConfig` (`mount_offset_body`, `beacon_left/right.mount_body` replacing stale `±0.45 m` with measured `±0.386 m` / `0.772 m` span, `deg_per_px`, `max_half_angle_deg`) from shared `camera_config.h` / loaded config rather than hardcoded local literals (`kBeaconLeftMountBody`, `kBeaconRightMountBody`, `kCamOffsetY`, `kCamOffsetZ`, `kBeaconSepM`).
+- M2 playback in `renderer.cc` MUST continue working cleanly on Layout v5 (`70`-input, `3`-output) tracker dumps: 3D chase/target/beacon ribbons, chase→target segments, wide-FOV clamped 3D frustum (`≤ 75°` tan half-angle), 2D equidistant camera POV HUD with circular `max_half_angle_deg` boundary and airframe obstruction contour, per-beacon `TRACKING`/`HOLDING`/`ACQUIRING`/`SEARCHING` indicators, and lock-state event scrubber (`N`/`P`).
 - `dmp-dump --obstruction-report` (`tools/dmp_dump.cc`) MUST pass `CameraMaxHalfAngleDeg` into `CameraConfig` so effective-field solid angles and obstruction onset reflect the circular `1.26 mm` lens clip (`73.5°`) rather than unclipped corners.
-- For wide-angle lenses (`fov_h > 140°`), the 3D frustum pyramid MUST clamp its display tan half-angle (`≤ 75°`) so the 3D viewport remains readable while the 2D camera HUD renders the exact equidistant FOV rectangle, circular `max_half_angle_deg` boundary, airframe obstruction contour, and per-beacon `TRACKING`/`HOLDING`/`ACQUIRING`/`SEARCHING` indicators.
 
 ---
 
@@ -89,7 +89,7 @@ SignalTerrainPenaltyDb          = 8.0          # below-horizon sunlit foliage pe
 Phase 4 MUST emit a reproducible markdown/CSV sensitivity table (`specs/046-m2-tracking/camera-gaps.md`) evaluating the pinned Phase 3 `PERFECT` elite across:
 1. `PERFECT` baseline
 2. `+L1` (`1/r²` SNR + `q_fix=0.75`)
-3. `+L2` (`CoastWindowMs = 7000 ms` vs `700 ms`, `ColdAcquireMs = 500 ms` vs `1500 ms`) — directly quantifies value of `042` `5–10 s` phase-kept clock sync
+3. `+L2` (`AcquisitionCoastWindowMs = 7000 ms` vs `700 ms`, `AcquisitionColdMs = 500 ms` vs `1500 ms`) — directly quantifies value of `042` `5–10 s` phase-kept clock sync
 4. `+L3` (`RateKnee = 35/60 °/s` vs `70/120 °/s`) — directly quantifies value of higher fps / event path
 5. `+L4` (`TerrainPenalty = 8 dB` vs `12 dB`) — directly quantifies value of higher emitter current (`300 mA` → `1 A`) or `940 nm`
 6. Combined mild-to-moderate preset (both zero-bake and after the targeted Phase 4 realistic M2 bake).
