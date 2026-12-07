@@ -1,0 +1,33 @@
+{
+  "id": "autoc-camera-model",
+  "title": "M2 Camera & Perception Model",
+  "extractor": {
+    "sources": [
+      ".github/projections/autoc-camera-model/extract.py"
+    ],
+    "command": [
+      "python3",
+      ".github/projections/autoc-camera-model/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "autoc-tracker.ini",
+      "include/autoc/eval/acquisition_state.h",
+      "include/autoc/eval/airframe_occlusion.h",
+      "include/autoc/eval/beacon_config.h",
+      "include/autoc/eval/camera_config.h",
+      "include/autoc/eval/camera_projection.h",
+      "include/autoc/eval/camera_variation.h",
+      "include/autoc/eval/signal_model.h",
+      "include/autoc/eval/source_dmp_loader.h",
+      "include/autoc/eval/tracker_tick_rule.h",
+      "src/eval/airframe_occlusion.cc",
+      "src/eval/camera_projection.cc",
+      "src/eval/signal_model.cc",
+      "src/eval/tracker_tick_rule.cc"
+    ]
+  },
+  "renderer": "graph-horizontal"
+}
