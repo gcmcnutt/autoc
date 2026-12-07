@@ -15,6 +15,52 @@ constexpr gp_scalar kDegToRad = kPi / static_cast<gp_scalar>(180);
 
 }  // namespace
 
+SignalLayerConfig hb1DefaultSignalLayers() {
+    SignalLayerConfig c;
+    c.snr_quality = false;
+    c.acquisition = false;
+    c.rate_smear = false;
+    c.backdrop_clutter = false;
+    c.hold_mode = SignalHoldMode::SENTINEL;
+    c.q_fix_threshold = static_cast<gp_scalar>(0.75);
+    c.rate_knee_dps = static_cast<gp_scalar>(35.0);
+    c.rate_max_dps = static_cast<gp_scalar>(60.0);
+    c.terrain_penalty_db = static_cast<gp_scalar>(8.0);
+    return c;
+}
+
+bool parseTrackerSignalMode(const std::string& text, TrackerSignalMode& out) {
+    if (text == "PERFECT") {
+        out = TrackerSignalMode::PERFECT;
+        return true;
+    }
+    if (text == "REALISTIC") {
+        out = TrackerSignalMode::REALISTIC;
+        return true;
+    }
+    return false;
+}
+
+bool parseSignalHoldMode(const std::string& text, SignalHoldMode& out) {
+    if (text == "SENTINEL") {
+        out = SignalHoldMode::SENTINEL;
+        return true;
+    }
+    if (text == "EXPANDING_CONE") {
+        out = SignalHoldMode::EXPANDING_CONE;
+        return true;
+    }
+    return false;
+}
+
+const char* trackerSignalModeName(TrackerSignalMode mode) {
+    return (mode == TrackerSignalMode::PERFECT) ? "PERFECT" : "REALISTIC";
+}
+
+const char* signalHoldModeName(SignalHoldMode mode) {
+    return (mode == SignalHoldMode::EXPANDING_CONE) ? "EXPANDING_CONE" : "SENTINEL";
+}
+
 SignalConfig hb1SignalConfig() {
     SignalConfig c;
 

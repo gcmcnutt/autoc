@@ -123,10 +123,13 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
         input.target_orientation_world.inverse() *
         (input.chase_position_world - beacon_world);
     const gp_scalar range_m = to_chase_target_body.norm();
-    const gp_scalar emission_gain = emissionGain(
-        to_chase_target_body, input.beacon_emission_axis_target_body, input.signal);
-    if (emission_gain <= static_cast<gp_scalar>(0)) {
-        return sentinelObservation();
+    gp_scalar emission_gain = static_cast<gp_scalar>(1);
+    if (!input.skip_emission_gate) {
+        emission_gain = emissionGain(
+            to_chase_target_body, input.beacon_emission_axis_target_body, input.signal);
+        if (emission_gain <= static_cast<gp_scalar>(0)) {
+            return sentinelObservation();
+        }
     }
 
     // Step 4b2 — the DETECTION envelope (FR-033a). ASSERTED, not emergent: the
@@ -170,20 +173,23 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     const gp_scalar ryz = std::sqrt(
         beacon_in_camera.y() * beacon_in_camera.y() +
         beacon_in_camera.z() * beacon_in_camera.z());
+    gp_scalar theta = static_cast<gp_scalar>(0);
     gp_scalar bearing_x = static_cast<gp_scalar>(0);
     gp_scalar bearing_y = static_cast<gp_scalar>(0);
     if (ryz > static_cast<gp_scalar>(1e-12)) {
         // x > 0 guaranteed by the Step 4a early-out ⇒ θ ∈ (0, π/2).
-        const gp_scalar theta = std::atan2(ryz, beacon_in_camera.x());
+        theta = std::atan2(ryz, beacon_in_camera.x());
         bearing_x = theta * (beacon_in_camera.y() / ryz);
         bearing_y = theta * (beacon_in_camera.z() / ryz);
     }
 
-    // Step 4e — outside the DERIVED field (FR-003). The bound comes from the
-    // grid, so field and resolution cannot disagree.
+    // Step 4e — outside the DERIVED field (FR-003) or circular lens image
+    // circle (046 FR-006: CameraMaxHalfAngleDeg, e.g. 73.5° for the 1.26 mm
+    // fisheye whose 320×200 rectangular grid corners sit at 103.4°).
     const gp_scalar half_h = input.camera.halfFovHRad();
     const gp_scalar half_v = input.camera.halfFovVRad();
-    if (std::abs(bearing_x) > half_h || std::abs(bearing_y) > half_v) {
+    if (theta > input.camera.maxHalfAngleRad() ||
+        std::abs(bearing_x) > half_h || std::abs(bearing_y) > half_v) {
         return sentinelObservation();
     }
 
@@ -282,6 +288,9 @@ EffectiveField computeEffectiveField(const CameraConfig& camera,
 
             // Jacobian of the equidistant mapping: dΩ = (sin θ / θ) dθx dθy.
             const gp_scalar theta = std::sqrt(bx * bx + by * by);
+            if (theta > camera.maxHalfAngleRad()) {
+                continue;
+            }
             const gp_scalar jac =
                 (theta < static_cast<gp_scalar>(1e-9))
                     ? static_cast<gp_scalar>(1)
@@ -334,9 +343,10 @@ gp_scalar obstructionOnsetDeg(const CameraConfig& camera,
     // So the sweep starts at the tilt angle in BODY terms and the reported onset
     // is measured from the camera's OWN boresight, which is what a controller
     // trained on this camera would experience.
-    const gp_scalar half_field_deg =
+    const gp_scalar half_field_deg = std::min(
         std::max(camera.fovHDeg(), camera.fovVDeg()) /
-        static_cast<gp_scalar>(2);
+            static_cast<gp_scalar>(2),
+        camera.max_half_angle_deg);
 
     // 0.05° steps: an order finer than a 0.304° pixel, so the reported onset is
     // limited by the geometry rather than by the sweep.

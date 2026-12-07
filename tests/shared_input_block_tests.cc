@@ -48,12 +48,11 @@ TEST(SharedInputBlock, CountsAgreeWithTheStructs) {
     EXPECT_EQ(static_cast<int>(sizeof(NNInputs) / sizeof(float)), NN_INPUT_COUNT);
     EXPECT_EQ(static_cast<int>(sizeof(TrackerInputs) / sizeof(float)),
               static_cast<int>(TrackerInput::COUNT));
-    // 041: M1 = 25 target + 20 shared; M2 = 46 tracker + 20 shared.
-    // 044: the shared block grew 20 -> 28 (craft-sensor history) — 53 / 74.
+    // 046 Layout v5: shared block is 24 (-SPECIFIC_ENERGY -SCORE_GRAD_X/Y/Z) — 49 / 70.
     constexpr int kCommon = sizeof(CraftCommonInputs) / sizeof(float);
-    EXPECT_EQ(28, kCommon);
-    EXPECT_EQ(53, NN_INPUT_COUNT);
-    EXPECT_EQ(74, static_cast<int>(TrackerInput::COUNT));
+    EXPECT_EQ(24, kCommon);
+    EXPECT_EQ(49, NN_INPUT_COUNT);
+    EXPECT_EQ(70, static_cast<int>(TrackerInput::COUNT));
 }
 
 // ⚠️ The scale constants are shared by REFERENCE, not by copy — assert they are
@@ -61,8 +60,7 @@ TEST(SharedInputBlock, CountsAgreeWithTheStructs) {
 // tracker would be the divergence this file exists to catch.
 TEST(SharedInputBlock, ScaleConstantsArePositiveAndSingleValued) {
     for (float k : {kCruiseSpeed_mps, kTargetDistScale_m, kClosingRateScale_mps,
-                    kGyroScale_radps, kAccelScale_g, kEnergyScale_m,
-                    kScoreGradScale, kDistToBoundaryScale_m}) {
+                    kGyroScale_radps, kAccelScale_g, kDistToBoundaryScale_m}) {
         EXPECT_GT(k, 0.0f) << "a zero/negative scale divides to inf in the first layer";
     }
 }

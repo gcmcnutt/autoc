@@ -157,25 +157,27 @@ TEST(NNLayoutSignature, BuildSignaturesComeFromTheMetadataTables_044) {
 // M1 and M2 share. 25 + 28 = 53 (M1), 46 + 28 = 74 (M2).
 // ============================================================================
 
-TEST(NNLayoutV4, CountsAndWeights_044) {
-    EXPECT_EQ(NN_COMMON_INPUT_COUNT, 28);
-    EXPECT_EQ(NN_INPUT_COUNT, 53);
-    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 53);
-    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 74);
-    EXPECT_EQ(NN_WEIGHT_COUNT, 2563);
-    EXPECT_EQ(kNNHistoryLayoutVersion, 4u);
+TEST(NNLayoutV5, CountsAndWeights_046) {
+    EXPECT_EQ(NN_COMMON_INPUT_COUNT, 24);
+    EXPECT_EQ(NN_INPUT_COUNT, 49);
+    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 49);
+    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 70);
+    EXPECT_EQ(NN_OUTPUT_COUNT, 3);
+    EXPECT_EQ(TRACKER_NN_OUTPUT_COUNT, 3);
+    EXPECT_EQ(NN_WEIGHT_COUNT, 2435);
+    EXPECT_EQ(TRACKER_NN_WEIGHT_COUNT, 3107);
+    EXPECT_EQ(kNNHistoryLayoutVersion, 5u);
 }
 
-TEST(NNLayoutV4, CraftTailOrderAndHistoryAdjacency_044) {
+TEST(NNLayoutV5, CraftTailOrderAndHistoryAdjacency_046) {
     const char* kTail[] = {
         "QUAT_W", "QUAT_X", "QUAT_Y", "QUAT_Z", "AIRSPEED",
         "GYRO_P_TM2", "GYRO_P_TM1", "GYRO_P",
         "GYRO_Q_TM2", "GYRO_Q_TM1", "GYRO_Q",
         "GYRO_R_TM2", "GYRO_R_TM1", "GYRO_R",
         "ACCEL_X", "ACCEL_Y", "ACCEL_Z_TM2", "ACCEL_Z_TM1", "ACCEL_Z",
-        "SPECIFIC_ENERGY", "BOUNDARY_CLOSURE_RATE", "DIST_TO_BOUNDARY",
-        "INWARD_BODY_X", "INWARD_BODY_Y", "INWARD_BODY_Z",
-        "SCORE_GRAD_X", "SCORE_GRAD_Y", "SCORE_GRAD_Z"};
+        "BOUNDARY_CLOSURE_RATE", "DIST_TO_BOUNDARY",
+        "INWARD_BODY_X", "INWARD_BODY_Y", "INWARD_BODY_Z"};
     constexpr int kTailLen = sizeof(kTail) / sizeof(kTail[0]);
     static_assert(kTailLen == NN_COMMON_INPUT_COUNT, "tail table length");
     const int m1Base = static_cast<int>(PathgenInput::QUAT_W);

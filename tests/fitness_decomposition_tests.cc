@@ -432,78 +432,8 @@ static std::vector<EvalTick> zipTicks(const std::vector<AircraftState>& states,
 // before 041 was specced. Both tests below are green today and must STAY green
 // through T020-T022 -- their value now is as a regression gate on the grouped
 // record, not as evidence of a pending fix.
-TEST_F(FitnessDecomp022Test, PerfectPredictorScoresExactlyZero) {
-    constexpr int kTicks = 12;               // ticks 1..11 have camera views
-    const double dt = SIM_TIME_STEP_MSEC / 1000.0;
-
-    // cams[j] is tick j+1's view.
-    std::vector<CameraViewSample> cams;
-    for (int k = 1; k < kTicks; ++k) cams.push_back(camWithSpan(spanAtTick(k)));
-
-    // states[0] is the pre-tick initial state and carries NO NN data — exactly
-    // as the recorder produces it. states[k] is tick k.
-    std::vector<AircraftState> states(kTicks);
-    for (int k = 1; k < kTicks; ++k) {
-        float out[TRACKER_NN_OUTPUT_COUNT] = {0};
-        out[0] = out[1] = out[2] = 0.0f;  // control outputs, unused here
-        for (int h = 0; h < kNumSpanPredictHorizons; ++h) {
-            const int ticksAhead = kSpanPredictHorizonsMsec[h] / SIM_TIME_STEP_MSEC;
-            // A PERFECT forecast of the span at tick k + ticksAhead.
-            out[TRACKER_NN_CONTROL_OUTPUT_COUNT + h] =
-                static_cast<float>(spanAtTick(k + ticksAhead));
-        }
-        // ...and a perfect closure rate.
-        out[TRACKER_NN_CONTROL_OUTPUT_COUNT + kNumSpanPredictHorizons] =
-            static_cast<float>((spanAtTick(k + 1) - spanAtTick(k)) / dt);
-        states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
-    }
-
-    const gp_fitness err = computeSpanPredictionError(zipTicks(states, cams));
-    EXPECT_LT(static_cast<double>(err), 1e-4)
-        << "a perfect predictor must score ~0. A non-zero result here means the "
-           "state<->cameraView tick pairing is off, NOT that the predictor is bad.";
-}
-
-TEST_F(FitnessDecomp022Test, AOneTickShiftIsDetectable) {
-    // Teeth for the test above: prove the assertion is actually sensitive to the
-    // bug it guards, or PerfectPredictorScoresExactlyZero would have passed on
-    // the old code too.
-    //
-    // Asserted as a RATIO against the correctly-paired error rather than an
-    // absolute bar: the shift's magnitude scales with how fast span moves, so an
-    // absolute threshold would be a tuning parameter that silently goes slack on
-    // a slower-closing fixture. The ratio cannot.
-    constexpr int kTicks = 12;
-    const double dt = SIM_TIME_STEP_MSEC / 1000.0;
-
-    std::vector<CameraViewSample> aligned, shifted;
-    for (int k = 1; k < kTicks; ++k) {
-        aligned.push_back(camWithSpan(spanAtTick(k)));
-        shifted.push_back(camWithSpan(spanAtTick(k + 1)));  // one tick out
-    }
-
-    std::vector<AircraftState> states(kTicks);
-    for (int k = 1; k < kTicks; ++k) {
-        float out[TRACKER_NN_OUTPUT_COUNT] = {0};
-        for (int h = 0; h < kNumSpanPredictHorizons; ++h) {
-            const int ticksAhead = kSpanPredictHorizonsMsec[h] / SIM_TIME_STEP_MSEC;
-            out[TRACKER_NN_CONTROL_OUTPUT_COUNT + h] =
-                static_cast<float>(spanAtTick(k + ticksAhead));
-        }
-        out[TRACKER_NN_CONTROL_OUTPUT_COUNT + kNumSpanPredictHorizons] =
-            static_cast<float>((spanAtTick(k + 1) - spanAtTick(k)) / dt);
-        states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
-    }
-
-    const double good = static_cast<double>(computeSpanPredictionError(zipTicks(states, aligned)));
-    const double bad = static_cast<double>(computeSpanPredictionError(zipTicks(states, shifted)));
-
-    EXPECT_LT(good, 1e-4) << "sanity: the aligned pairing is the zero case";
-    EXPECT_GT(bad, good * 100.0)
-        << "a one-tick shift must be plainly visible in the score; if it is not, "
-           "PerfectPredictorScoresExactlyZero has no teeth. good=" << good
-           << " bad=" << bad;
-}
+// 046 Layout v5 — PerfectPredictorScoresExactlyZero & AOneTickShiftIsDetectable
+// retired with aux span-predictor outputs[3..6] (computeSpanPredictionError removed).
 
 // ===========================================================================
 // 2026-08-03 — THE OBJECTIVE'S TICK PAIRING (the sibling of SpanPrediction).
@@ -1010,7 +940,6 @@ void expectScenarioScoreBitwiseEqual(const ScenarioScore& a, const ScenarioScore
     EXPECT_TRUE(eqD(a.excess_rotation, b.excess_rotation));
     EXPECT_TRUE(eqD(a.craft_rotation, b.craft_rotation));
     EXPECT_TRUE(eqD(a.path_rotation, b.path_rotation));
-    EXPECT_TRUE(eqD(a.prediction_score, b.prediction_score));
     EXPECT_EQ(a.crashed, b.crashed);
     EXPECT_EQ(a.crashReason, b.crashReason);
     EXPECT_EQ(a.egress_kind, b.egress_kind);
@@ -1136,7 +1065,7 @@ TEST_F(FitnessDecomp022Test, EvalResultsLiteMatchesFullScoringBitwise_PathgenAnd
         tf.setChaseAtTick(k, t.trail_rabbit_position +
                                  gp_vec3(0.0f, static_cast<gp_scalar>((k % 3) * 1.5), 0.0f));
         tf.setViewAtTick(k, (k <= 10) ? visibleView() : blindView());
-        float out[TRACKER_NN_OUTPUT_COUNT] = {0.1f, -0.2f, 0.3f, 0.05f, 0.06f, 0.07f, 0.01f};
+        float out[TRACKER_NN_OUTPUT_COUNT] = {0.1f, -0.2f, 0.3f};
         tf.states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
         tf.states[k].setGyroRates(gp_vec3(0.2f, 0.1f, -0.15f));
     }

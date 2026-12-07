@@ -268,7 +268,10 @@ TEST(ContractConfig, ConfigFieldsMacroCount) {
     // and added FitCoreRadius, FitApexOffset, FitGoalAlong, FitCoreAngleDeg,
     // FitStreakDecayRatio, ControlEffortTiebreak, ControlEffortSlewTau,
     // InavRcExpo, LexicographicElitismBand, NNWeightDecay (+10) → 180.
-    EXPECT_EQ(n, 180u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
+    // 046 US3 added CameraMaxHalfAngleDeg + TrackerSignalMode + 4 SignalLayer* +
+    // SignalHoldMode + 4 layer thresholds (+11) → 191; Layout v5 retired
+    // EnablePredictorHead (−1) → 190.
+    EXPECT_EQ(n, 190u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
                          "expected count and confirm parse+print still match";
 }
 
@@ -462,7 +465,8 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
     for (const char* name : {"autoc.ini", "autoc-eval.ini", "autoc-eval-visual.ini",
                              "autoc-basic-m1.ini", "autoc-basic-m1-eval.ini",
                              "autoc-tracker.ini", "autoc-eval-tracker.ini",
-                             "autoc-eval-tracker-visual.ini"}) {
+                             "autoc-eval-tracker-visual.ini",
+                             "autoc-basic-m2.ini"}) {
         const std::string path = std::string(AUTOC_SOURCE_DIR) + "/" + name;
         INIReader reader(path);
         ASSERT_EQ(reader.ParseError(), 0) << name << " failed to parse";
@@ -496,7 +500,8 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
             << name << " must set FitGoalAlong = -3.0";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "FitCoreAngleDeg", -1.0), 0.0)
             << name << " must set FitCoreAngleDeg = 0.0";
-        if (std::string(name).find("tracker") != std::string::npos) {
+        if (std::string(name).find("tracker") != std::string::npos ||
+            std::string(name).find("m2") != std::string::npos) {
             EXPECT_DOUBLE_EQ(reader.GetReal("", "TrailDistance", -1.0), 0.0)
                 << name << " must set TrailDistance = 0.0 (FitGoalAlong = -3.0 owns the 3 m offset)";
         }
@@ -606,4 +611,46 @@ TEST(ContractConfig, SimParityDefaultsAndValidation_045) {
     EXPECT_FALSE(simParityConfigValid(25, 6.0, -0.1, 4.0));
     EXPECT_FALSE(simParityConfigValid(25, 6.0, 0.6, -0.1));
     EXPECT_FALSE(simParityConfigValid(25, std::nan(""), 0.6, 4.0));
+}
+
+TEST(ContractConfig, TrackerCameraAndSignalValidation_046) {
+    AutocConfig cfg;
+    std::string err;
+
+    // Constitution VII: missing (empty) TrackerSignalMode MUST fail loud.
+    EXPECT_TRUE(cfg.trackerSignalMode.empty());
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    EXPECT_NE(err.find("TrackerSignalMode"), std::string::npos);
+
+    // Invalid TrackerSignalMode MUST fail loud.
+    cfg.trackerSignalMode = "perfect";  // wrong case
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+
+    // Valid PERFECT mode with 1.26 mm circular clip passes.
+    cfg.trackerSignalMode = "PERFECT";
+    cfg.cameraCount = 1;
+    cfg.cameraMaxHalfAngleDeg = 73.5;
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
+
+    // Valid REALISTIC mode passes.
+    cfg.trackerSignalMode = "REALISTIC";
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
+
+    // CameraCount != 1 fails loud.
+    cfg.cameraCount = 2;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraCount = 1;
+
+    // CameraMaxHalfAngleDeg out of (0, 90] fails loud.
+    cfg.cameraMaxHalfAngleDeg = 0.0;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraMaxHalfAngleDeg = 90.5;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraMaxHalfAngleDeg = 73.5;
+
+    // Invalid SignalHoldMode fails loud.
+    cfg.signalHoldMode = "HOLD";
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.signalHoldMode = "EXPANDING_CONE";
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
 }

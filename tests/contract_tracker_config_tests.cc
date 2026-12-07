@@ -258,7 +258,8 @@ TEST(ContractTrackerConfig, AirframeObstructionKeysPresentInTrackerInis) {
     for (const char* name : {"autoc.ini", "autoc-eval.ini", "autoc-eval-visual.ini",
                              "autoc-basic-m1.ini", "autoc-basic-m1-eval.ini",
                              "autoc-tracker.ini", "autoc-eval-tracker.ini",
-                             "autoc-eval-tracker-visual.ini"}) {
+                             "autoc-eval-tracker-visual.ini",
+                             "autoc-basic-m2.ini"}) {
         // ctest runs from build/, so resolve against the injected source dir
         // rather than the working directory.
         const std::string ini = std::string(AUTOC_SOURCE_DIR) + "/" + name;
@@ -314,11 +315,13 @@ bool iniAssignsKey(const std::string& body, const std::string& key) {
 TEST(ContractTrackerConfig, CameraGridAndBeaconSeparationKeysPresent) {
     const std::vector<std::string> required = {
         "CameraPixelsH", "CameraPixelsV", "CameraDegPerPixel",
+        "CameraMaxHalfAngleDeg", "TrackerSignalMode",
         "CameraMountOffsetX", "CameraMountOffsetY", "CameraMountOffsetZ",
         "BeaconLeftMountY", "BeaconRightMountY",
     };
     for (const char* name : {"autoc-tracker.ini", "autoc-eval-tracker.ini",
-                             "autoc-eval-tracker-visual.ini"}) {
+                             "autoc-eval-tracker-visual.ini",
+                             "autoc-basic-m2.ini"}) {
         const std::string ini = std::string(AUTOC_SOURCE_DIR) + "/" + name;
         std::ifstream f(ini);
         ASSERT_TRUE(f.good()) << "cannot open " << ini;
@@ -333,7 +336,8 @@ TEST(ContractTrackerConfig, CameraGridAndBeaconSeparationKeysPresent) {
         // The retired keys must not reappear as assignments: an independently
         // set field of view is exactly what FR-003 exists to prevent.
         for (const char* gone : {"CameraFOVHorizontalDeg", "CameraFOVVerticalDeg",
-                                 "CameraFrameRateHz", "CameraLatencyMs"}) {
+                                 "CameraFrameRateHz", "CameraLatencyMs",
+                                 "EnablePredictorHead"}) {
             EXPECT_FALSE(iniAssignsKey(body, gone))
                 << ini << " still assigns retired key " << gone;
         }

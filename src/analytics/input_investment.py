@@ -63,34 +63,20 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # The slots this report exists to watch. 041 P2-2 replaced the envelope pair
 # with the energy/boundary-rate/gradient trio, so the old IN_ENVELOPE and
 # ENVELOPE_SECS entries here were naming inputs that no longer exist.
-NEW_SLOTS = ["SPECIFIC_ENERGY", "BOUNDARY_CLOSURE_RATE",
-             "SCORE_GRAD_X", "SCORE_GRAD_Y", "SCORE_GRAD_Z",
-             "ACCEL_X", "ACCEL_Y", "ACCEL_Z"]
-NEW_COLORS = ["tab:red", "tab:orange", "tab:cyan", "tab:olive", "tab:pink",
-              "tab:blue", "tab:green", "tab:purple"]
+# 046 Layout v5 highlighted slots — automatically filtered to those present in
+# the active mode (M1 49 inputs vs M2 70 inputs).
+NEW_SLOTS = ["BOUNDARY_CLOSURE_RATE", "ACCEL_X", "ACCEL_Y", "ACCEL_Z",
+             "GYRO_Q_TM1", "BEACON_PAIR_SPAN_NOW", "SPAN_RATE", "TIME_SINCE_SEEN"]
+NEW_COLORS = ["tab:orange", "tab:blue", "tab:green", "tab:purple",
+              "tab:red", "tab:cyan", "tab:olive", "tab:pink"]
 
-# dmp-dump per-tick column -> input slot name. Only a SUBSET of the 42 inputs is
-# emitted as CSV columns, which is why the contribution panel below covers these
-# and not the whole vector (see its caveat).
-# dmp-dump emits EVERY slot as of 041 P2-4, labelled by the metadata table's
-# display_name. So the column -> slot mapping is DERIVED from that table rather
-# than hand-listed: a hand-listed subset silently stops covering new inputs, and
-# this file already had one that named two retired slots.
-def csv_to_slot():
-    pairs = _meta_pairs()
+def csv_to_slot(n_in=None):
+    pairs = _meta_pairs(n_in=n_in)
     return {short: name for name, short in pairs}
 
 
-def input_stds(tick_csv):
-    """Per-slot std of the RECORDED input values, in NN units.
-
-    ⚠️ WHY THIS MATTERS. A weight norm alone is not what the network feels: the
-    pre-activation contribution scales as weight x the input's spread. An input
-    pinned near a constant contributes almost nothing no matter how large its
-    weight. Measured on the 041 t1 run: ACCEL_Y std = 0.0129 against
-    IN_ENVELOPE's 0.3754 — a 29x difference, because a coordinated turn keeps
-    lateral accel at zero. Ranking those two by weight norm is meaningless.
-    """
+def input_stds(tick_csv, n_in=None):
+    """Per-slot std of the RECORDED input values, in NN units."""
     import csv as _csv
     import statistics as _st
     try:
@@ -99,27 +85,26 @@ def input_stds(tick_csv):
     except OSError:
         return {}
     out = {}
-    for col, slot in csv_to_slot().items():
+    for col, slot in csv_to_slot(n_in=n_in).items():
         vals = [float(r[col]) for r in rows if r.get(col) not in (None, "")]
         if len(vals) > 1:
             out[slot] = _st.pstdev(vals)
     return out
 
 
-def _meta_pairs(mode_header="nn_inputs.h"):
+def _parse_meta_table(txt, macro_body, table_name):
+    m = re.search(rf"{table_name}\[\]\s*=\s*\{{(.*?)\n\}};", txt, re.S)
+    if not m:
+        return []
+    body = m.group(1).replace("CRAFT_COMMON_INPUT_META", macro_body)
+    return re.findall(r'\{\s*"([A-Z0-9_]+)"\s*,\s*"([^"]+)"', body)
+
+
+def _meta_pairs(mode_header="nn_inputs.h", n_in=None):
     """[(SLOT_NAME, display_name), ...] in declaration order, from the C++ table.
 
-    Parsed from the header rather than hardcoded: the table is already the single
-    source of truth (static_assert'd against COUNT), and the ablation tool
-    resolves the same names.
-
-    ⚠️ THE TABLE CONTAINS A MACRO. 041 P2-1 factored the 20 craft slots that M1
-    and M2 share into CRAFT_COMMON_INPUT_META, so `kPathgenInputMeta[]` ends with
-    a bare macro reference and the literal entries live in the #define above it.
-    The previous regex read only what was inside the array braces and returned 25
-    names instead of 45 — every craft slot silently absent, which blanked the
-    contribution panel and produced an empty-legend warning rather than an error.
-    Expand the macro before parsing.
+    046 FR-016a: parses BOTH kPathgenInputMeta (49) and kTrackerInputMeta (70)
+    and auto-selects whichever matches `n_in` (defaulting to pathgen when None).
     """
     path = os.path.join(REPO, "include", "autoc", "nn", mode_header)
     txt = open(path).read()
@@ -127,16 +112,19 @@ def _meta_pairs(mode_header="nn_inputs.h"):
     mac = re.search(r"#define\s+CRAFT_COMMON_INPUT_META\s+(.*?)(?=\n\n)", txt, re.S)
     macro_body = mac.group(1).replace("\\\n", " ") if mac else ""
 
-    m = re.search(r"kPathgenInputMeta\[\]\s*=\s*\{(.*?)\n\};", txt, re.S)
-    if not m:
-        return []
-    body = m.group(1).replace("CRAFT_COMMON_INPUT_META", macro_body)
-    return re.findall(r'\{\s*"([A-Z0-9_]+)"\s*,\s*"([^"]+)"', body)
+    pg = _parse_meta_table(txt, macro_body, "kPathgenInputMeta")
+    tr = _parse_meta_table(txt, macro_body, "kTrackerInputMeta")
+    if n_in is not None:
+        if len(tr) == n_in:
+            return tr
+        if len(pg) == n_in:
+            return pg
+    return pg
 
 
-def input_names(mode_header="nn_inputs.h"):
+def input_names(mode_header="nn_inputs.h", n_in=None):
     """Slot names in declaration order."""
-    pairs = _meta_pairs(mode_header)
+    pairs = _meta_pairs(mode_header, n_in=n_in)
     return [n for n, _ in pairs] or None
 
 
@@ -241,13 +229,17 @@ def main():
     # keeps its equivalent in the run cache. Same data, correct home, and it now
     # earns its keep by making the next run nearly free.
     cache_rows = {}
+    cached_names = None
     if args.cache and os.path.exists(args.cache):
         import csv as _csv
         try:
             with open(args.cache) as fh:
-                for r in _csv.DictReader(fh):
+                reader = _csv.DictReader(fh)
+                if reader.fieldnames and len(reader.fieldnames) > 3:
+                    cached_names = list(reader.fieldnames[3:])
+                for r in reader:
                     g = int(r["gen"])
-                    vec = np.array([float(r[n]) for n in names]) if names else None
+                    vec = np.array([float(r[n]) for n in cached_names]) if cached_names else None
                     if vec is not None:
                         cache_rows[g] = (vec, float(r["eff_rank"]))
         except (KeyError, ValueError, OSError) as e:
@@ -255,6 +247,7 @@ def main():
             # recompute rather than half-trusting it.
             print(f"input_investment: ignoring unusable cache ({e})", file=sys.stderr)
             cache_rows = {}
+            cached_names = None
     todo = [g for g in gens if g not in cache_rows]
     if cache_rows:
         print(f"input_investment: {len(cache_rows)} gens cached, {len(todo)} to fetch",
@@ -293,10 +286,11 @@ def main():
     rel = np.array([r[0] for r in rows])          # [gens x inputs]
     pr = np.array([r[1] for r in rows])
     n_in = rel.shape[1]
+    names = input_names(n_in=n_in)
     if names is None or len(names) != n_in:
         names = [f"IN{i}" for i in range(n_in)]
 
-    stds = input_stds(args.tick_csv) if args.tick_csv else {}
+    stds = input_stds(args.tick_csv, n_in=n_in) if args.tick_csv else {}
     n_panels = 4 if stds else 3
     heights = [3, 2.2, 1.3, 1] if stds else [3, 1.3, 1]
     fig, ax = plt.subplots(n_panels, 1, figsize=(13, 3.6 * n_panels), sharex=True,

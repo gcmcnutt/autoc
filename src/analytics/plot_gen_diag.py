@@ -92,13 +92,14 @@ def main():
     title = f"{args.label} — #GenDiag per-generation diagnostics (x = {args.total_gens} gens)"
     ax_loss.set_title(title)
 
-    # Variation-ramp markers
-    for x in range(args.variation_ramp, args.total_gens + 1, args.variation_ramp):
-        for ax in (ax_loss, ax_vis, ax_rng, ax_motion, ax_extremes, ax_throttle):
-            ax.axvline(x, color="red", linewidth=0.4, alpha=0.25)
-        ax_loss.text(x, 0.97, str(x), color="red", alpha=0.5,
-                     ha="center", va="top", fontsize=7,
-                     transform=ax_loss.get_xaxis_transform())
+    # Variation-ramp markers (skip when ramp == 0, e.g. M2 full-wind from gen 1)
+    if args.variation_ramp > 0:
+        for x in range(args.variation_ramp, args.total_gens + 1, args.variation_ramp):
+            for ax in (ax_loss, ax_vis, ax_rng, ax_motion, ax_extremes, ax_throttle):
+                ax.axvline(x, color="red", linewidth=0.4, alpha=0.25)
+            ax_loss.text(x, 0.97, str(x), color="red", alpha=0.5,
+                         ha="center", va="top", fontsize=7,
+                         transform=ax_loss.get_xaxis_transform())
 
     # Panel 1: loss decomposition (stacked-by-category) — geometric streak-break
     # taxonomy (fov/cone dead-code branches removed 2026-05-11 polish).

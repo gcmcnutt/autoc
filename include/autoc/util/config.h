@@ -187,11 +187,7 @@ struct AutocConfig {
     int enableHullCrashPenalty = 0;
     double hullCrashPenaltyFactor = 0.5;   // rare hull strikes: factor^(K_hull·scale), scale=variationScale ramp (t14 tracker = 0.75)
     double oobCrashPenaltyWeight = 0.0;    // common OOB: smooth decay exp(−weight·scale·K_oob/N), curriculum-ramped, never clamps; 0 = off
-    // 038 US3 — auxiliary span/closure-predictor ablation gate (tracker-only).
-    // The 7-output tracker topology is compile-time; this knob toggles the
-    // prediction_score LEXICASE AXIS (isolates the objective from the topology
-    // change). 0 = baseline (aux head is dead weight, unscored); 1 = US3 bake.
-    int enablePredictorHead = 0;
+    // 046 Layout v5 — EnablePredictorHead retired with aux outputs[3..6].
     // 045 Phase 0d — conditional composite control-effort tie-break inside every
     // tracking lexicase case (replaces 043 EnableExcessRotationAxis /
     // ExcessRotationAxisMode cleanly; excess_rotation stays logged in #NNGen).
@@ -348,6 +344,23 @@ struct AutocConfig {
     int cameraPixelsH = 320;      // the grid the sensor delivers (4x bin of 1280); 320 x 0.304 = 97.3 H
     int cameraPixelsV = 200;   // 041 T041a: 240 → 200 (1.6 aspect). See camera_config.h.
     double cameraDegPerPixel = 0.304;  // raw-ok: ini-loaded config-struct field — inih::GetReal returns double; cast to gp_scalar at the WorkerInit boundary
+    // 046 FR-006 — circular image-circle half-angle clip (deg, in (0, 90]).
+    // 1.26 mm flight optic = 73.5° (147° circular FOV); 1.8 mm = 90.0° (unclipped).
+    double cameraMaxHalfAngleDeg = 90.0;  // raw-ok: ini-loaded config-struct field
+
+    // 046 US3 (FR-006/FR-007) — signal fidelity mode & composable layers.
+    // Constitution VII: trackerSignalMode defaults to EMPTY STRING and MUST be
+    // set explicitly to PERFECT or REALISTIC in every Mode = tracker .ini.
+    std::string trackerSignalMode = "";
+    int signalLayerSnrQuality = 0;
+    int signalLayerAcquisition = 0;
+    int signalLayerRateSmear = 0;
+    int signalLayerBackdropClutter = 0;
+    std::string signalHoldMode = "SENTINEL";
+    double signalQFixThreshold = 0.75;      // raw-ok: ini-loaded config-struct field
+    double signalRateKneeDps = 35.0;        // raw-ok: ini-loaded config-struct field
+    double signalRateMaxDps = 60.0;         // raw-ok: ini-loaded config-struct field
+    double signalTerrainPenaltyDb = 8.0;    // raw-ok: ini-loaded config-struct field
     // 040 T017 — CameraFrameRateHz / CameraLatencyMs retired. Sensor cadence
     // follows ControlIntervalMsec (037); latency emerges from the acquisition
     // state machine (US4). See include/autoc/eval/camera_config.h.
@@ -528,7 +541,6 @@ struct AutocConfig {
     X(double,         cameraWingThicknessSigmaM, "CameraWingThicknessSigmaM") \
     X(double,         cameraAmbientSigmaFrac,    "CameraAmbientSigmaFrac") \
     X(int,            enableHullCrashPenalty,    "EnableHullCrashPenalty") \
-    X(int,            enablePredictorHead,       "EnablePredictorHead") \
     X(bool,           controlEffortTiebreak,     "ControlEffortTiebreak") \
     X(double,         controlEffortSlewTau,      "ControlEffortSlewTau") \
     X(double,         inavRcExpo,                "InavRcExpo") \
@@ -596,6 +608,17 @@ struct AutocConfig {
     X(int,            cameraPixelsH,             "CameraPixelsH") \
     X(int,            cameraPixelsV,             "CameraPixelsV") \
     X(double,         cameraDegPerPixel,         "CameraDegPerPixel") \
+    X(double,         cameraMaxHalfAngleDeg,     "CameraMaxHalfAngleDeg") \
+    X(std::string,    trackerSignalMode,         "TrackerSignalMode") \
+    X(int,            signalLayerSnrQuality,     "SignalLayerSnrQuality") \
+    X(int,            signalLayerAcquisition,    "SignalLayerAcquisition") \
+    X(int,            signalLayerRateSmear,      "SignalLayerRateSmear") \
+    X(int,            signalLayerBackdropClutter,"SignalLayerBackdropClutter") \
+    X(std::string,    signalHoldMode,            "SignalHoldMode") \
+    X(double,         signalQFixThreshold,       "SignalQFixThreshold") \
+    X(double,         signalRateKneeDps,         "SignalRateKneeDps") \
+    X(double,         signalRateMaxDps,          "SignalRateMaxDps") \
+    X(double,         signalTerrainPenaltyDb,    "SignalTerrainPenaltyDb") \
     X(double,         cameraMountOffsetX,        "CameraMountOffsetX") \
     X(double,         cameraMountOffsetY,        "CameraMountOffsetY") \
     X(double,         cameraMountOffsetZ,        "CameraMountOffsetZ") \
@@ -681,6 +704,11 @@ bool simParityConfigValid(int computeLatencyMsec,
 
 // 045 Phase 0d — validate flat-top tube, leaky streak, control-effort, elitism, and weight-decay knobs.
 bool phase0dConfigValid(const AutocConfig& cfg);
+
+// 046 US3 — fail-loud validation for Mode = tracker camera + signal config
+// (Constitution VII: TrackerSignalMode must be explicitly PERFECT or REALISTIC,
+// CameraCount == 1, CameraMaxHalfAngleDeg in (0, 90], valid layer thresholds).
+bool trackerCameraAndSignalConfigValid(const AutocConfig& cfg, std::string* errOut = nullptr);
 
 class ConfigManager {
 public:

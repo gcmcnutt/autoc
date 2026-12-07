@@ -162,6 +162,11 @@ struct ProjectionInput {
     // single-AABB AirframeProxy, which modelled a thin wing as a solid
     // brick AND placed the default camera mount exactly on a box face.
     AirframeObstruction chase_airframe;
+
+    // 046 US3 — when true (TrackerSignalMode::PERFECT), bypasses the beacon
+    // emission-darkness gate so pure geometry/FOV/range/obstruction alone
+    // determines visibility. Default false preserves REALISTIC & unit tests.
+    bool skip_emission_gate = false;
 };
 
 // Project one beacon. Sentinel cases (behind camera, occluded by airframe,

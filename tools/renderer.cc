@@ -15,6 +15,8 @@
 #include "autoc/util/s3_run_selector.h"  // s3GetDmpBlob (FR-P09 zstd-aware fetch)
 #include "autoc/autoc.h"
 #include "autoc/eval/aircraft_state.h"
+#include "autoc/eval/beacon_config.h"      // 046 — kBeaconMountY single source (0.386 m)
+#include "autoc/eval/camera_config.h"      // 046 — kCameraMountOffsetY/Z single source
 #include "autoc/eval/fitness_computer.h"   // 037 P-O12 — honest score replay (same math as dmp_dump)
 #include <vtkSphereSource.h>
 #include <vtkCylinderSource.h>
@@ -110,14 +112,10 @@ void rebuildDerivedViews() {
 std::string computedKeyName = "";
 Renderer renderer;
 
-// 030 M9b.2 — Target beacon mount positions in target body frame.
-// Hardcoded to autoc-tracker.ini v1 defaults (BeaconLeftMountY = -0.45,
-// BeaconRightMountY = +0.45). EvalResults doesn't carry BeaconConfig
-// (it's worker-input-only via EvalData), so renderer can't auto-read
-// from the dmp. If you change BeaconLeft/RightMountY in the .ini,
-// update these constants and rebuild renderer.
-static const gp_vec3 kBeaconLeftMountBody  = gp_vec3(0.0f, -0.45f, 0.0f);
-static const gp_vec3 kBeaconRightMountBody = gp_vec3(0.0f, +0.45f, 0.0f);
+// 046 — Target beacon mount positions sourced from autoc::eval::kBeaconMountY
+// (measured ±0.386 m, 0.772 m span; replaces stale pre-040 ±0.45 m literal).
+static const gp_vec3 kBeaconLeftMountBody  = gp_vec3(0.0f, -autoc::eval::kBeaconMountY, 0.0f);
+static const gp_vec3 kBeaconRightMountBody = gp_vec3(0.0f, +autoc::eval::kBeaconMountY, 0.0f);
 
 // Flight-trace render globals (populated from xiao log; legacy "blackbox*"
 // naming retained because it's load-bearing throughout the rendering path.
@@ -1892,11 +1890,24 @@ vtkSmartPointer<vtkPolyData> Renderer::createFovPyramidLines(vec3 offset,
 
   // Camera-frame basis: +x forward, +y right, +z down (NED body, M5
   // convention). Half-extents at `length` distance: tan(fov/2) × length.
+  // 046: clamp display half-angle to <= 75 deg (and <= cameraMaxHalfAngleDeg
+  // when configured) so wide fisheyes (e.g. 1.26 mm 175.36 deg grid) never
+  // blow up tan(87.7 deg) = 24.7x in the 3D viewport.
   constexpr gp_scalar kPi = static_cast<gp_scalar>(3.14159265358979323846);
-  const gp_scalar half_h = std::tan(static_cast<gp_scalar>(cam.camera_fov_h_deg)
-                                    * (kPi / static_cast<gp_scalar>(360))) * length;
-  const gp_scalar half_v = std::tan(static_cast<gp_scalar>(cam.camera_fov_v_deg)
-                                    * (kPi / static_cast<gp_scalar>(360))) * length;
+  gp_scalar maxDisplayHalfDeg = static_cast<gp_scalar>(75.0);
+  if (ConfigManager::isInitialized()) {
+    maxDisplayHalfDeg = std::min(
+        maxDisplayHalfDeg,
+        static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg));
+  }
+  const gp_scalar half_h_deg = std::min(
+      static_cast<gp_scalar>(cam.camera_fov_h_deg) * static_cast<gp_scalar>(0.5),
+      maxDisplayHalfDeg);
+  const gp_scalar half_v_deg = std::min(
+      static_cast<gp_scalar>(cam.camera_fov_v_deg) * static_cast<gp_scalar>(0.5),
+      maxDisplayHalfDeg);
+  const gp_scalar half_h = std::tan(half_h_deg * (kPi / static_cast<gp_scalar>(180))) * length;
+  const gp_scalar half_v = std::tan(half_v_deg * (kPi / static_cast<gp_scalar>(180))) * length;
 
   // Camera-frame corners at distance `length`. Body convention:
   //   +x forward, +y right, +z down ⇒ "top" of frame at z = -half_v.
@@ -3963,12 +3974,46 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   // is honest about the rest.
   // =========================================================================
 
-  constexpr scalar kCamOffsetY = static_cast<scalar>(0.203200f);   // 8" outboard (starboard)
-  constexpr scalar kCamOffsetZ = static_cast<scalar>(-0.031750f);  // ~1.25" up (-z is up)
-  constexpr scalar kBeaconSepM = static_cast<scalar>(0.772f);      // measured, T030
+  // 046 — single-sourced from camera_config.h / beacon_config.h (no local literals).
+  constexpr scalar kCamOffsetY = static_cast<scalar>(autoc::eval::kCameraMountOffsetY);
+  constexpr scalar kCamOffsetZ = static_cast<scalar>(autoc::eval::kCameraMountOffsetZ);
+  constexpr scalar kBeaconSepM = static_cast<scalar>(2.0f) * static_cast<scalar>(autoc::eval::kBeaconMountY);
 
   const scalar half_h_rad_panel = fov_h * static_cast<scalar>(M_PI / 360.0);
   const scalar half_v_rad_panel = fov_v * static_cast<scalar>(M_PI / 360.0);
+
+  // 046 — draw circular image-circle clip boundary (CameraMaxHalfAngleDeg, e.g.
+  // 73.5 deg for the 1.26 mm lens) on the 2D equidistant POV HUD whenever the
+  // circle lies inside the rectangular sensor grid.
+  {
+    const scalar maxHalfDeg = ConfigManager::isInitialized()
+        ? static_cast<scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg)
+        : static_cast<scalar>(90.0f);
+    const scalar maxHalfRad = maxHalfDeg * static_cast<scalar>(M_PI / 180.0);
+    const scalar diagRad = std::sqrt(half_h_rad_panel * half_h_rad_panel +
+                                     half_v_rad_panel * half_v_rad_panel);
+    if (maxHalfRad < diagRad) {
+      constexpr int kCircleSegs = 64;
+      scalar px = 0, py = 0;
+      bool havePrev = false;
+      for (int i = 0; i <= kCircleSegs; ++i) {
+        const scalar ang = static_cast<scalar>(2.0 * M_PI * i / kCircleSegs);
+        const scalar ax = maxHalfRad * std::cos(ang);
+        const scalar ay = maxHalfRad * std::sin(ang);
+        const bool inRect = (std::abs(ax) <= half_h_rad_panel && std::abs(ay) <= half_v_rad_panel);
+        const scalar nx = ax / half_h_rad_panel;
+        const scalar ny = ay / half_v_rad_panel;
+        const scalar wx = xLeft + (nx + 1.0f) * 0.5f * (xRight - xLeft);
+        const scalar wy = yTop - (ny + 1.0f) * 0.5f * (yTop - yBottom);
+        if (inRect && havePrev) {
+          vtkIdType a = outlinePoints->InsertNextPoint(px, py, 0);
+          vtkIdType b = outlinePoints->InsertNextPoint(wx, wy, 0);
+          addLine(a, b);
+        }
+        px = wx; py = wy; havePrev = inRect;
+      }
+    }
+  }
 
   // The varied camera orientation, recovered from the recorded pose.
   //

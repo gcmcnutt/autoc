@@ -279,8 +279,8 @@ def panel_a_intercept_events(ax_dist, ax_cr, ax_th, scenarios, k=6):
         ax.axvline(0, color="k", linewidth=0.5, alpha=0.4)
         ax.grid(True, alpha=0.3)
 
-    ax_dist.axhline(3.048, color=TRAIL_COLOR, linewidth=0.8, alpha=0.7,
-                    linestyle="-.", label="fitness anchor 3.048m")
+    ax_dist.axhline(3.0, color=TRAIL_COLOR, linewidth=0.8, alpha=0.7,
+                    linestyle="-.", label="fitness goal 3.0m")
     ax_dist.axhline(1.0, color=HULL_COLOR, linewidth=0.8, alpha=0.7,
                     linestyle="-.", label="hull radius 1m")
     ax_dist.set_ylabel("dist to target (m)")
@@ -397,10 +397,10 @@ def panel_e_encounter_histogram(ax, scenarios, compare_scenarios=None, cname=Non
                 linewidth=0.3, label=f"{cname} (compare)")
     ax.axvline(1.0, color=HULL_COLOR, linewidth=1.4, linestyle="-",
                label="hull radius 1.0m")
-    ax.axvline(3.048, color=TRAIL_COLOR, linewidth=1.4, linestyle="-.",
-               label="fitness anchor 3.048m")
+    ax.axvline(3.0, color=TRAIL_COLOR, linewidth=1.4, linestyle="-.",
+               label="fitness goal 3.0m")
     pct_in_hull = (arr < 1.0).mean() * 100
-    pct_in_trail = (arr < 3.048).mean() * 100
+    pct_in_trail = (arr < 3.0).mean() * 100
     ax.set_xlabel("encounter min-dist to target (m)")
     ax.set_ylabel("encounter count")
     ax.set_title(f"Panel E — {len(arr)} encounters across all scenarios: "
@@ -487,8 +487,8 @@ def panel_event_overlay(ax, scenarios, picks, align_mode, title, color):
     ax.axvline(0, color="k", linewidth=0.6, alpha=0.5)
     ax.axhline(1.0, color=HULL_COLOR, linewidth=0.8, alpha=0.7, linestyle="-.",
                label="hull 1m")
-    ax.axhline(3.048, color=TRAIL_COLOR, linewidth=0.8, alpha=0.7,
-               linestyle="-.", label="fitness anchor 3.048m")
+    ax.axhline(3.0, color=TRAIL_COLOR, linewidth=0.8, alpha=0.7,
+               linestyle="-.", label="fitness goal 3.0m")
     ax2.axhline(0, color="gray", linewidth=0.4, alpha=0.4)
     # beacon-visibility legend proxies (purple=both, green=one, red=none)
     from matplotlib.lines import Line2D
@@ -580,10 +580,10 @@ def panel_e_min_dist_histogram(ax, scenarios):
             linewidth=0.4)
     ax.axvline(1.0, color=HULL_COLOR, linewidth=1.4, linestyle="-",
                label="hull radius 1.0m (target)")
-    ax.axvline(3.048, color=TRAIL_COLOR, linewidth=1.4, linestyle="-.",
-               label="trail dist 3.048m")
+    ax.axvline(3.0, color=TRAIL_COLOR, linewidth=1.4, linestyle="-.",
+               label="goal dist 3.0m")
     pct_in_hull = (min_dists < 1.0).mean() * 100
-    pct_in_trail = (min_dists < 3.048).mean() * 100
+    pct_in_trail = (min_dists < 3.0).mean() * 100
     ax.set_xlabel("min dist to target per scenario (m)")
     ax.set_ylabel("scenario count")
     ax.set_title(f"Panel E — {len(min_dists)} scenarios: "
@@ -636,7 +636,7 @@ def main():
         roff = np.concatenate(rab_offsets)
         print(f"  rabbit↔target offset: mean={roff.mean():.3f}m "
               f"[min={roff.min():.3f}, max={roff.max():.3f}] "
-              f"(expected ≈3.048m / 10ft trail)", file=sys.stderr)
+              f"(0.0m with FitGoalAlong=-3.0m / TrailDistance=0.0)", file=sys.stderr)
     else:
         print("  WARNING: no trX/tgX columns found — dist_target unavailable",
               file=sys.stderr)

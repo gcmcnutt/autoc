@@ -237,15 +237,12 @@ inline void defaultScaleTable(float out[kNumScaledFields]) {
   for (int i = static_cast<int>(PathgenInput::ACCEL_X);
        i <= static_cast<int>(PathgenInput::ACCEL_Z); i++)
     out[i] = kScaleNN4;
-  out[static_cast<int>(PathgenInput::SPECIFIC_ENERGY)] = kScaleNN4;
+  // 046 Layout v5: SPECIFIC_ENERGY and SCORE_GRAD_X/Y/Z retired.
   out[static_cast<int>(PathgenInput::BOUNDARY_CLOSURE_RATE)] = kScaleNN4;
   out[static_cast<int>(PathgenInput::DIST_TO_BOUNDARY)] = kScaleUnit;   // tanh
   for (int i = static_cast<int>(PathgenInput::INWARD_BODY_X);
        i <= static_cast<int>(PathgenInput::INWARD_BODY_Z); i++)
     out[i] = kScaleUnit;                              // unit vector
-  for (int i = static_cast<int>(PathgenInput::SCORE_GRAD_X);
-       i <= static_cast<int>(PathgenInput::SCORE_GRAD_Z); i++)
-    out[i] = kScaleUnit;                              // unit dir x bounded [0,1]
 
   // --- NN outputs, then v2 telemetry triples ---
   for (int i = 0; i < kNumOutputs; i++) out[kNumInputs + i] = kScaleUnit;  // tanh

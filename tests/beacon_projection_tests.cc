@@ -1250,8 +1250,12 @@ autoc::eval::PerceptionTickResult tickAtRange(double range_m,  // raw-ok: test-r
     cfg.signal = hb1SignalConfig();
     cfg.acquisition = hb1AcquisitionConfig();
     cfg.control_interval_ms = static_cast<gp_scalar>(50);
+    cfg.signal_mode = autoc::eval::TrackerSignalMode::REALISTIC;
+    cfg.signal_layers = autoc::eval::hb1DefaultSignalLayers();
+    cfg.signal_layers.snr_quality = true;
+    cfg.signal_layers.acquisition = true;
 
-    return autoc::eval::projectPerceptionTick(chase, target, cfg, carry);
+    return autoc::eval::projectPerceptionTick(chase, chase.getOrientation(), target, cfg, carry);
 }
 
 // Run enough ticks at a fixed range to get past acquisition into TRACKING, then
@@ -1380,4 +1384,129 @@ TEST(TwoEnvelopes, MergedBlobsStillDetectButCarryIdentityUncertainty) {
         << "unresolved identity must inflate quality (FR-017d)";
     EXPECT_EQ(merged.record.span, 0.0f)
         << "what merging removes is spatial separation, hence range";
+}
+
+// ===========================================================================
+// 046 US3 (FR-006 / FR-007) — 1.26 mm circular FOV clip (73.5 deg) & PERFECT mode
+// ===========================================================================
+
+TEST(CameraConfig046, CircularFovClipAt73p5DegSignAndMagnitude) {
+    // Mars Climate Orbiter check: prove BOTH sign (+y right -> +bearing_x_rad)
+    // and physical magnitude (theta = 70 deg inside 73.5 deg clip vs 75 deg
+    // outside 73.5 deg clip even though 75 deg < 87.68 deg horizontal grid edge).
+    const CameraConfig cam126 = autoc::eval::hb1CameraConfig126mm();
+    EXPECT_EQ(cam126.pixels_h, 320);
+    EXPECT_EQ(cam126.pixels_v, 200);
+    EXPECT_NEAR(static_cast<double>(cam126.deg_per_px), 0.548, 1e-6);
+    EXPECT_NEAR(static_cast<double>(cam126.max_half_angle_deg), 73.5, 1e-6);
+
+    auto probeAtAzDeg = [&](double az_deg, const CameraConfig& cam) {
+        autoc::eval::ProjectionInput in;
+        in.chase_position_world = gp_vec3::Zero();
+        in.chase_orientation_world = gp_quat::Identity();
+        const double rad = az_deg * 3.14159265358979323846 / 180.0;
+        const double range = 10.0;
+        in.target_position_world = gp_vec3(
+            static_cast<gp_scalar>(range * std::cos(rad)),
+            static_cast<gp_scalar>(range * std::sin(rad)),
+            static_cast<gp_scalar>(0));
+        in.target_orientation_world = gp_quat::Identity();
+        in.beacon_mount_target_body = gp_vec3::Zero();
+        in.beacon_emission_axis_target_body = gp_vec3(-1.0f, 0.0f, 0.0f);
+        in.camera_mount_chase_body = gp_vec3::Zero();
+        in.camera_orientation_chase_body = gp_quat::Identity();
+        in.obstruction_mount_chase_body = gp_vec3::Zero();
+        in.camera = cam;
+        in.beacon = BeaconConfig{};
+        in.beacon.mount_body = gp_vec3::Zero();
+        in.beacon.emission_axis_body = gp_vec3(-1.0f, 0.0f, 0.0f);
+        in.signal = hb1SignalConfig();
+        in.chase_airframe = AirframeObstruction{};
+        in.chase_airframe.enabled = false;
+        return autoc::eval::projectBeacon(in);
+    };
+
+    // +70 deg right: visible, positive bearing_x_rad within half a pixel of 70 deg
+    const auto vis70 = probeAtAzDeg(+70.0, cam126);
+    ASSERT_NE(vis70.raw_px_x, autoc::eval::kPixelSentinel);
+    EXPECT_GT(vis70.bearing_x_rad, 0.0f);
+    const double expected70 = 70.0 * 3.14159265358979323846 / 180.0;
+    EXPECT_NEAR(vis70.bearing_x_rad, expected70, static_cast<double>(cam126.radPerPx()));
+
+    // -70 deg left: visible, negative bearing_x_rad
+    const auto visNeg70 = probeAtAzDeg(-70.0, cam126);
+    ASSERT_NE(visNeg70.raw_px_x, autoc::eval::kPixelSentinel);
+    EXPECT_LT(visNeg70.bearing_x_rad, 0.0f);
+    EXPECT_NEAR(visNeg70.bearing_x_rad, -expected70, static_cast<double>(cam126.radPerPx()));
+
+    // +75 deg right: inside 87.68 deg rectangular half-FOV, but clipped by 73.5 deg circle!
+    const auto clipped75 = probeAtAzDeg(+75.0, cam126);
+    EXPECT_EQ(clipped75.raw_px_x, autoc::eval::kPixelSentinel);
+    EXPECT_GE(clipped75.cep, autoc::eval::kCepSentinelThreshold);
+
+    // Effective field solid angle strictly smaller with 73.5 deg clip than 90 deg
+    CameraConfig unclipped = cam126;
+    unclipped.max_half_angle_deg = static_cast<gp_scalar>(90.0);
+    const auto air = autoc::eval::hb1AirframeObstruction();
+    const auto efClipped = autoc::eval::computeEffectiveField(cam126, air, cam126.mount_offset_body);
+    const auto efUnclipped = autoc::eval::computeEffectiveField(unclipped, air, unclipped.mount_offset_body);
+    EXPECT_LT(efClipped.nominal_sr, efUnclipped.nominal_sr);
+    EXPECT_GT(efClipped.clearFraction(), static_cast<gp_scalar>(0.5));
+}
+
+TEST(CameraConfig046, PerfectModeBypassesSignalAndAcqWhileKeepingGeometryAndObstruction) {
+    AircraftState chase;
+    chase.setPosition(gp_vec3::Zero());
+    chase.setOrientation(gp_quat::Identity());
+
+    autoc::eval::TickRuleConfig cfg;
+    cfg.camera = autoc::eval::hb1CameraConfig126mm();
+    cfg.beacon_left = BeaconConfig{};
+    cfg.beacon_left.mount_body = gp_vec3(0.0f, -autoc::eval::kBeaconMountY, 0.0f);
+    cfg.beacon_left.emission_axis_body = gp_vec3(0.0f, -1.0f, 0.0f);
+    cfg.beacon_right = BeaconConfig{};
+    cfg.beacon_right.mount_body = gp_vec3(0.0f, +autoc::eval::kBeaconMountY, 0.0f);
+    cfg.beacon_right.emission_axis_body = gp_vec3(0.0f, +1.0f, 0.0f);
+    cfg.airframe = autoc::eval::hb1AirframeObstruction();
+    cfg.cep_gate_threshold = static_cast<gp_scalar>(1.25);
+    cfg.obstruction_mount_offset = cfg.camera.mount_offset_body;
+    cfg.signal = hb1SignalConfig();
+    cfg.acquisition = hb1AcquisitionConfig();
+    cfg.control_interval_ms = static_cast<gp_scalar>(50);
+    cfg.signal_mode = autoc::eval::TrackerSignalMode::PERFECT;
+    cfg.signal_layers = autoc::eval::hb1DefaultSignalLayers();
+
+    // Tick 1 at 90 m (near edge of 100 m detection envelope, merged blobs):
+    // PERFECT must immediately lock TRACKING with confident CEP (~0.02),
+    // no acquisition delay, no SNR attenuation, no CDMA/identity penalty!
+    SourceTickSample target{};
+    target.position = gp_vec3(90.0f, 0.0f, 0.0f);
+    target.orientation = gp_quat::Identity();
+    target.velocity = gp_vec3(10.0f, 0.0f, 0.0f);
+
+    autoc::eval::PerceptionCarryState carry;
+    carry.reset();
+    const auto r90 = autoc::eval::projectPerceptionTick(
+        chase, chase.getOrientation(), target, cfg, carry);
+    EXPECT_EQ(r90.left.lock_state, static_cast<int8_t>(autoc::eval::LockState::TRACKING));
+    EXPECT_EQ(r90.right.lock_state, static_cast<int8_t>(autoc::eval::LockState::TRACKING));
+    EXPECT_NEAR(r90.left.cep, 0.02f, 0.01f);
+    EXPECT_NEAR(r90.right.cep, 0.02f, 0.01f);
+    // Geometry separation limit STILL applies (90 m => < 5 px => span = 0.0).
+    EXPECT_EQ(r90.record.span, 0.0f);
+
+    // Beyond 100 m detection range => still sentinel in PERFECT.
+    target.position = gp_vec3(105.0f, 0.0f, 0.0f);
+    const auto r105 = autoc::eval::projectPerceptionTick(
+        chase, chase.getOrientation(), target, cfg, carry);
+    EXPECT_EQ(r105.left.raw_px_x, autoc::eval::kPixelSentinel);
+    EXPECT_GE(r105.left.cep, autoc::eval::kCepSentinelThreshold);
+    EXPECT_EQ(r105.left.lock_state, static_cast<int8_t>(autoc::eval::LockState::SEARCHING));
+
+    // Close-in 12 m => span > 0 and confident CEP on tick 1.
+    target.position = gp_vec3(12.0f, 0.0f, 0.0f);
+    const auto r12 = autoc::eval::projectPerceptionTick(
+        chase, chase.getOrientation(), target, cfg, carry);
+    EXPECT_GT(r12.record.span, 0.0f);
+    EXPECT_NEAR(r12.left.cep, 0.02f, 0.01f);
 }

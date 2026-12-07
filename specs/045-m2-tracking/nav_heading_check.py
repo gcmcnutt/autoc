@@ -27,10 +27,13 @@ def main():
     f = np.linalg.norm(acc, axis=1)
     gs = np.hypot(gv[:, 0], gv[:, 1])
     crs = np.degrees(np.arctan2(gv[:, 1], gv[:, 0])) % 360
+    dt = np.median(np.diff(t))
+    fs = 1.0 / dt if dt > 0 else 240.0
+    min_n = max(10, int(0.35 * fs))
     out = []
     for i in range(1, len(gt) - 1):
         m = (t >= gt[i] - 0.25) & (t < gt[i] + 0.25)
-        if m.sum() < 50 or gs[i] < args.min_speed:
+        if m.sum() < min_n or gs[i] < args.min_speed:
             continue
         if np.abs(roll[m]).max() > 12 or np.abs(pitch[m]).max() > 15 or np.abs(f[m] - 1).max() > 0.35:
             continue

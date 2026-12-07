@@ -69,7 +69,7 @@ namespace {
 
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon,
-                    bool include_prediction_axis, bool control_effort_tiebreak) {
+                    bool control_effort_tiebreak) {
     if (pop_size <= 0) return 0;
     int num_scenarios = all_scores.empty() ? 0 : static_cast<int>(all_scores[0].size());
     if (num_scenarios == 0) {
@@ -84,13 +84,8 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
         double epsilon_floor;
         ScoreField tiebreak;   // nullptr = none
     };
-    // 038 US3 — the aux span/closure-prediction axis is added only when the
-    // caller passes include_prediction_axis (EnablePredictorHead ablation gate,
-    // threaded from the training loop; kept out of this pure function so unit
-    // tests need no ConfigManager).
     std::vector<TestCase> pool;
-    pool.reserve(static_cast<size_t>(num_scenarios) *
-                 (2 + (include_prediction_axis ? 1 : 0)));
+    pool.reserve(static_cast<size_t>(num_scenarios) * 2);
     for (int s = 0; s < num_scenarios; s++) {
         // 045 Phase 0d: conditional composite control-effort tie-break inside
         // every tracking score case — only candidates surviving on tracking
@@ -99,9 +94,6 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                         control_effort_tiebreak ? &ScenarioScore::control_effort : nullptr});
         // 035 FR-001 + 045 E1a: standalone crash-safe convex throttle energy axis.
         pool.push_back({s, &ScenarioScore::energy_score, 0.5, nullptr});
-        if (include_prediction_axis) {
-            pool.push_back({s, &ScenarioScore::prediction_score, 0.5, nullptr});
-        }
     }
 
     // Start with all candidates

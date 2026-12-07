@@ -93,22 +93,17 @@ inline gp_fitness throttleEnergyStep(gp_fitness out_th) {
 ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
                                          const std::vector<EvalTick>& ticks,
                                          CrashReason crashReason,
-                                         const ScoringParams& params);
+                                         const ScoringParams& params,
+                                         int sourceTickCount = 0);
 
 // Compute per-scenario scores from EvalResults using point-accumulation fitness.
 // Returns one ScenarioScore per scenario (path×wind combination).
-std::vector<ScenarioScore> computeScenarioScores(EvalResults& evalResults);
+// 046 FR-005b: optional sourceTickCounts supplies true tracker source lengths.
+std::vector<ScenarioScore> computeScenarioScores(
+    EvalResults& evalResults,
+    const std::vector<int>* sourceTickCounts = nullptr);
 
-// 038 US3 — aux span/closure-prediction error, i.e. the `prediction_score`
-// lexicase axis. Exposed for test (2026-08-02) because the TICK PAIRING between
-// the two arrays is a SILENT invariant: `cams[j]` is the view from tick `j+1`,
-// since the initial pre-tick state is pushed to `states` with no matching
-// camera view. Getting it wrong scores every forecast one tick late and nothing
-// else notices — which is exactly what happened from 038 US3 until 2026-08-02.
-// See SpanPrediction.PerfectPredictorScoresExactlyZero.
-// 041 T022 — takes ONE series. Previously two parallel vectors reconciled with
-// a `- 1` offset inside; see the definition for what that cost.
-gp_fitness computeSpanPredictionError(const std::vector<EvalTick>& ticks);
+// 046 Layout v5 — aux span-predictor head (computeSpanPredictionError) retired.
 
 // Aggregate: sum of per-scenario scores (already negated, lower is better).
 double aggregateRawFitness(const std::vector<ScenarioScore>& scores);

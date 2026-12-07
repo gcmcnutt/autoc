@@ -83,71 +83,12 @@ constexpr float kGyroScale_radps      = 6.0f;
 // tanh saturation and destroy exactly the resolution the load axis needs.
 constexpr float kAccelScale_g = 8.0f;
 
-// 041 P0-3 (2026-08-18) — SPECIFIC_ENERGY normalization, in metres of energy
-// height. Es = h_hd + v²/2g, where h_hd is height above the arena FLOOR (the
-// hard deck) and NEVER AGL. That datum choice is not cosmetic: in sim
-// `checkArenaBounds` derives altitude from a ground plane the sim knows about,
-// while in flight `resolveEngageArena` builds the band from the engage point
-// because the aircraft has no ground reference. An AGL input would therefore
-// have been a sim-only quantity. Both sides carry an explicit floor, so
-// "height above the floor" is the one definition that means the same thing in
-// both — and negative Es (below the deck) is MEANINGFUL, not an error to clamp.
-//
-// Sized like kAccelScale_g, from the record rather than for tidiness: the 041
-// band is 100 m (arena 10..110 m AGL) and the maximum kinetic term MEASURED
-// over 131,127 t1 ticks is 44.41 m ⇒ 144.41, rounded up. Those same ticks
-// remapped into the new frame put realized Es in [0.39, 0.88] — inside the
-// unit, unsaturated, with headroom above the observed maximum.
-constexpr float kEnergyScale_m = 145.0f;
-
-// 041 P0-3 — SCORE_GRAD_* normalization, in INVERSE metres (the slot is a
-// spatial gradient of a dimensionless score, so its natural unit is 1/m).
-//
-// = the in-envelope p95 of |∇score| × streak multiplier over the same 131,127
-// t1 ticks. In-envelope, not pooled: 84% of ticks are nowhere near the cone,
-// and sizing against gradients the policy cannot act on would have picked a
-// constant ~4× too small. At this divisor the in-envelope median (0.2016) reads
-// 0.26 and 95% of in-envelope ticks fall below tanh(1).
-//
-// ⚠️ USE THE tanh-OF-NORM FORM, NOT A PLAIN DIVIDE. |∇θ| = 1/d diverges as the
-// chase closes on the rabbit: every measured tick above 2.0 had d < 1.52 m
-// (median 0.23 m). The quantity is genuinely unbounded, so a divide alone would
-// hand the network an occasional 19.0. And apply tanh to the NORM, keeping the
-// unit direction — per-component tanh would bound the slot while ROTATING the
-// vector, and the direction is the entire content of this input:
-//     v_body = ĝ_body · tanh(|∇score| · mult / kScoreGradScale)
-// (Same idiom as DIST_TO_BOUNDARY's tanh(d / kDistToBoundaryScale_m).)
-constexpr float kScoreGradScale = 0.78f;
-
 // 038 P0-D FR-P0H (A) — time-since-seen normalization. Blind-tick count × dt
 // (seconds) fed through tanh(t / kTimeSinceSeenScale_s): 1 s → 0.46, 2 s →
 // 0.76, 4 s → 0.96. Gives the tracker NN a graded "how long since the target
 // was last visible" signal that saturates within a few seconds of blindness;
 // 0.0 exactly when a beacon is visible this tick.
 constexpr float kTimeSinceSeenScale_s = 2.0f;
-
-// ============================================================================
-// 038 US3 — auxiliary span/closure predictor head (TRACKER-ONLY).
-// ----------------------------------------------------------------------------
-// The aux NN outputs predict the beacon-pair `span` (closure) at fixed
-// MILLISECOND horizons — NOT raw bearing positions (Clarifications 2026-07-05):
-// span is ≈ invariant to camera rotation and moves only with range, so it IS
-// the closure/overtake signal and needs no ego-motion subtraction; it predicts
-// cleanly at the ~150 ms actuation-lag horizon that gives *actionable*
-// anti-overrun lead. Horizons are defined in MS (cadence-invariant, mirroring
-// kNNHistoryLagsMsec) so a cadence change (e.g. 20→25 Hz) re-derives the tick
-// offsets from the fixed physical horizons instead of silently shrinking the
-// lookahead. Tick derivation + integral-at-cadence static_assert live at the
-// consumer (src/eval/fitness_decomposition.cc), same pattern as historyLagTicks.
-//
-// Aux output vector (kNumSpanAuxOutputs = 4): predicted span at +50/+100/+150 ms
-// (kSpanPredictHorizonsMsec) + a predicted closure rate (span-rate, rad/s).
-// Scored on a SEPARATE lexicase axis (prediction_score) vs the realized span,
-// must beat the persistence baseline (SC-002). NOT actuated.
-constexpr int kSpanPredictHorizonsMsec[] = {50, 100, 150};
-constexpr int kNumSpanPredictHorizons =
-    sizeof(kSpanPredictHorizonsMsec) / sizeof(kSpanPredictHorizonsMsec[0]);
-constexpr int kNumSpanAuxOutputs = kNumSpanPredictHorizons + 1;  // + 1 span-rate = 4
 
 // ============================================================================
 // 037 R5/T021 — History time-basis (ms-based, log-spaced lags)
@@ -181,7 +122,10 @@ constexpr float kNNHistoryRecentGapSec =
 //   v3 = ms-based log-spaced lags {800,400,200,100,50,0}   (t10, 0.8 s window)
 //   v4 = 044: + craft-sensor history (gyro p/q/r + accel z at 100 / 50 ms)
 //        beside each current value in the craft block (53 M1 / 74 M2 inputs)
-constexpr uint32_t kNNHistoryLayoutVersion = 4;
+//   v5 = 046: − SPECIFIC_ENERGY − SCORE_GRAD_X/Y/Z from CraftCommonInputs
+//        (28→24 common; 49 M1 / 70 M2 inputs) and retired M2 aux predictor
+//        head (7→3 outputs)
+constexpr uint32_t kNNHistoryLayoutVersion = 5;
 
 // 044 FR-001 — craft-sensor HISTORY lags, oldest first, ending at now. ONE
 // definition: the ring depth (aircraft_state.h), the gather and the slot names
@@ -249,65 +193,20 @@ struct CraftCommonInputs {  // raw-ok: NN-byte-format struct, all members fp32 b
     float accel_z_tm2;       // raw-ok: NN-byte-format buffer — 100 ms ago (044)
     float accel_z_tm1;       // raw-ok: NN-byte-format buffer — 50 ms ago (044)
     float accel_z;           // raw-ok: NN-byte-format buffer — normal, the load axis
-    // ----- 041 P2-2 — the observation the energy objective had no way to see --
-    // TA03 found the vector carried AIRSPEED but no altitude/height term at all,
-    // so Es = h + v²/2g was UNOBSERVABLE: the policy had the v² half and never
-    // the h half. That is the mechanical explanation for 035's energy objective
-    // muting the whole regiment rather than trimming waste. Es is given as the
-    // STATE, not only Ps the rate — the integral is what a recurrent layer would
-    // otherwise have to accumulate, and its capacity is already unfilled
-    // (effective rank 11.3 of 16).
-    float specific_energy;   // raw-ok: NN-byte-format buffer — (h_hd + v²/2g) / kEnergyScale_m
     // Outward radial velocity (p·v)/‖p‖ over the horizontal radius, normalized
     // by kCruiseSpeed_mps. POSITIVE = closing on the wall.
-    //
-    // ⚠️ This REPLACES the retracted time-to-boundary idea, and the retraction
-    // matters: a straight-line time-to-impact is a systematically wrong input
-    // for this vehicle, which turns 66.6% of ticks at a radius under 20 m in an
-    // 80 m arena — a 3-second ray reaches 46 m while the craft turns ~225°.
-    // The derivative makes NO trajectory assumption at all. It is also
-    // informative exactly where DIST_TO_BOUNDARY is blind: on the 83% of ticks
-    // where distance is saturated above 0.99 (std 0.042), closure rate still
-    // spans −17.3 to +16.5 m/s.
-    //
-    // Cadence-invariant BY CONSTRUCTION — it is an instantaneous dot product of
-    // position and velocity, so no dt appears anywhere in it and there is no
-    // one-tick assumption to re-derive at another rate.
     float boundary_closure_rate;  // raw-ok: NN-byte-format buffer — (p̂·v)/kCruiseSpeed_mps, + = outward
-    // Position to the closure rate's rate — kept, NOT replaced. Ablation settled
-    // it: −40.7% pooled / −25.0% on path 5, the third most important input in
-    // the whole vector. The two are complementary (where the wall is vs whether
-    // it is getting closer); the saturation problem is fixed by ADDING the rate,
-    // not by removing the distance.
     float dist_to_boundary;  // raw-ok: NN-byte-format buffer — tanh(d/kDistToBoundaryScale_m), [0,1), along-velocity ray
     float inward_body_x;     // raw-ok: NN-byte-format buffer — chase_quat.conjugate()*normalize(center-pos), body frame
     float inward_body_y;     // raw-ok: NN-byte-format buffer
     float inward_body_z;     // raw-ok: NN-byte-format buffer
-    // ----- 041 P2-2 — the improvement DIRECTION, replacing the envelope pair --
-    // Operator: *"streak was a crude proxy for rewarding in-track range."* A
-    // binary flag is a STATE LABEL — a controller can only switch on it. A
-    // gradient is an IMPROVEMENT DIRECTION: which way to move, in body axes, to
-    // score more, weighted by the streak multiplier so it carries how much
-    // reward is currently at stake. Analytically available from the Lorentzian
-    // in FitnessComputer::decomposeStepScore, so nothing is estimated in M1.
-    //
-    // ⚠️ Shared SLOT, mode- AND PHASE-specific SOURCE. Exact closed form for M1
-    // sim, M1 flight (the xiao knows the virtual target) and M2 flight phase 1
-    // (virtual target + synthetic camera). Only at M2 phase 2 — a real craft
-    // with real beacons — must it be proxied from camera range estimation, and
-    // that is a 043 study deferred BEHIND phase 1, not a gate on it. Feeding the
-    // true gradient to a tracker that cannot see it in the air would be an
-    // oracle, exactly what T038 refused for the M2 envelope estimator.
-    float score_grad_x;      // raw-ok: NN-byte-format buffer — direction-preserving tanh, see kScoreGradScale
-    float score_grad_y;      // raw-ok: NN-byte-format buffer
-    float score_grad_z;      // raw-ok: NN-byte-format buffer
 };
 
-static_assert(sizeof(CraftCommonInputs) == 28 * sizeof(float),
-              "CraftCommonInputs must be contiguous float[28] with no padding "
+static_assert(sizeof(CraftCommonInputs) == 24 * sizeof(float),
+              "CraftCommonInputs must be contiguous float[24] with no padding "
               "(4 quat + 1 airspeed + 3x3 gyro p/q/r with 2-lag history + 2 accel "
-              "+ 3 accel_z with history + 1 Es + 1 closure-rate + 1 dist-to-boundary "
-              "+ 3 inward + 3 score-grad). 20 before 044.");
+              "+ 3 accel_z with history + 1 closure-rate + 1 dist-to-boundary "
+              "+ 3 inward). 28 before 046 (-SPECIFIC_ENERGY -SCORE_GRAD_X/Y/Z).");
 static_assert(alignof(CraftCommonInputs) == alignof(float),
               "CraftCommonInputs must be float-aligned for matrix multiply");
 
@@ -329,17 +228,15 @@ struct NNInputs {
     float target_z[6];   // body-frame unit-vec z component (NEW)
     float dist[6];       // m ÷ kTargetDistScale_m (041 P2-8), distance to rabbit
     float closing_rate;  // m/s ÷ kClosingRateScale_mps (041 P2-8), + = approaching
-    // ----- CRAFT STATE (28 slots) — one definition, shared with TrackerInputs
+    // ----- CRAFT STATE (24 slots) — one definition, shared with TrackerInputs
     CraftCommonInputs common;
 };
 
-static_assert(sizeof(NNInputs) == 53 * sizeof(float),
-              "NNInputs layout must be contiguous float[53] with no padding "
-              "(25 M1 target representation + 28 CraftCommonInputs). History: "
-              "33 pre-038; 37 at 038 FR-P0H; 42 at 041 US4; 45 at 041 P2-2 "
-              "(-IN_ENVELOPE -ENVELOPE_SECS +SPECIFIC_ENERGY "
-              "+BOUNDARY_CLOSURE_RATE +SCORE_GRAD_X/Y/Z); 53 at 044 (+8 craft "
-              "history: gyro p/q/r and accel z at 100/50 ms)");
+static_assert(sizeof(NNInputs) == 49 * sizeof(float),
+              "NNInputs layout must be contiguous float[49] with no padding "
+              "(25 M1 target representation + 24 CraftCommonInputs). History: "
+              "33 pre-038; 37 at 038; 42 at 041 US4; 45 at 041 P2-2; "
+              "53 at 044 (+8 craft history); 49 at 046 (-SPECIFIC_ENERGY -SCORE_GRAD_X/Y/Z)");
 static_assert(alignof(NNInputs) == alignof(float),
               "NNInputs must be float-aligned for matrix multiply");
 static_assert(offsetof(NNInputs, common) == 25 * sizeof(float),
@@ -392,14 +289,14 @@ struct SensorInputMeta {
 // each other's slots and every value is plausible.
 // ----------------------------------------------------------------------------
 
-// PathgenInput — 53 inputs: 25 M1 target representation + 28 craft common.
+// PathgenInput — 49 inputs: 25 M1 target representation + 24 craft common.
 enum class PathgenInput : uint16_t {
     TARGET_X_TM5 = 0, TARGET_X_TM4, TARGET_X_TM3, TARGET_X_TM2, TARGET_X_TM1, TARGET_X_NOW,
     TARGET_Y_TM5,     TARGET_Y_TM4, TARGET_Y_TM3, TARGET_Y_TM2, TARGET_Y_TM1, TARGET_Y_NOW,
     TARGET_Z_TM5,     TARGET_Z_TM4, TARGET_Z_TM3, TARGET_Z_TM2, TARGET_Z_TM1, TARGET_Z_NOW,
     DIST_TM5,         DIST_TM4,     DIST_TM3,     DIST_TM2,     DIST_TM1,     DIST_NOW,
     CLOSING_RATE,
-    // ----- CraftCommonInputs (25..52) — shared tail, see note above -----
+    // ----- CraftCommonInputs (25..48) — shared tail, see note above -----
     QUAT_W, QUAT_X, QUAT_Y, QUAT_Z,
     AIRSPEED,
     GYRO_P_TM2, GYRO_P_TM1, GYRO_P,
@@ -407,11 +304,9 @@ enum class PathgenInput : uint16_t {
     GYRO_R_TM2, GYRO_R_TM1, GYRO_R,
     ACCEL_X, ACCEL_Y,
     ACCEL_Z_TM2, ACCEL_Z_TM1, ACCEL_Z,
-    SPECIFIC_ENERGY,
     BOUNDARY_CLOSURE_RATE,
     DIST_TO_BOUNDARY,
     INWARD_BODY_X, INWARD_BODY_Y, INWARD_BODY_Z,
-    SCORE_GRAD_X, SCORE_GRAD_Y, SCORE_GRAD_Z,
     COUNT
 };
 
@@ -427,13 +322,10 @@ enum class PathgenInput : uint16_t {
     {"GYRO_R_TM2", "gyrR-2", 7}, {"GYRO_R_TM1", "gyrR-1", 7}, {"GYRO_R", "gyrR", 7}, \
     {"ACCEL_X", "acX", 7}, {"ACCEL_Y", "acY", 7},                  \
     {"ACCEL_Z_TM2", "acZ-2", 7}, {"ACCEL_Z_TM1", "acZ-1", 7}, {"ACCEL_Z", "acZ", 7}, \
-    {"SPECIFIC_ENERGY", "Es", 8},                                  \
     {"BOUNDARY_CLOSURE_RATE", "bClR", 8},                          \
     {"DIST_TO_BOUNDARY", "dBnd", 8},                               \
     {"INWARD_BODY_X", "inX", 7}, {"INWARD_BODY_Y", "inY", 7},      \
-    {"INWARD_BODY_Z", "inZ", 7},                                   \
-    {"SCORE_GRAD_X", "sgX", 7}, {"SCORE_GRAD_Y", "sgY", 7},        \
-    {"SCORE_GRAD_Z", "sgZ", 7}
+    {"INWARD_BODY_Z", "inZ", 7}
 
 constexpr SensorInputMeta kPathgenInputMeta[] = {
     {"TARGET_X_TM5", "tgX-5", 7}, {"TARGET_X_TM4", "tgX-4", 7}, {"TARGET_X_TM3", "tgX-3", 7},
@@ -501,7 +393,7 @@ enum class TrackerInput : uint16_t {
     // (038 US3, 2026-07-05: EXIT_DIR_SIN/COS removed — redundant with the beacon
     //  history inside the 0.8 s window, stale beyond it; low-value hand-built cue.)
     TIME_SINCE_SEEN,
-    // ----- CraftCommonInputs (46..73) — shared tail, identical to PathgenInput
+    // ----- CraftCommonInputs (46..69) — shared tail, identical to PathgenInput
     QUAT_W, QUAT_X, QUAT_Y, QUAT_Z,
     AIRSPEED,
     GYRO_P_TM2, GYRO_P_TM1, GYRO_P,
@@ -509,11 +401,9 @@ enum class TrackerInput : uint16_t {
     GYRO_R_TM2, GYRO_R_TM1, GYRO_R,
     ACCEL_X, ACCEL_Y,
     ACCEL_Z_TM2, ACCEL_Z_TM1, ACCEL_Z,
-    SPECIFIC_ENERGY,
     BOUNDARY_CLOSURE_RATE,
     DIST_TO_BOUNDARY,
     INWARD_BODY_X, INWARD_BODY_Y, INWARD_BODY_Z,
-    SCORE_GRAD_X, SCORE_GRAD_Y, SCORE_GRAD_Z,
     COUNT
 };
 
@@ -543,12 +433,10 @@ constexpr SensorInputMeta kTrackerInputMeta[] = {
 static_assert(static_cast<size_t>(TrackerInput::COUNT) ==
               sizeof(kTrackerInputMeta) / sizeof(SensorInputMeta),
               "TrackerInput enum count must match kTrackerInputMeta length");
-static_assert(static_cast<int>(TrackerInput::COUNT) == 74,
-              "TrackerInput::COUNT must equal 74 (46 M2 target representation + "
-              "28 CraftCommonInputs). History: 58 pre-041; 63 at 041 US4; 66 at "
-              "041 P2-2; 74 at 044 (craft history). ⚠️ This count changes ONCE "
-              "MORE after the M2 phase (+ N innovation channels, FR-005a) -- that "
-              "change is legal, see contracts/nn-input-layout.md");
+static_assert(static_cast<int>(TrackerInput::COUNT) == 70,
+              "TrackerInput::COUNT must equal 70 (46 M2 target representation + "
+              "24 CraftCommonInputs). History: 58 pre-041; 63 at 041 US4; 66 at "
+              "041 P2-2; 74 at 044; 70 at 046 (-SPECIFIC_ENERGY -SCORE_GRAD_X/Y/Z)");
 
 // 030 M6d — Tracker-mode NN input storage struct (FR-006 + FR-016).
 //
@@ -595,15 +483,15 @@ struct TrackerInputs {  // raw-ok: NN-byte-format struct, all members fp32 by xi
     // reset per scenario/engage in the stepper.
     float time_since_seen;   // raw-ok: NN-byte-format buffer — tanh(ticks_lost·scale), [0,1); 0 = visible now
 
-    // ----- CRAFT STATE (28 slots) — one definition, shared with NNInputs -----
+    // ----- CRAFT STATE (24 slots) — one definition, shared with NNInputs -----
     // The RNN receives identical input channels in both modes; only the SOURCE
     // of a channel may differ (see CraftCommonInputs for which, and why).
     CraftCommonInputs common;
 };
 
-static_assert(sizeof(TrackerInputs) == 74 * sizeof(float),
-              "TrackerInputs layout must be contiguous float[74] with no padding "
-              "(46 M2 target representation + 28 CraftCommonInputs; 66 before 044)");
+static_assert(sizeof(TrackerInputs) == 70 * sizeof(float),
+              "TrackerInputs layout must be contiguous float[70] with no padding "
+              "(46 M2 target representation + 24 CraftCommonInputs; 74 before 046)");
 static_assert(alignof(TrackerInputs) == alignof(float),
               "TrackerInputs must be float-aligned for matrix multiply");
 static_assert(static_cast<int>(TrackerInput::COUNT) ==
@@ -621,8 +509,8 @@ static_assert(static_cast<int>(TrackerInput::QUAT_W) ==
 // them drifting apart. If they do, each mode reads the other's slot meanings
 // and every resulting value looks entirely plausible.
 static_assert(
-    static_cast<int>(TrackerInput::SCORE_GRAD_Z) - static_cast<int>(TrackerInput::QUAT_W) ==
-    static_cast<int>(PathgenInput::SCORE_GRAD_Z) - static_cast<int>(PathgenInput::QUAT_W),
+    static_cast<int>(TrackerInput::INWARD_BODY_Z) - static_cast<int>(TrackerInput::QUAT_W) ==
+    static_cast<int>(PathgenInput::INWARD_BODY_Z) - static_cast<int>(PathgenInput::QUAT_W),
     "PathgenInput and TrackerInput must lay out CraftCommonInputs identically");
 
 // ============================================================================

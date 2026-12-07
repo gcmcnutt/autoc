@@ -14,12 +14,13 @@
 namespace autoc::eval {
 
 PerceptionTickResult projectPerceptionTick(const AircraftState& chase,
+                                           const gp_quat& chase_true_orientation,
                                            const SourceTickSample& target,
                                            const TickRuleConfig& config,
                                            PerceptionCarryState& carry) {
     ProjectionInput proj;
     proj.chase_position_world = chase.getPosition();
-    proj.chase_orientation_world = chase.getOrientation();
+    proj.chase_orientation_world = chase_true_orientation;
     proj.target_position_world = target.position;
     proj.target_orientation_world = target.orientation;
     proj.camera_mount_chase_body = config.camera.mount_offset_body;
@@ -28,6 +29,7 @@ PerceptionTickResult projectPerceptionTick(const AircraftState& chase,
     proj.camera = config.camera;
     proj.chase_airframe = config.airframe;
     proj.signal = config.signal;
+    proj.skip_emission_gate = (config.signal_mode == TrackerSignalMode::PERFECT);
 
     // Left beacon.
     proj.beacon_mount_target_body = config.beacon_left.mount_body;
@@ -72,53 +74,97 @@ PerceptionTickResult projectPerceptionTick(const AircraftState& chase,
     const bool separation_resolvable =
         left_visible && right_visible && px_gap >= config.signal.separation_min_px;
 
-    // Advance the acquisition machines. `signal_present` is GEOMETRIC visibility
-    // only — FR-033a asserts the detection envelope rather than deriving it, so
-    // SNR shapes quality within the envelope and never cuts visibility short.
-    const gp_scalar cdma =
-        shares_element ? config.signal.cdma_penalty_db : static_cast<gp_scalar>(0);
+    // 046 US3 (FR-006/FR-007) — explicit signal-mode dispatch.
+    // PERFECT: geometry, circular FOV, detection range, and chase airframe
+    // obstruction remain active (and shared_element/separation_resolvable are
+    // pure geometry), while SNR degradation, CDMA penalty, emission darkness,
+    // acquisition FSM, rate smear, and backdrop clutter are bypassed.
+    if (config.signal_mode == TrackerSignalMode::PERFECT) {
+        auto refinePerfect = [&](BeaconObservation& obs, bool visible) {
+            if (visible) {
+                obs.cep = static_cast<float>(config.acquisition.confident_cep);  // raw-ok: gp_scalar→NN-byte-format boundary
+                obs.raw_cep_int8 = quantize_cep(obs.cep);
+                obs.cep = dequantize_cep(obs.raw_cep_int8);
+                obs.raw_margin = static_cast<float>(config.signal.q_saturation_db);  // raw-ok: gp_scalar→cereal byte-format boundary
+                obs.lock_state = static_cast<int8_t>(LockState::TRACKING);
+            } else {
+                obs.bearing_x_rad = 0.0f;
+                obs.bearing_y_rad = 0.0f;
+                obs.raw_px_x = kPixelSentinel;
+                obs.raw_px_y = kPixelSentinel;
+                obs.cep = kCepSentinelFloat;
+                obs.raw_cep_int8 = INT8_MIN;
+                obs.raw_margin = -999.0f;  // raw-ok: cereal byte-format member
+                obs.lock_state = static_cast<int8_t>(LockState::SEARCHING);
+            }
+        };
+        refinePerfect(left, left_visible);
+        refinePerfect(right, right_visible);
+    } else {
+        // REALISTIC: composable signal layers (L1 SNR, L2 acquisition; L3/L4
+        // hooks wired here and activated independently by signal_layers).
+        const bool use_snr = config.signal_layers.snr_quality;
+        const bool use_acq = config.signal_layers.acquisition;
+        const gp_scalar cdma =
+            (use_snr && shares_element) ? config.signal.cdma_penalty_db
+                                        : static_cast<gp_scalar>(0);
 
-    auto refine = [&](BeaconObservation& obs, AcquisitionState& acq, bool visible) {
-        const gp_scalar snr_db =
-            visible ? static_cast<gp_scalar>(obs.raw_margin) - cdma
-                    : static_cast<gp_scalar>(-999);
-        const gp_scalar signal_q =
-            visible ? qFromSnrDb(snr_db, config.signal) : static_cast<gp_scalar>(0);
+        auto refineRealistic = [&](BeaconObservation& obs, AcquisitionState& acq, bool visible) {
+            const gp_scalar snr_db =
+                !visible ? static_cast<gp_scalar>(-999)
+                         : (use_snr ? (static_cast<gp_scalar>(obs.raw_margin) - cdma)
+                                    : config.signal.q_saturation_db);
+            const gp_scalar signal_q =
+                !visible ? static_cast<gp_scalar>(0)
+                         : (use_snr ? qFromSnrDb(snr_db, config.signal)
+                                    : static_cast<gp_scalar>(9));
 
-        advanceAcquisition(acq, visible, signal_q, config.control_interval_ms,
-                           config.acquisition);
+            if (use_acq) {
+                advanceAcquisition(acq, visible, signal_q, config.control_interval_ms,
+                                   config.acquisition);
+                const bool identity_uncertain =
+                    (acq.state != LockState::TRACKING) || (use_snr && shares_element);
 
-        // FR-017d — identity uncertainty inflates quality. Two sources:
-        //   (a) pre-decode, i.e. any state short of TRACKING. The blob centroid
-        //       exists before the code resolves which beacon it is, and tilt
-        //       SIGN rides on that identity while separation does not — a
-        //       swapped pair flips tilt 180°, and tilt drives the roll command.
-        //   (b) a shared detector element, where there is one blob and no way to
-        //       assign two identities to two distinct positions.
-        // Quality is the interface's ONLY confidence channel (the vector is
-        // fixed at 58), so this is where it has to land.
-        const bool identity_uncertain =
-            (acq.state != LockState::TRACKING) || shares_element;
+                obs.cep = static_cast<float>(  // raw-ok: gp_scalar→NN-byte-format boundary
+                    qualityFromAcquisition(acq, identity_uncertain, config.acquisition));
+                obs.raw_cep_int8 = quantize_cep(obs.cep);
+                obs.raw_margin = static_cast<float>(snr_db);  // raw-ok: gp_scalar→cereal byte-format boundary
+                obs.lock_state = static_cast<int8_t>(acq.state);
+            } else {
+                if (visible) {
+                    const gp_scalar q_norm = signal_q / static_cast<gp_scalar>(9);
+                    gp_scalar cep_val = config.acquisition.tentative_cep -
+                        q_norm * (config.acquisition.tentative_cep - config.acquisition.confident_cep);
+                    if (use_snr && shares_element && cep_val < config.acquisition.identity_uncertain_cep) {
+                        cep_val = config.acquisition.identity_uncertain_cep;
+                    }
+                    obs.cep = static_cast<float>(cep_val);  // raw-ok: gp_scalar→NN-byte-format boundary
+                    obs.raw_cep_int8 = quantize_cep(obs.cep);
+                    obs.cep = dequantize_cep(obs.raw_cep_int8);
+                    obs.raw_margin = static_cast<float>(snr_db);  // raw-ok: gp_scalar→cereal byte-format boundary
+                    obs.lock_state = static_cast<int8_t>(LockState::TRACKING);
+                } else {
+                    obs.cep = kCepSentinelFloat;
+                    obs.raw_cep_int8 = INT8_MIN;
+                    obs.raw_margin = -999.0f;  // raw-ok: cereal byte-format member
+                    obs.lock_state = static_cast<int8_t>(LockState::SEARCHING);
+                }
+            }
 
-        obs.cep = static_cast<float>(  // raw-ok: gp_scalar→NN-byte-format boundary
-            qualityFromAcquisition(acq, identity_uncertain, config.acquisition));
-        obs.raw_cep_int8 = quantize_cep(obs.cep);
-        obs.raw_margin = static_cast<float>(snr_db);  // raw-ok: gp_scalar→cereal byte-format boundary
-        obs.lock_state = static_cast<int8_t>(acq.state);
+            // A beacon whose quality came back sentinel reports no bearing at all —
+            // keep the sentinel form whole rather than leaving a live bearing beside
+            // a dead quality value.
+            if (obs.cep >= kCepSentinelThreshold) {
+                obs.bearing_x_rad = 0.0f;
+                obs.bearing_y_rad = 0.0f;
+                obs.raw_px_x = kPixelSentinel;
+                obs.raw_px_y = kPixelSentinel;
+            }
+        };
 
-        // A beacon whose quality came back sentinel reports no bearing at all —
-        // keep the sentinel form whole rather than leaving a live bearing beside
-        // a dead quality value.
-        if (obs.cep >= kCepSentinelThreshold) {
-            obs.bearing_x_rad = 0.0f;
-            obs.bearing_y_rad = 0.0f;
-            obs.raw_px_x = kPixelSentinel;
-            obs.raw_px_y = kPixelSentinel;
-        }
-    };
-
-    refine(left, carry.left, left_visible);
-    refine(right, carry.right, right_visible);
+        refineRealistic(left, carry.left, left_visible);
+        refineRealistic(right, carry.right, right_visible);
+    }
 
     PerceptionTickResult out;
     out.left = left;

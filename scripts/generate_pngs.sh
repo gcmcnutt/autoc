@@ -177,12 +177,10 @@ if [[ "$USE_CACHE" == 1 ]]; then mkdir -p "$CACHE_DIR"; cp "$SUMMARY" "$CACHE"; 
 # S3 path. Give it its own per-(run-id + dmp-build) cache so it too only fetches
 # new gens on a re-plot.
 DYN_CACHE=()
-PRED_CACHE=()
 ENERGY_CACHE=()
 if [[ "$USE_CACHE" == 1 ]]; then
   mkdir -p "$CACHE_DIR"
   DYN_CACHE=( --cache "$CACHE_DIR/${SAFE}__dmp${DSIG}_dynamics.csv" )
-  PRED_CACHE=( --cache "$CACHE_DIR/${SAFE}__dmp${DSIG}_predictor.csv" )
   ENERGY_CACHE=( --cache "$CACHE_DIR/${SAFE}__dmp${DSIG}_energy.csv" )
 fi
 
@@ -332,9 +330,16 @@ else
   echo "  [plot] tracking_by_wind skipped (meta fetch failed: $(head -c 200 "$TMP/meta.err"))" >&2
 fi
 
-# --- m2 (tracker) adds: gen_diag, intercept_analysis (A/B-capable), rnn_capacity ---
+# --- m2 (tracker) adds: gen_diag, intercept_analysis (A/B-capable), gen_runtime, mode_progress, score_by_path, rnn_capacity ---
+# (046 Layout v5 retired predictor_analysis.py along with aux outputs[3..6].)
 if [[ "$MODE" == "m2" ]]; then
-  run plot_gen_diag.py --in "$LOG" --label "$NAME" --out "$OUT/${NAME}_gen_diag.png"
+  RAMP_STEP="$(grep -oE 'VariationRampStep[ =:]+-?[0-9]+' "$LOG" | head -1 | grep -oE -- '-?[0-9]+$' || true)"
+  if [[ ! "$RAMP_STEP" =~ ^-?[0-9]+$ ]]; then
+    RAMP_STEP="$(grep -E '^[[:space:]]*VariationRampStep' "$INI" | head -1 | sed -E 's/.*=[[:space:]]*(-?[0-9]+).*/\1/' || echo 0)"
+  fi
+  [[ "$RAMP_STEP" =~ ^-?[0-9]+$ ]] || RAMP_STEP=0
+  run plot_gen_diag.py --in "$LOG" --label "$NAME" --total-gens "$TOTAL_GENS" \
+      --variation-ramp "$RAMP_STEP" --out "$OUT/${NAME}_gen_diag.png"
 
   # Resolve the FIRST --compare run once (run-id from its log) — shared by the
   # intercept_analysis A/B policy overlay + the rnn_capacity elite overlay.
@@ -361,13 +366,7 @@ if [[ "$MODE" == "m2" ]]; then
   run intercept_analysis.py --csv "$TICK" --label "$NAME" --gen "$GEN" \
       --tick-sec "$TICK_SEC" "${INTERCEPT_CMP[@]}" -o "$OUT/${NAME}_intercept_analysis.png"
 
-  # predictor_analysis — 038 US3 span/closure-predictor: per-horizon (+50/100/150 ms)
-  # + closure-rate prediction error over generations (own gen-sweep cache, like
-  # dynamics) plus latest-gen calibration/regime detail from the tick.csv already
-  # fetched. Answers "is the aux head learning + does accuracy track depth".
-  run predictor_analysis.py --run "$RUN" --gens "1-$GEN" --stride "$STRIDE" -i "$INI" \
-      "${PRED_CACHE[@]}" --tick "$TICK" --tick-sec "$TICK_SEC" --label "$NAME" \
-      -o "$OUT/${NAME}_predictor_analysis.png"
+  # (046 Layout v5: predictor_analysis.py retired with aux span-predictor outputs.)
 
   # gen_runtime — per-gen wall-clock curve (proxy for population diversity/collapse:
   # rising = learning to fly full scenarios; flat-low/dropping = early-death/collapse).

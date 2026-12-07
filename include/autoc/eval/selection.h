@@ -46,7 +46,6 @@ LexicaseStats drainLexicaseStats();  // returns the accumulated counters and zer
 //   equally well on this scenario; a passive flyer never enters the tie-break.
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon = 0.05,
-                    bool include_prediction_axis = false,   // 038 US3 — EnablePredictorHead gate
                     bool control_effort_tiebreak = false);  // 045 Phase 0d — conditional effort tie-break
 
 // Minimax fitness: worst-case scenario drives selection.

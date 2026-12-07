@@ -73,6 +73,7 @@ int emitObstructionReport(const AutocConfig& cfg,
   cam.pixels_h = cfg.cameraPixelsH;
   cam.pixels_v = cfg.cameraPixelsV;
   cam.deg_per_px = static_cast<gp_scalar>(cfg.cameraDegPerPixel);
+  cam.max_half_angle_deg = static_cast<gp_scalar>(cfg.cameraMaxHalfAngleDeg);
   cam.mount_offset_body = mount;
 
   std::cout << "obstruction_report:\n";
@@ -81,6 +82,7 @@ int emitObstructionReport(const AutocConfig& cfg,
             << mount.z() << "]\n";
   std::cout << "  nominal_fov_deg: [" << cam.fovHDeg() << ", " << cam.fovVDeg()
             << "]\n";
+  std::cout << "  max_half_angle_deg: " << cam.max_half_angle_deg << "\n";
 
   if (!airframe.enabled) {
     std::cout << "  note: obstruction disabled — nothing to report\n";
@@ -716,7 +718,10 @@ int main(int argc, char** argv) {
   // from the input vector. These are the analysis quantities (path-relative
   // decomposition for M1, target/trail positions and the aux predictor OUTPUTS
   // for M2), and they are the only hand-listed columns left.
-  if (isTracker) std::cout << ",rampSc,hull,tgX,tgY,tgZ,trX,trY,trZ,stpPt,spP1,spP2,spP3,spdR";
+  // 046 FR-016a — tracker CSV emits dist,along,mult (matching M1 column names
+  // for shared 11-panel analytics) and drops retired aux predictor outputs
+  // spP1,spP2,spP3,spdR.
+  if (isTracker) std::cout << ",dist,along,mult,rampSc,hull,tgX,tgY,tgZ,trX,trY,trZ,stpPt";
   // 041 P2-4 — pathgen gains the RABBIT's own position and its height above the
   // hard deck. `rabbitPosition` was already serialized on every recorded state
   // and had simply never been emitted, so the data existed and was unreadable.
@@ -764,12 +769,10 @@ int main(int argc, char** argv) {
   //
   //   Es_m    specific energy, METRES above the hard deck + v²/2g
   //   Ps_mps  specific excess power, dEs/dt in m/s — computed by
-  //           autoc/eval/energy_state.h, the SAME function the lexicase axis
-  //           uses, over the actual recorded tick interval. Empty on the first
-  //           tick of a scenario, where there is no interval.
+  //           autoc/eval/energy_state.h over the actual recorded tick interval.
   //   bClR_ms outward radial closure on the wall, m/s, + = toward it
-  //   sgx/sgy/sgz  ∂score/∂position, body frame, per metre, × streak multiplier
-  std::cout << ",Es_m,Ps_mps,bClR_ms,sgx,sgy,sgz";
+  // (046 Layout v5 retired sgx/sgy/sgz along with SCORE_GRAD_*.)
+  std::cout << ",Es_m,Ps_mps,bClR_ms";
   if (physics) std::cout << ",phyMs,accX,accY,accZ,odbP,odbQ,odbR,alpha,vRelWind,sfx_g,sfy_g,sfz_g,nz_g";
   std::cout << "\n";
 
@@ -851,40 +854,32 @@ int main(int argc, char** argv) {
 
         // Target + trail-rabbit pose (0s if the trajectory list is missing/empty).
         gp_vec3 tg = gp_vec3::Zero(), tr = gp_vec3::Zero();
-        double stp = 0.0;  // in-cone step score (tracking metric)
+        double dist = 0.0, along = 0.0, stp = 0.0, mult = 1.0;
         if (target != nullptr) {
           tg = target->position;
           tr = target->trail_rabbit_position;
-          // Per-tick in-cone step score, recomputed from recorded target
-          // geometry EXACTLY as fitness_decomposition.cc's tracker branch:
-          // rabbit = trail-rabbit, tangent = target-velocity unit (prevTangent
-          // fallback when degenerate). This is the tracker counterpart to the
-          // pathgen `stpPt` column — derived, not recorded, like pathgen — so
-          // dynamics_progress et al. get a real per-tick tracking flag on M2.
+          // Per-tick in-cone step score + streak multiplier, recomputed from
+          // recorded target geometry EXACTLY as fitness_decomposition.cc's
+          // tracker branch (rabbit = trail-rabbit, tangent = target-velocity unit).
           const gp_vec3 tvel = target->velocity;
           const double vn = tvel.norm();
           gp_vec3 tangent;
           if (vn > 0.01) { tangent = tvel / vn; prevTangent = tangent; }
           else           { tangent = prevTangent; }
           const gp_vec3 offset = pos - tr;
-          const double along = offset.dot(tangent);
+          along = offset.dot(tangent);
           const double lateralDist = (offset - along * tangent).norm();
-          stp = fc.decomposeStepScore(along, lateralDist).score;
+          dist = offset.norm();
+          stp = fc.computeStepScore(along, lateralDist);
+          mult = (stp > 0.0) ? fc.applyStreak(stp) / stp : 1.0;
         }
 
-        // 041 P2-4 — spn0/dspn/blC0/brC0/tltS/tltC used to be recomputed here
-        // from the camera view. They are gone: every one of them is an NN input
-        // slot, and the slot walk below emits all of them straight from the
-        // recorded vector. Recomputing an input in the reader is the same
-        // two-computations-that-may-disagree hazard the gathers were just
-        // consolidated to remove — and here the reader had to guess the CEP
-        // gate threshold, because it is not carried in EvalResults.
         char tb[256];
         int tn = snprintf(tb, sizeof(tb),
-          ",%.4f,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f",
-          rampSc, hull,
+          ",%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.6f",
+          dist, along, mult, rampSc, hull,
           tg.x(), tg.y(), tg.z(), tr.x(), tr.y(), tr.z(),
-          stp, out[3], out[4], out[5], out[6]);
+          stp);
         std::cout.write(tb, tn);
       } else if (path && !path->empty()) {
         const int pIdx = std::clamp(st.getThisPathIndex(), 0,
@@ -954,19 +949,13 @@ int main(int argc, char** argv) {
           const double ps = static_cast<double>(autoc::eval::specificExcessPower(
               static_cast<gp_scalar>(esNow), static_cast<gp_scalar>(prevEs),
               static_cast<gp_scalar>(dt)));
-          en = snprintf(eb, sizeof(eb), ",%.4f,%.4f,%.4f,%.6f,%.6f,%.6f",
-                        esNow, ps, static_cast<double>(st.getBoundaryClosureRate()),
-                        static_cast<double>(st.getScoreGradBody().x()),
-                        static_cast<double>(st.getScoreGradBody().y()),
-                        static_cast<double>(st.getScoreGradBody().z()));
+          en = snprintf(eb, sizeof(eb), ",%.4f,%.4f,%.4f",
+                        esNow, ps, static_cast<double>(st.getBoundaryClosureRate()));
         } else {
           // First tick of the scenario: there is no interval, so there is no
           // rate. Empty, not zero — zero is a measurement.
-          en = snprintf(eb, sizeof(eb), ",%.4f,,%.4f,%.6f,%.6f,%.6f",
-                        esNow, static_cast<double>(st.getBoundaryClosureRate()),
-                        static_cast<double>(st.getScoreGradBody().x()),
-                        static_cast<double>(st.getScoreGradBody().y()),
-                        static_cast<double>(st.getScoreGradBody().z()));
+          en = snprintf(eb, sizeof(eb), ",%.4f,,%.4f",
+                        esNow, static_cast<double>(st.getBoundaryClosureRate()));
         }
         std::cout.write(eb, en);
         prevEs = esNow;

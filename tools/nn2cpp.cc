@@ -135,8 +135,6 @@ static void emitScaleSignature(std::stringstream& code) {
         {"kClosingRateScale_mps",  kClosingRateScale_mps},
         {"kGyroScale_radps",       kGyroScale_radps},
         {"kAccelScale_g",          kAccelScale_g},
-        {"kEnergyScale_m",         kEnergyScale_m},
-        {"kScoreGradScale",        kScoreGradScale},
         {"kTimeSinceSeenScale_s",  kTimeSinceSeenScale_s},
     };
     code << "\n// 041 P2-9 fail-loud INPUT SCALE guard. The input-count assert above catches\n";
@@ -741,10 +739,11 @@ int main(int argc, char** argv) {
             std::cerr << "Error: " << layoutErr << std::endl;
             return 1;
         }
-        if (genome.topology.front() != NN_INPUT_COUNT) {
+        if (unrolled && genome.topology.front() != NN_INPUT_COUNT) {
             std::cerr << "Error: genome input width " << genome.topology.front()
                       << " is not the pathgen (M1) layout's " << NN_INPUT_COUNT
-                      << " -- nn2cpp generates the xiao M1 controller" << std::endl;
+                      << " -- unrolled nn2cpp generates the xiao M1 controller"
+                      << " (pass -p / --portable for M2 analytics inspection)" << std::endl;
             return 1;
         }
     }

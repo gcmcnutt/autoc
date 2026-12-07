@@ -1,5 +1,6 @@
 #include "autoc/util/config.h"
 #include "autoc/eval/aircraft_state.h"   // 037 T001 -- SIM_TIME_STEP_MSEC (cadence master)
+#include "autoc/eval/signal_model.h"     // 046 US3 -- parseTrackerSignalMode / parseSignalHoldMode
 #include "autoc/nn/nn_inputs.h"          // 045 F-07 -- kAccelScale_g
 #include <algorithm>
 #include <cctype>
@@ -168,6 +169,44 @@ bool phase0dConfigValid(const AutocConfig& cfg) {
            std::isfinite(cfg.nnWeightDecay) && cfg.nnWeightDecay >= 0.0 && cfg.nnWeightDecay < 1.0;
 }
 
+bool trackerCameraAndSignalConfigValid(const AutocConfig& cfg, std::string* errOut) {
+    auto fail = [&](const std::string& msg) {
+        if (errOut) *errOut = msg;
+        return false;
+    };
+    if (cfg.cameraCount != 1) {
+        return fail("CameraCount = " + std::to_string(cfg.cameraCount) +
+                    " invalid; 046 supports single-camera (CameraCount = 1) only");
+    }
+    if (!std::isfinite(cfg.cameraMaxHalfAngleDeg) ||
+        cfg.cameraMaxHalfAngleDeg <= 0.0 || cfg.cameraMaxHalfAngleDeg > 90.0) {
+        return fail("CameraMaxHalfAngleDeg = " + std::to_string(cfg.cameraMaxHalfAngleDeg) +
+                    " invalid; must be in (0, 90]");
+    }
+    autoc::eval::TrackerSignalMode parsedMode;
+    if (!autoc::eval::parseTrackerSignalMode(cfg.trackerSignalMode, parsedMode)) {
+        return fail("TrackerSignalMode = '" + cfg.trackerSignalMode +
+                    "' invalid or missing; Mode = tracker requires explicit PERFECT or REALISTIC");
+    }
+    autoc::eval::SignalHoldMode parsedHold;
+    if (!autoc::eval::parseSignalHoldMode(cfg.signalHoldMode, parsedHold)) {
+        return fail("SignalHoldMode = '" + cfg.signalHoldMode +
+                    "' invalid; must be SENTINEL or EXPANDING_CONE");
+    }
+    if (!std::isfinite(cfg.signalQFixThreshold) ||
+        cfg.signalQFixThreshold < 0.0 || cfg.signalQFixThreshold > 1.0) {
+        return fail("SignalQFixThreshold must be in [0, 1]");
+    }
+    if (!std::isfinite(cfg.signalRateKneeDps) || cfg.signalRateKneeDps <= 0.0 ||
+        !std::isfinite(cfg.signalRateMaxDps) || cfg.signalRateMaxDps <= cfg.signalRateKneeDps) {
+        return fail("SignalRateKneeDps > 0 and SignalRateMaxDps > SignalRateKneeDps required");
+    }
+    if (!std::isfinite(cfg.signalTerrainPenaltyDb) || cfg.signalTerrainPenaltyDb < 0.0) {
+        return fail("SignalTerrainPenaltyDb must be >= 0");
+    }
+    return true;
+}
+
 void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
     if (initialized) {
         return;
@@ -319,6 +358,21 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << "(bucket holding TrackerSourceRun, e.g. autoc-m1; no s3Bucket fallback)"
             << std::endl;
         exit(1);
+    }
+    if (config->mode == "tracker") {
+        std::string err;
+        if (!trackerCameraAndSignalConfigValid(*config, &err)) {
+            out << "FATAL ERROR: " << err << std::endl;
+            exit(1);
+        }
+        if (config->trackerSignalMode == "REALISTIC" &&
+            !config->signalLayerSnrQuality &&
+            !config->signalLayerAcquisition &&
+            !config->signalLayerRateSmear &&
+            !config->signalLayerBackdropClutter) {
+            out << "WARNING: TrackerSignalMode = REALISTIC with all four SignalLayer* = 0 "
+                << "(equivalent to PERFECT except emission-darkness gate)" << std::endl;
+        }
     }
 
     // Print S3 configuration

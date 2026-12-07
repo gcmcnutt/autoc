@@ -47,4 +47,13 @@ inline bool isZstdKey(const std::string& key) {
     return key.size() >= 4 && key.compare(key.size() - 4, 4, ".zst") == 0;
 }
 
+// True if raw bytes begin with the RFC 8878 zstd frame magic (0xFD2FB528 LE).
+inline bool isZstdMagic(const std::string& bytes) {
+    return bytes.size() >= 4 &&
+           static_cast<unsigned char>(bytes[0]) == 0x28 &&
+           static_cast<unsigned char>(bytes[1]) == 0xB5 &&
+           static_cast<unsigned char>(bytes[2]) == 0x2F &&
+           static_cast<unsigned char>(bytes[3]) == 0xFD;
+}
+
 }  // namespace autoc

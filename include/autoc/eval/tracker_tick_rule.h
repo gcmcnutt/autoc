@@ -78,6 +78,11 @@ struct TickRuleConfig {
     // mount because the split is the whole point (research R6): translation is
     // negligible for bearing and material for propeller clearance.
     gp_vec3 obstruction_mount_offset;
+
+    // 046 US3 (FR-006/FR-007) — explicit signal fidelity mode + composable
+    // REALISTIC layers. No in-class defaults per Constitution VII.
+    TrackerSignalMode signal_mode;
+    SignalLayerConfig signal_layers;
 };
 
 // 040 T073-T075 (US6) — bake a scenario's camera draw into the tick config.
@@ -104,13 +109,35 @@ void applyCameraVariation(TickRuleConfig& cfg, const CameraDeltas& draw);
 // own ring and dmp recording already. Reset through resetPerceptionState() at
 // every scenario boundary — unreset state leaks between scenarios and breaks the
 // bitwise gate.
+// 046 US3 — per-beacon rate-smear & expanding-cone hold carry state (reset at
+// every scenario boundary via PerceptionCarryState::reset()).
+struct BeaconRateHoldState {
+    bool has_prev_geom_bearing = false;
+    gp_scalar prev_geom_bearing_x_rad = static_cast<gp_scalar>(0);
+    gp_scalar prev_geom_bearing_y_rad = static_cast<gp_scalar>(0);
+    gp_scalar hold_bearing_x_rad = static_cast<gp_scalar>(0);
+    gp_scalar hold_bearing_y_rad = static_cast<gp_scalar>(0);
+
+    void reset() {
+        has_prev_geom_bearing = false;
+        prev_geom_bearing_x_rad = static_cast<gp_scalar>(0);
+        prev_geom_bearing_y_rad = static_cast<gp_scalar>(0);
+        hold_bearing_x_rad = static_cast<gp_scalar>(0);
+        hold_bearing_y_rad = static_cast<gp_scalar>(0);
+    }
+};
+
 struct PerceptionCarryState {
     AcquisitionState left;
     AcquisitionState right;
+    BeaconRateHoldState left_hold;
+    BeaconRateHoldState right_hold;
 
     void reset() {
         left.reset();
         right.reset();
+        left_hold.reset();
+        right_hold.reset();
     }
 };
 
@@ -127,10 +154,12 @@ struct PerceptionTickResult {
 // Project both beacons against the current target sample and build the ring
 // record, including the CEP-gated pair separation.
 //
-// Gate semantics (032 phase 1, preserved verbatim at extraction): if EITHER
-// beacon's CEP is at or above the threshold, separation is substituted with
-// neutral 0.0 rather than computed from an untrusted endpoint.
+// 046 FR-005b — chase_true_orientation is the TRUE airframe body→world attitude
+// (distinct from chase.getOrientation(), which carries FC/IMU board misalignment
+// + compass yaw for NN observation parity with M1). The camera is physically
+// mounted to the airframe wing, so projection uses chase_true_orientation.
 PerceptionTickResult projectPerceptionTick(const AircraftState& chase,
+                                           const gp_quat& chase_true_orientation,
                                            const SourceTickSample& target,
                                            const TickRuleConfig& config,
                                            PerceptionCarryState& carry);

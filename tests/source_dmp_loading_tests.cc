@@ -20,6 +20,7 @@
 #include "autoc/eval/aircraft_state.h"
 #include "autoc/eval/source_dmp_loader.h"
 #include "autoc/rpc/protocol.h"
+#include "autoc/util/zstd_io.h"
 
 namespace {
 
@@ -218,4 +219,65 @@ TEST(SourceDmpLoading, FilterByEmptySubsetIsIdentity) {
     EXPECT_EQ(pathOnly.size(), 2u);
     EXPECT_EQ(pathOnly[0].sourceScenarioIndex, 1);
     EXPECT_EQ(pathOnly[1].sourceScenarioIndex, 3);
+}
+
+TEST(SourceDmpLoading, SourceTrajectoryLibraryRoundTripZst) {
+    EvalResults synthetic = makeSyntheticEvalResults(4, 6);
+    synthetic.effectiveMasterSeed = 0xDEADBEEFCAFEULL;
+    synthetic.runConfig.simTimeStepMsec = 50;
+
+    SourceTrajectoryLibrary lib =
+        extractSourceTrajectoryLibrary(synthetic, "autoc-m1/test/gen9200.dmp.zst");
+    const std::string srctrajPath =
+        (std::filesystem::temp_directory_path() /
+         (std::string("autoc_test_srctraj_") + std::to_string(std::rand()) + ".srctraj.zst"))
+            .string();
+    saveSourceTrajectoryLibraryFile(srctrajPath, lib);
+
+    auto loaded = loadSourceDmp(srctrajPath);
+    std::filesystem::remove(srctrajPath);
+
+    ASSERT_EQ(loaded.size(), 4u);
+    for (int s = 0; s < 4; ++s) {
+        EXPECT_EQ(loaded[s].sourceScenarioIndex, s);
+        EXPECT_EQ(loaded[s].variation.scenarioSeed, static_cast<uint64_t>(0x1000ull + s));
+        ASSERT_EQ(loaded[s].samples.size(), 6u);
+        for (int t = 0; t < 6; ++t) {
+            EXPECT_DOUBLE_EQ(loaded[s].samples[t].simTimeMsec, t * 100.0);
+            EXPECT_FLOAT_EQ(loaded[s].samples[t].position.x(), static_cast<float>(t));
+        }
+    }
+}
+
+TEST(SourceDmpLoading, SourceTrajectoryLibraryVersionMismatchFailsLoud) {
+    EvalResults synthetic = makeSyntheticEvalResults(1, 3);
+    SourceTrajectoryLibrary lib = extractSourceTrajectoryLibrary(synthetic, "test");
+    lib.formatVersion = 999u;
+    const std::string bytes = serializeSourceTrajectoryLibrary(lib);
+    EXPECT_THROW(deserializeSourceTrajectoryLibrary(bytes), std::runtime_error);
+}
+
+TEST(SourceDmpLoading, LocalZstDmpTransparentlyInflates) {
+    EvalResults synthetic = makeSyntheticEvalResults(2, 4);
+    std::ostringstream oss(std::ios::binary);
+    {
+        cereal::BinaryOutputArchive oa(oss);
+        oa(synthetic);
+    }
+    const std::string zstPath =
+        (std::filesystem::temp_directory_path() /
+         (std::string("autoc_test_dmp_zst_") + std::to_string(std::rand()) + ".dmp.zst"))
+            .string();
+    {
+        std::ofstream out(zstPath, std::ios::binary | std::ios::trunc);
+        const std::string compressed = autoc::zstdCompress(oss.str());
+        out.write(compressed.data(), static_cast<std::streamsize>(compressed.size()));
+    }
+    auto loaded = loadSourceDmp(zstPath);
+    EvalResults rawLoaded = loadEvalResultsDmp(zstPath, "autoc-m2");
+    std::filesystem::remove(zstPath);
+    ASSERT_EQ(loaded.size(), 2u);
+    ASSERT_EQ(loaded[0].samples.size(), 4u);
+    ASSERT_EQ(rawLoaded.tickList.size(), 2u);
+    ASSERT_EQ(rawLoaded.tickList[0].ticks.size(), 3u);
 }

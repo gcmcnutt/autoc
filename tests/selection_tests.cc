@@ -229,7 +229,7 @@ TEST(Selection045ControlEffort, TiebreakOffIsIgnored) {
         /*effort*/   {{ 10.0,  10.0}, {5000.0, 5000.0}});
     std::map<int, int> counts;
     for (int i = 0; i < 2000; i++) {
-        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/false)]++;
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/false)]++;
     }
     EXPECT_GT(counts[0], 600);
     EXPECT_GT(counts[1], 600);
@@ -243,7 +243,7 @@ TEST(Selection045ControlEffort, TiebreakKillsNyquistDitherAndThrottlePumping) {
         /*effort*/   {{  15.0,   15.0}, {5000.0, 5000.0}});
     std::map<int, int> counts;
     for (int i = 0; i < 2000; i++) {
-        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/true)]++;
     }
     EXPECT_EQ(counts[0], 2000) << "calm tracker must beat rail-slammer/throttle-pumper 100%";
     EXPECT_EQ(counts[1], 0);
@@ -258,7 +258,7 @@ TEST(Selection045ControlEffort, AllAttitudeSafetySmoothSplitSBeatsPassiveFlyer) 
         /*effort*/   {{   25.0,    25.0,    25.0,    25.0}, {  0.0,   0.0,   0.0,   0.0}});
     std::map<int, int> counts;
     for (int i = 0; i < 2000; i++) {
-        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/true)]++;
     }
     EXPECT_EQ(counts[0], 2000) << "smooth Split-S/loop tracker must beat passive zero-effort flyer 100%";
     EXPECT_EQ(counts[1], 0);
@@ -279,7 +279,7 @@ TEST(Selection045ControlEffort, EarlyCrasherCannotWinEnergyCase1) {
                       {crashEnergy, crashEnergy, crashEnergy, crashEnergy}});
     std::map<int, int> counts;
     for (int i = 0; i < 2000; i++) {
-        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true)]++;
+        counts[lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/true)]++;
     }
     EXPECT_EQ(counts[0], 2000) << "full-horizon calm flyer must dominate crash-padded early crasher on all cases";
     EXPECT_EQ(counts[1], 0);
@@ -291,13 +291,13 @@ TEST(Selection045ControlEffort, TelemetryCountsTiebreakBites) {
         /*effort*/   {{ 10.0,  10.0}, { 90.0,  90.0}});
     (void)drainLexicaseStats();
     for (int i = 0; i < 100; i++) {
-        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/false);
+        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/false);
     }
     LexicaseStats off = drainLexicaseStats();
     EXPECT_EQ(off.selections, 100);
     EXPECT_EQ(off.tiebreaks_applied, 0) << "disabled tie-break must never run";
     for (int i = 0; i < 100; i++) {
-        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, false, /*tiebreak=*/true);
+        (void)lexicase_select(scores, 2, /*mad=*/true, 0.05, /*tiebreak=*/true);
     }
     LexicaseStats on = drainLexicaseStats();
     EXPECT_EQ(on.selections, 100);

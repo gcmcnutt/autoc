@@ -519,10 +519,6 @@ static void writeCraftCommonInputs(const AircraftState& state,
         out.accel_z = static_cast<float>(sf.z()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
     }
 
-    // Es, metres of energy height above the hard deck → NN units.
-    out.specific_energy =                                          // raw-ok: NN-byte-format slot write
-        static_cast<float>(state.getSpecificEnergy()) / kEnergyScale_m;
-
     // Outward radial closure on the wall, m/s → cruise-normalized.
     out.boundary_closure_rate =                                    // raw-ok: NN-byte-format slot write
         static_cast<float>(state.getBoundaryClosureRate()) / kCruiseSpeed_mps;
@@ -545,29 +541,6 @@ static void writeCraftCommonInputs(const AircraftState& state,
         out.inward_body_x = static_cast<float>(inward.x());  // raw-ok: NN-byte-format slot write
         out.inward_body_y = static_cast<float>(inward.y());  // raw-ok: NN-byte-format slot write
         out.inward_body_z = static_cast<float>(inward.z());  // raw-ok: NN-byte-format slot write
-    }
-
-    // ∂score/∂position (body, × streak multiplier) → bounded NN units.
-    //
-    // ⚠️ tanh of the NORM, direction preserved. Per-component tanh would bound
-    // the slot while ROTATING the vector, and the direction is the whole
-    // content of this input. Unbounded input: |∇θ| = 1/d diverges near the
-    // rabbit — see kScoreGradScale for the measured basis.
-    {
-        const gp_vec3 g = state.getScoreGradBody();
-        const gp_scalar norm = g.norm();
-        if (norm > static_cast<gp_scalar>(1e-9)) {
-            const float bounded = std::tanh(static_cast<float>(norm) / kScoreGradScale);  // raw-ok: NN-byte-format primitive
-            out.score_grad_x = static_cast<float>(g.x() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-            out.score_grad_y = static_cast<float>(g.y() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-            out.score_grad_z = static_cast<float>(g.z() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-        } else {
-            // At the score maximum there is no uphill direction. Zero is the
-            // honest answer, and a test pins it.
-            out.score_grad_x = 0.0f;  // raw-ok: NN-byte-format slot write
-            out.score_grad_y = 0.0f;  // raw-ok: NN-byte-format slot write
-            out.score_grad_z = 0.0f;  // raw-ok: NN-byte-format slot write
-        }
     }
 }
 

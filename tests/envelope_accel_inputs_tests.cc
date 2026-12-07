@@ -381,8 +381,9 @@ TEST(EnergyInputs, SpecificEnergyReconcilesWithAirspeed_P2_2f) {
            "interchange IS the quantity";
 }
 
-// End-to-end through the producer and the gather, in NN units.
-TEST(EnergyInputs, SpecificEnergyReachesTheSlotNormalized_P2_2f) {
+// End-to-end through the producer (unscaled diagnostic Es on AircraftState;
+// SPECIFIC_ENERGY NN input slot retired in 046 Layout v5).
+TEST(EnergyInputs, SpecificEnergyWrittenUnscaledToAircraftState_P2_2f) {
     FlightArena arena;
     AircraftState st = makeStateAt(gp_vec3::Zero(), gp_vec3(20.0f, 0.0f, 0.0f));
     writeCraftObservations(st, arena);
@@ -390,13 +391,6 @@ TEST(EnergyInputs, SpecificEnergyReachesTheSlotNormalized_P2_2f) {
     // 30 m above the deck + 20²/2g ≈ 20.39 m of kinetic height.
     const double expected_m = 30.0 + 400.0 / (2.0 * static_cast<double>(kStandardGravity_mps2));
     EXPECT_NEAR(static_cast<double>(st.getSpecificEnergy()), expected_m, 1e-3);
-
-    const NNInputs in = gatherFrom(st);
-    EXPECT_NEAR(static_cast<double>(in.common.specific_energy),
-                expected_m / static_cast<double>(kEnergyScale_m), 1e-5);
-    // And the scale must keep an ordinary state well inside the unit — the
-    // kAccelScale_g precedent. A saturated slot carries no gradient.
-    EXPECT_LT(std::fabs(in.common.specific_energy), 1.0f);
 }
 
 // Ps is a RATE and must be denominated in seconds, not ticks. A hidden one-tick
@@ -510,13 +504,6 @@ TEST(ScoreGradient, IsZeroAtGoalPeak_P2_2h) {
     EXPECT_LT(gOrigin.x(), -0.1f);
     EXPECT_NEAR(static_cast<double>(gOrigin.y()), 0.0, 1e-9);
     EXPECT_NEAR(static_cast<double>(gOrigin.z()), 0.0, 1e-9);
-
-    AircraftState st = makeStateAt(gp_vec3::Zero(), gp_vec3(15.0f, 0.0f, 0.0f));
-    st.setScoreGradBody(gp_vec3::Zero());
-    const NNInputs in = gatherFrom(st);
-    EXPECT_FLOAT_EQ(in.common.score_grad_x, 0.0f);
-    EXPECT_FLOAT_EQ(in.common.score_grad_y, 0.0f);
-    EXPECT_FLOAT_EQ(in.common.score_grad_z, 0.0f);
 }
 
 // ⭐ THE PROPERTY THE SLOT EXISTS FOR: it must point UPHILL. Verified against
@@ -581,37 +568,4 @@ TEST(ScoreGradient, PointsUphillOnTheActualScoringSurface_P2_2h) {
             << "analytic |∇score| disagrees with the objective's own slope at "
             << off.transpose();
     }
-}
-
-// The slot encoding must BOUND the value without ROTATING the vector. |∇θ| = 1/d
-// diverges near the rabbit (measured: every t1 tick above 2.0 had d < 1.52 m),
-// so a plain divide would occasionally hand the network a 19.0 — and a
-// per-component tanh would bound it while turning the direction into a lie.
-TEST(ScoreGradient, SlotEncodingBoundsMagnitudeButPreservesDirection_P2_2h) {
-    // A deliberately enormous gradient, of the size the near-field singularity
-    // actually produces.
-    const gp_vec3 huge(30.0f, -40.0f, 0.0f);  // norm 50, ~64x kScoreGradScale
-    AircraftState st = makeStateAt(gp_vec3::Zero(), gp_vec3(15.0f, 0.0f, 0.0f));
-    st.setScoreGradBody(huge);
-    const NNInputs in = gatherFrom(st);
-
-    const gp_vec3 slot(in.common.score_grad_x, in.common.score_grad_y,
-                       in.common.score_grad_z);
-    // Bounded: the encoded norm saturates at 1, never beyond it.
-    EXPECT_LE(static_cast<double>(slot.norm()), 1.0);
-    EXPECT_NEAR(static_cast<double>(slot.norm()), 1.0, 1e-3);
-    // Direction preserved EXACTLY — this is the assertion that fails if someone
-    // "simplifies" the encoding to a per-component tanh.
-    const gp_vec3 want = huge / huge.norm();
-    const gp_vec3 got = slot / slot.norm();
-    EXPECT_NEAR(static_cast<double>((want - got).norm()), 0.0, 1e-5);
-
-    // And in the ordinary regime the slot is well inside the linear zone, which
-    // is what kScoreGradScale was measured to deliver: the in-envelope median
-    // gradient (0.2016/m) must not read as "saturated, act now".
-    AircraftState mid = makeStateAt(gp_vec3::Zero(), gp_vec3(15.0f, 0.0f, 0.0f));
-    mid.setScoreGradBody(gp_vec3(0.2016f, 0.0f, 0.0f));
-    const NNInputs mid_in = gatherFrom(mid);
-    EXPECT_LT(mid_in.common.score_grad_x, 0.35f);
-    EXPECT_GT(mid_in.common.score_grad_x, 0.15f);
 }

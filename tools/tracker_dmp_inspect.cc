@@ -167,8 +167,9 @@ int main(int argc, char* argv[]) {
 
     int exitCode = 0;
     try {
-        std::cout << "Loading: " << pathOrKey << "\n";
-        EvalResults r = loadEvalResultsDmp(pathOrKey);
+        const std::string& bucket = ConfigManager::getConfig().s3Bucket;
+        std::cout << "Loading: " << pathOrKey << " (S3Bucket=" << bucket << ")\n";
+        EvalResults r = loadEvalResultsDmp(pathOrKey, bucket);
 
         // Top-level stats.
         std::cout << "EvalResults metadata:\n"

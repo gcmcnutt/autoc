@@ -98,10 +98,8 @@ TEST(RecordingFidelity, NewCraftObservationsSurviveSerialization_P2_4) {
     // write cannot pass — the same discipline as the wind test above.
     const gp_scalar es = static_cast<gp_scalar>(73.125);
     const gp_scalar bclr = static_cast<gp_scalar>(-4.75);
-    const gp_vec3 grad(0.375f, -0.125f, 0.0625f);
     st.setSpecificEnergy(es);
     st.setBoundaryClosureRate(bclr);
-    st.setScoreGradBody(grad);
 
     std::stringstream ss;
     { cereal::BinaryOutputArchive out(ss); out(st); }
@@ -111,7 +109,6 @@ TEST(RecordingFidelity, NewCraftObservationsSurviveSerialization_P2_4) {
 
     EXPECT_EQ(round.getSpecificEnergy(), es);
     EXPECT_EQ(round.getBoundaryClosureRate(), bclr);
-    EXPECT_EQ(round.getScoreGradBody(), grad);
 
     // ⚠️ And a NEGATIVE closure rate must survive as negative. The sign is the
     // whole content of that slot (+ = toward the wall), and a sign lost in

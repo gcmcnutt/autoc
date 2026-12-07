@@ -522,15 +522,8 @@ struct AircraftState {
     gp_scalar getBoundaryClosureRate() const { return boundaryClosureRateMps_; }
     void setBoundaryClosureRate(gp_scalar mps) { boundaryClosureRateMps_ = mps; }
 
-    // ∂score/∂position in the BODY frame, already multiplied by the streak
-    // multiplier, UNSCALED (per metre). The improvement direction: which way to
-    // move to score more, weighted by how much reward is currently at stake.
-    //
-    // ⚠️ The slot encoding is a direction-preserving tanh of the NORM applied
-    // at the gather (see kScoreGradScale) — this carries the raw vector, so a
-    // recorded column and an analysis can recover the true magnitude.
-    gp_vec3 getScoreGradBody() const { return scoreGradBody_; }
-    void setScoreGradBody(const gp_vec3& g) { scoreGradBody_ = g; }
+    // 046 Layout v5 — SCORE_GRAD_* retired. Es + boundaryClosureRateMps_ stay
+    // recorded unscaled for dmp-dump / energy_progress.py diagnostics.
 
     // NN I/O capture — record what the NN actually saw and produced.
     //
@@ -772,10 +765,9 @@ struct AircraftState {
     gp_vec3 specificForceG_ = gp_vec3::Zero();  // body FRD, g, gravity included
     bool inEnvelope_ = false;
     gp_scalar envelopeSecs_ = 0;                // already normalized to [0, 1]
-    // 041 P2-2 — all UNSCALED; NN normalization happens at the slot writes.
+    // 041 P2-2 — UNSCALED craft diagnostics (046 Layout v5 retired scoreGradBody_).
     gp_scalar specificEnergyM_ = 0;             // Es, metres above the hard deck + v²/2g
     gp_scalar boundaryClosureRateMps_ = 0;      // + = outward, toward the wall
-    gp_vec3 scoreGradBody_ = gp_vec3::Zero();   // ∂score/∂position, body frame, × multiplier
 
     // NN I/O capture — actual values presented to/produced by the neural net.
     // Pathgen-mode populates nnInputs_ (33 floats); tracker-mode populates
@@ -901,20 +893,8 @@ struct AircraftState {
       ar(rabbitOdometer_, rabbitSpeed_);
       ar(pidInternals_);
 
-      // 041 P2-4 — honest-recording audit at this schema-bump boundary
-      // (memory:feedback_honest_dmp_recording says to do one at EVERY bump;
-      // v=1's gyroRates_ gap is what that rule was written for).
-      //
-      // These three are UNSCALED sources of NN slots, and each is recorded
-      // separately from the slot for a reason that is not redundancy:
-      //   * under an ablation mask the slot is ZEROED before recording — by
-      //     design, so the dmp describes the network that actually ran — which
-      //     would erase the quantity from the record entirely;
-      //   * SCORE_GRAD's slot is a tanh of the norm, so near saturation the
-      //     magnitude is not recoverable from it at any precision;
-      //   * dmp-dump derives Ps by differencing Es across ticks, and that has
-      //     to be the true Es, not a de-normalized slot.
-      ar(specificEnergyM_, boundaryClosureRateMps_, scoreGradBody_);
+      // 046 Layout v5 — unscaled craft diagnostics (SCORE_GRAD_* retired).
+      ar(specificEnergyM_, boundaryClosureRateMps_);
     }
 #endif
 };

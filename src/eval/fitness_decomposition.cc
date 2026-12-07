@@ -7,7 +7,6 @@
 #include "autoc/util/config.h"
 #include "autoc/eval/aircraft_state.h"
 #include "autoc/eval/camera_projection.h"
-#include "autoc/eval/derived_features.h"   // 038 US3 — compute_pair_span
 #include <algorithm>
 #include <cmath>
 
@@ -28,101 +27,29 @@ double percentileSorted(const std::vector<double>& sorted, double pct) {
     return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
 }
 
-// 038 US3 — mean aux span/closure-prediction error over CEP-visible
-// (t, t+horizon) pairs. Predicted spans are the tracker aux outputs
-// (nnOutputs[3..5] at the kSpanPredictHorizonsMsec lookaheads); nnOutputs[6] is
-// the predicted closure rate (span-rate, NDC/s). Realized span is the CEP-gated
-// beacon-pair span from the camera views (same gating rule as the spn0 input).
-// Returns 0 when there are no valid pairs (all-blind or pathgen). Cadence-
-// invariant: tick offsets derive from the fixed ms horizons.
-static_assert(kNumSpanPredictHorizons == 3, "update the horizon integral-check below if this changes");
-static_assert(kSpanPredictHorizonsMsec[0] % SIM_TIME_STEP_MSEC == 0 &&
-              kSpanPredictHorizonsMsec[1] % SIM_TIME_STEP_MSEC == 0 &&
-              kSpanPredictHorizonsMsec[2] % SIM_TIME_STEP_MSEC == 0,
-              "kSpanPredictHorizonsMsec must be integral multiples of SIM_TIME_STEP_MSEC (cadence-invariant)");
-
-}  // namespace
-
-// NOT in the anonymous namespace: declared in the header so the tick-pairing
-// invariant can be asserted directly (see the header comment). It stays a plain
-// free function otherwise.
-gp_fitness computeSpanPredictionError(const std::vector<EvalTick>& ticks) {
-    // 041 T022 — THE OFFSET IS GONE. This function used to take two parallel
-    // vectors and reconcile them with `const int c = t - 1;  // <-- the offset`,
-    // because the state list carried a pre-loop initial state and the camera
-    // list did not. Pairing them 1:1 (038 US3 .. 2026-08-02) scored every
-    // prediction ONE TICK LATE on a live lexicase axis, and nothing asserted the
-    // pairing, which is why it survived two features.
-    //
-    // Now there is one series. `ticks[t]` carries the state, its NN outputs, and
-    // the camera view FROM THE SAME TICK, so `span[t]` means "the span at tick
-    // t" by construction and the horizon arithmetic reads directly. The pre-loop
-    // initial state lives in ScenarioTicks::initialState and is not addressable
-    // here at all.
-    const int N = static_cast<int>(ticks.size());
-    if (N < 2) return 0.0;
-    // realized span + CEP visibility per TICK — one index, no reconciliation.
-    std::vector<float> span(N, 0.0f);
-    std::vector<char> vis(N, 0);
-    for (int t = 0; t < N; ++t) {
-        if (!ticks[t].cameraView.has_value()) continue;   // pathgen, or no view
-        const auto& bl = ticks[t].cameraView->beacon_left;
-        const auto& br = ticks[t].cameraView->beacon_right;
-        const bool gated = (bl.cep >= autoc::eval::kCepSentinelThreshold) ||
-                           (br.cep >= autoc::eval::kCepSentinelThreshold);
-        if (!gated) {
-            span[t] = static_cast<float>(autoc::eval::compute_pair_span(
-                bl.bearing_x_rad, bl.bearing_y_rad,
-                br.bearing_x_rad, br.bearing_y_rad));
-            vis[t] = 1;
-        }
-    }
-    const double dt = SIM_TIME_STEP_MSEC / 1000.0;
-    double err = 0.0;
-    long pairs = 0;
-    for (int t = 0; t < N; ++t) {
-        if (!vis[t] || !ticks[t].state.hasNNData()) continue;
-        const float* out = ticks[t].state.getNNOutputs();
-        for (int h = 0; h < kNumSpanPredictHorizons; ++h) {
-            const int ta = t + (kSpanPredictHorizonsMsec[h] / SIM_TIME_STEP_MSEC);
-            if (ta >= N || !vis[ta]) continue;
-            const float predicted = out[TRACKER_NN_CONTROL_OUTPUT_COUNT + h];
-            err += std::abs(static_cast<double>(predicted) - static_cast<double>(span[ta]));
-            ++pairs;
-        }
-        // closure-rate aux output vs realized (span[t+1] - span[t]) / dt.
-        if (t + 1 < N && vis[t + 1]) {
-            const float predRate = out[TRACKER_NN_CONTROL_OUTPUT_COUNT + kNumSpanPredictHorizons];
-            const double realRate = (static_cast<double>(span[t + 1]) - static_cast<double>(span[t])) / dt;
-            err += std::abs(static_cast<double>(predRate) - realRate);
-            ++pairs;
-        }
-    }
-    return pairs > 0 ? static_cast<gp_fitness>(err / static_cast<double>(pairs)) : gp_fitness(0.0);
-}
-
-namespace {
 }  // namespace
 
 ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
                                          const std::vector<EvalTick>& ticks,
                                          CrashReason crashReason,
-                                         const ScoringParams& params) {
+                                         const ScoringParams& params,
+                                         int sourceTickCount) {
     ScenarioScore result;
 
-    if (path.empty()) {
+    if (path.empty() && sourceTickCount <= 0) {
         return result;
     }
 
-    const int steps_total = std::max(0, static_cast<int>(path.size()) - 1);
-    // 045 Phase 0d Bug #2 fix: path.size()-1 is waypoint count (e.g. 610 on p3/p5),
-    // NOT actual 20 Hz tick horizon (~832-1100 ticks on p3/p5). Compute a deterministic
-    // upper-bound tick horizon from path arc length and rabbitSpeedMin, capped at the
-    // simulation's hard time limit (SIM_TOTAL_TIME_MSEC / SIM_TIME_STEP_MSEC).
-    // Falls back to steps_total when distanceFromStart <= 0 (synthetic / tracker fixtures).
     constexpr int maxSimTicks = SIM_TOTAL_TIME_MSEC / SIM_TIME_STEP_MSEC;
+    int steps_total = std::max(0, static_cast<int>(path.size()) - 1);
     int tick_horizon = steps_total;
-    if (path.back().distanceFromStart > static_cast<gp_scalar>(0.0)) {
+    if (sourceTickCount > 0) {
+        // 046 FR-005b — Tracker mode: true horizon is the source trajectory length
+        // (capped at maxSimTicks), NOT the dummy generated pathList[i].
+        steps_total = std::min(sourceTickCount, maxSimTicks);
+        tick_horizon = steps_total;
+    } else if (!path.empty() && path.back().distanceFromStart > static_cast<gp_scalar>(0.0)) {
+        // 045 Phase 0d Bug #2 fix (pathgen): arc-length tick horizon.
         const double speed = (params.rabbitSpeedMin > 0.0) ? params.rabbitSpeedMin : 9.0;
         const double dt = SIM_TIME_STEP_MSEC / 1000.0;
         const double arc_ticks_d = std::ceil(
@@ -413,7 +340,6 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
             result.tracker_diag.loss_hull = 1;
         }
 
-        result.prediction_score = computeSpanPredictionError(ticks);
         if (N > 0) {
             result.tracker_diag.vis_frac = static_cast<float>(vis_count) / N;
             result.tracker_diag.in_fit_ramp_frac = static_cast<float>(in_ramp_count) / N;
@@ -442,7 +368,9 @@ ScenarioScore computeSingleScenarioScore(const std::vector<Path>& path,
     return result;
 }
 
-std::vector<ScenarioScore> computeScenarioScores(EvalResults& evalResults) {
+std::vector<ScenarioScore> computeScenarioScores(
+    EvalResults& evalResults,
+    const std::vector<int>* sourceTickCounts) {
     std::vector<ScenarioScore> scores;
     scores.reserve(evalResults.pathList.size());
 
@@ -465,11 +393,15 @@ std::vector<ScenarioScore> computeScenarioScores(EvalResults& evalResults) {
     params.flightArena = evalResults.runConfig.flightArena;
 
     for (size_t i = 0; i < evalResults.pathList.size(); i++) {
+        const int srcTicks = (sourceTickCounts != nullptr && i < sourceTickCounts->size())
+            ? (*sourceTickCounts)[i]
+            : 0;
         scores.push_back(computeSingleScenarioScore(
             evalResults.pathList.at(i),
             evalResults.tickList.at(i).ticks,
             evalResults.crashReasonList.at(i),
-            params));
+            params,
+            srcTicks));
     }
 
     return scores;

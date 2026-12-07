@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -14,10 +15,13 @@
 #include <string>
 
 #include <cereal/archives/binary.hpp>
+#include <cereal/types/string.hpp>
+#include <cereal/types/vector.hpp>
 
 #include <aws/s3/S3Client.h>
 
 #include "autoc/util/s3_run_selector.h"  // 035 FR-P09 — shared S3 dmp I/O
+#include "autoc/util/zstd_io.h"          // 046 FR-005a — transparent local/srctraj zstd
 
 #include "autoc/eval/aircraft_state.h"
 #include "autoc/rpc/protocol.h"
@@ -33,61 +37,96 @@ EvalResults readEvalResultsFromStream(std::istream& in) {
     return results;
 }
 
-// Local-file load path — used for offline-deterministic test fixtures
-// and operator dev iteration. Cereal version mismatch surfaces as a
-// std::exception from cereal; we wrap it in std::runtime_error for the
-// loud-fail contract.
-EvalResults loadFromLocalFile(const std::string& path) {
+// Read raw file bytes and transparently inflate zstd frames (magic or .zst suffix).
+std::string readLocalInflatedBytes(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) {
         throw std::runtime_error(
             "loadSourceDmp: could not open local file: " + path);
     }
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    std::string raw = oss.str();
+    if (autoc::isZstdMagic(raw) || autoc::isZstdKey(path)) {
+        return autoc::zstdDecompress(raw);
+    }
+    return raw;
+}
+
+// Read raw inflated bytes from either a local file or S3 (via cache-through s3GetDmpBlob).
+std::string readSourceBlob(const std::string& path_or_key, std::string& originDesc) {
+    if (std::filesystem::exists(path_or_key)) {
+        originDesc = "local file " + path_or_key;
+        return readLocalInflatedBytes(path_or_key);
+    }
+    auto s3_client = ConfigManager::getS3Client();
+    if (!s3_client) {
+        throw std::runtime_error(
+            "loadSourceDmp: file not found locally and no S3 client available: " + path_or_key);
+    }
+    const std::string bucket = ConfigManager::getConfig().trackerSourceBucket;
+    originDesc = "s3://" + bucket + "/" + path_or_key;
+    std::string body = autoc::s3GetDmpBlob(*s3_client, bucket, path_or_key);
+    if (autoc::isZstdMagic(body)) {
+        body = autoc::zstdDecompress(body);
+    }
+    return body;
+}
+
+// Local-file load path — used for offline-deterministic test fixtures
+// and operator dev iteration. Transparently inflates .dmp.zst; cereal version
+// mismatch surfaces as std::runtime_error (Constitution V).
+EvalResults loadFromLocalFile(const std::string& path) {
+    const std::string inflated = readLocalInflatedBytes(path);
     try {
-        return readEvalResultsFromStream(in);
+        std::istringstream iss(inflated, std::ios::binary);
+        return readEvalResultsFromStream(iss);
     } catch (const std::exception& e) {
         throw std::runtime_error(
             "loadSourceDmp: cereal load failed for local file " + path +
             ": " + e.what() +
             "\n  (Constitution V: a version-mismatch error is the prompt for an"
             " explicit operator decision — re-run training to produce an"
-            " upgraded artifact, or port the migration path forward.)");
+            " upgraded artifact, or export a .srctraj.zst source library.)");
     }
 }
 
-// S3 load path — production. Pattern follows tools/nnextractor.cc:165-191.
-// Caller must have already invoked Aws::InitAPI() and ConfigManager::initialize().
-EvalResults loadFromS3(const std::string& s3_key) {
+// S3 load path — production (supports s3://bucket/key URIs and explicit bucketOverride).
+EvalResults loadFromS3(const std::string& path_or_key, const std::string& bucketOverride) {
     auto s3_client = ConfigManager::getS3Client();
     if (!s3_client) {
         throw std::runtime_error(
-            "loadSourceDmp: no S3 client available. ConfigManager not"
+            "loadEvalResultsDmp: no S3 client available. ConfigManager not"
             " initialized? Aws::InitAPI() not called?");
     }
-    // 035: source reads from trackerSourceBucket (e.g. autoc-m1), NOT s3Bucket
-    // (autoc-m2 = M2 output). Validated non-empty in tracker mode by ConfigManager.
-    const std::string bucket = ConfigManager::getConfig().trackerSourceBucket;
-
-    // FR-P09 — fetch + inflate via the shared S3 dmp I/O (fail-loud on S3 error).
+    std::string bucket = !bucketOverride.empty()
+        ? bucketOverride
+        : ConfigManager::getConfig().trackerSourceBucket;
+    std::string s3_key = path_or_key;
+    if (path_or_key.rfind("s3://", 0) == 0) {
+        const std::string rest = path_or_key.substr(5);
+        const size_t slash = rest.find('/');
+        if (slash != std::string::npos) {
+            bucket = rest.substr(0, slash);
+            s3_key = rest.substr(slash + 1);
+        }
+    }
     std::string body = autoc::s3GetDmpBlob(*s3_client, bucket, s3_key);
-
+    if (autoc::isZstdMagic(body)) {
+        body = autoc::zstdDecompress(body);
+    }
     try {
         std::istringstream iss(body, std::ios::binary);
         return readEvalResultsFromStream(iss);
     } catch (const std::exception& e) {
         throw std::runtime_error(
-            "loadSourceDmp: cereal load failed for s3://" + bucket + "/" +
+            "loadEvalResultsDmp: cereal load failed for s3://" + bucket + "/" +
             s3_key + ": " + e.what() +
             "\n  (Constitution V loud-fail: see local-file equivalent for the"
             " operator-decision prompt.)");
     }
 }
 
-// Convert per-tick AircraftState → SourceTickSample. Extracts only the
-// pose + kinematic fields the M2 tracker-mode loop needs; NN inputs /
-// outputs / fitness state are intentionally dropped (those are the source
-// run's provenance, not load-bearing for tracker training per spec D13).
-// gyroRates_ is intentionally NOT extracted — see source_trajectory.h note.
 SourceTickSample fromAircraftState(const AircraftState& s) {
     SourceTickSample t;
     t.simTimeMsec = static_cast<double>(s.getSimTimeMsec());
@@ -103,55 +142,140 @@ bool contains(const std::vector<int>& xs, int v) {
 
 }  // namespace
 
-EvalResults loadEvalResultsDmp(const std::string& path_or_key) {
-    // Path resolution: prefer local file if it exists (offline-test path);
-    // otherwise treat as S3 key (production path per FR-011).
-    return std::filesystem::exists(path_or_key)
-               ? loadFromLocalFile(path_or_key)
-               : loadFromS3(path_or_key);
+bool isSourceTrajectoryLibraryBlob(const std::string& rawBytes) {
+    if (rawBytes.size() < sizeof(uint32_t)) return false;
+    uint32_t magic = 0;
+    std::memcpy(&magic, rawBytes.data(), sizeof(uint32_t));
+    return magic == SourceTrajectoryLibrary::kMagic;
 }
 
-std::vector<SourceScenarioTrajectory> loadSourceDmp(
-    const std::string& path_or_key) {
-
-    EvalResults source = loadEvalResultsDmp(path_or_key);
-
+SourceTrajectoryLibrary extractSourceTrajectoryLibrary(
+    const EvalResults& source, const std::string& sourceRunKey) {
     const size_t scenarioCount = source.tickList.size();
     if (scenarioCount == 0) {
         throw std::runtime_error(
-            "loadSourceDmp: source dmp has empty tickList — no"
-            " scenarios to load. path_or_key=" + path_or_key);
+            "extractSourceTrajectoryLibrary: source dmp has empty tickList: " + sourceRunKey);
     }
     if (source.scenarioList.size() != scenarioCount) {
         throw std::runtime_error(
-            "loadSourceDmp: source dmp inconsistent — tickList has " +
+            "extractSourceTrajectoryLibrary: source dmp inconsistent — tickList has " +
             std::to_string(scenarioCount) +
             " entries but scenarioList has " +
             std::to_string(source.scenarioList.size()));
     }
 
-    std::vector<SourceScenarioTrajectory> out;
-    out.reserve(scenarioCount);
+    SourceTrajectoryLibrary lib;
+    lib.formatVersion = SourceTrajectoryLibrary::kFormatVersion;
+    lib.effectiveMasterSeed = source.effectiveMasterSeed;
+    lib.sourceRunKey = sourceRunKey;
+    lib.runConfig = source.runConfig;
+    lib.trajectories.reserve(scenarioCount);
     for (size_t i = 0; i < scenarioCount; ++i) {
         SourceScenarioTrajectory traj;
         traj.sourceScenarioIndex = static_cast<int>(i);
         traj.variation = source.scenarioList[i];
-        // 041 T025 — ⚠️ THE INITIAL STATE BELONGS IN THIS ONE, and now it has
-        // to be asked for by name. A source TRAJECTORY is the flown path, which
-        // genuinely starts at the pre-loop pose: the old code got it for free
-        // because it walked `aircraftStateList[i]`, whose slot 0 WAS that pose.
-        // Dropping it here would silently start every M2 source scenario one
-        // tick late. Order and count are byte-identical to the pre-grouping
-        // behaviour: initial state first, then one sample per stepped tick.
         const ScenarioTicks& scenarioTicks = source.tickList[i];
         traj.samples.reserve(scenarioTicks.ticks.size() + 1);
         traj.samples.push_back(fromAircraftState(scenarioTicks.initialState));
         for (const auto& tick : scenarioTicks.ticks) {
             traj.samples.push_back(fromAircraftState(tick.state));
         }
-        out.push_back(std::move(traj));
+        lib.trajectories.push_back(std::move(traj));
     }
-    return out;
+    return lib;
+}
+
+std::string serializeSourceTrajectoryLibrary(const SourceTrajectoryLibrary& lib) {
+    std::ostringstream oss(std::ios::binary);
+    const uint32_t magic = SourceTrajectoryLibrary::kMagic;
+    oss.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+    {
+        cereal::BinaryOutputArchive oa(oss);
+        oa(lib);
+    }
+    return oss.str();
+}
+
+SourceTrajectoryLibrary deserializeSourceTrajectoryLibrary(const std::string& rawBytes) {
+    if (!isSourceTrajectoryLibraryBlob(rawBytes)) {
+        throw std::runtime_error(
+            "deserializeSourceTrajectoryLibrary: missing SRCT magic header");
+    }
+    std::istringstream iss(rawBytes.substr(sizeof(uint32_t)), std::ios::binary);
+    SourceTrajectoryLibrary lib;
+    cereal::BinaryInputArchive ia(iss);
+    ia(lib);
+    if (lib.formatVersion != SourceTrajectoryLibrary::kFormatVersion) {
+        throw std::runtime_error(
+            "deserializeSourceTrajectoryLibrary: version mismatch — artifact v" +
+            std::to_string(lib.formatVersion) + " != reader v" +
+            std::to_string(SourceTrajectoryLibrary::kFormatVersion) +
+            " (Constitution V fail-loud)");
+    }
+    if (lib.trajectories.empty()) {
+        throw std::runtime_error(
+            "deserializeSourceTrajectoryLibrary: archive has 0 trajectories");
+    }
+    return lib;
+}
+
+void saveSourceTrajectoryLibraryFile(const std::string& path,
+                                     const SourceTrajectoryLibrary& lib) {
+    const std::string payload = serializeSourceTrajectoryLibrary(lib);
+    const std::string diskBytes = autoc::isZstdKey(path)
+        ? autoc::zstdCompress(payload)
+        : payload;
+    const auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        throw std::runtime_error(
+            "saveSourceTrajectoryLibraryFile: could not open for write: " + path);
+    }
+    out.write(diskBytes.data(), static_cast<std::streamsize>(diskBytes.size()));
+    if (!out.good()) {
+        throw std::runtime_error(
+            "saveSourceTrajectoryLibraryFile: write failed: " + path);
+    }
+}
+
+EvalResults loadEvalResultsDmp(const std::string& path_or_key,
+                               const std::string& bucketOverride) {
+    return std::filesystem::exists(path_or_key)
+               ? loadFromLocalFile(path_or_key)
+               : loadFromS3(path_or_key, bucketOverride);
+}
+
+std::vector<SourceScenarioTrajectory> loadSourceDmp(
+    const std::string& path_or_key) {
+    std::string originDesc;
+    const std::string blob = readSourceBlob(path_or_key, originDesc);
+
+    // 046 FR-005a — topology-independent SourceTrajectoryLibrary (.srctraj[.zst]).
+    if (isSourceTrajectoryLibraryBlob(blob)) {
+        try {
+            SourceTrajectoryLibrary lib = deserializeSourceTrajectoryLibrary(blob);
+            return lib.trajectories;
+        } catch (const std::exception& e) {
+            throw std::runtime_error(
+                "loadSourceDmp: failed to load SourceTrajectoryLibrary from " +
+                originDesc + ": " + e.what());
+        }
+    }
+
+    // Current-layout EvalResults .dmp[.zst].
+    try {
+        std::istringstream iss(blob, std::ios::binary);
+        EvalResults source = readEvalResultsFromStream(iss);
+        return extractSourceTrajectoryLibrary(source, path_or_key).trajectories;
+    } catch (const std::exception& e) {
+        throw std::runtime_error(
+            "loadSourceDmp: cereal load failed for " + originDesc + ": " + e.what() +
+            "\n  (Constitution V: if this M1 dmp uses a prior NN input layout, export it"
+            " to a topology-independent .srctraj.zst library with extract-source-traj.)");
+    }
 }
 
 std::vector<SourceScenarioTrajectory> filterCrashedSourceScenarios(

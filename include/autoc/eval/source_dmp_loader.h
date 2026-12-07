@@ -14,44 +14,57 @@
 #include "autoc/eval/source_trajectory.h"
 #include "autoc/rpc/protocol.h"  // CrashReason, EvalResults
 
-// Load a source M1 dmp from a path-or-S3-key.
-//
-// Path resolution:
-//   1. If `path_or_key` exists as a local file (std::filesystem::exists),
-//      load it as a local cereal binary archive. Used for offline-test
-//      fixtures and operator dev iteration.
-//   2. Otherwise, treat `path_or_key` as an S3 key relative to the bucket
-//      configured in `autoc.ini` (S3Bucket / S3Profile per src/util/
-//      config.cc). Production tracker-mode runs always go through this
-//      path; the FR-011 canonical form is `autoc-storage/<run-id>/gen<N>.dmp`.
-//
-// Throws std::runtime_error on:
-//   - cereal version mismatch (loud-fail per Constitution V + FR-015a)
-//   - missing / unreadable / unparseable dmp
-//
-// Each scenario's per-tick AircraftState is converted into a
-// SourceTickSample carrying simTimeMsec + position + orientation +
-// velocity + gyroRates. ScenarioMetadata is copied verbatim so the joint-
-// PRNG variation parameters that conditioned the source recording flow
-// forward to the M2 tracker-mode run (FR-001 + FR-010).
-//
-// Validation gates per data-model.md §1:
-//   - non-empty samples (>= MIN_SCENARIO_TICKS) — short scenarios still
-//     load but downstream filterCrashedSourceScenarios drops the truncated-
-//     by-crash ones; the count gate is enforced in the test contract
-//     (per-scenario, not at load).
-//   - simTimeMsec monotonic (asserted by contract test).
-//   - quat magnitude in [0.99, 1.01] (sanity check).
-//   - position bounded < 10 km from origin (sanity check).
+// 046 FR-005a — Topology-independent M2 source trajectory archive (.srctraj.zst).
+// Carries ONLY pose + kinematics + ScenarioMetadata + RecordedRunConfig (zero
+// NNInputs/NNOutputs), so M1 input-layout bumps (e.g. Layout v4 -> v5) never
+// orphan pinned M1 source libraries. Fail-loud on magic or formatVersion mismatch
+// (Constitution III & V).
+struct SourceTrajectoryLibrary {
+    static constexpr uint32_t kMagic = 0x54435253u;  // "SRCT" little-endian
+    static constexpr uint32_t kFormatVersion = 1u;
+
+    uint32_t formatVersion = kFormatVersion;
+    uint64_t effectiveMasterSeed = 0;
+    std::string sourceRunKey;
+    RecordedRunConfig runConfig;
+    std::vector<SourceScenarioTrajectory> trajectories;
+
+    template <class Archive>
+    void serialize(Archive& ar) {
+        ar(formatVersion, effectiveMasterSeed, sourceRunKey, runConfig, trajectories);
+    }
+};
+
+// Extract a topology-independent SourceTrajectoryLibrary from a loaded EvalResults.
+SourceTrajectoryLibrary extractSourceTrajectoryLibrary(
+    const EvalResults& source, const std::string& sourceRunKey);
+
+// Serialize / deserialize SourceTrajectoryLibrary with leading "SRCT" magic header.
+// Deserialize fail-louds on bad magic or formatVersion != kFormatVersion.
+std::string serializeSourceTrajectoryLibrary(const SourceTrajectoryLibrary& lib);
+SourceTrajectoryLibrary deserializeSourceTrajectoryLibrary(const std::string& rawBytes);
+
+// Write a SourceTrajectoryLibrary to a local file (zstd-compressed if path ends ".zst").
+void saveSourceTrajectoryLibraryFile(const std::string& path,
+                                     const SourceTrajectoryLibrary& lib);
+
+// True if inflated raw bytes start with the SourceTrajectoryLibrary "SRCT" magic.
+bool isSourceTrajectoryLibraryBlob(const std::string& rawBytes);
+
+// Load a source M1 trajectory library from a local file or S3 key.
+// Accepts both topology-independent .srctraj[.zst] archives (046 FR-005a) and
+// current-layout EvalResults .dmp[.zst] files (transparently inflating zstd on
+// both local and S3 cache-through s3GetDmpBlob paths).
 std::vector<SourceScenarioTrajectory> loadSourceDmp(
     const std::string& path_or_key);
 
-// 030 M8b — Lower-level: load the raw EvalResults from S3 / local path
-// without the SourceScenarioTrajectory transformation. Used by inspector
-// tools that want full v=2 access (cameraViewList, targetTrajectoryList,
-// arenaEgressCount, hullStrikeCount). Same path-resolution + Constitution V
-// loud-fail semantics as loadSourceDmp; differs only in the return type.
-EvalResults loadEvalResultsDmp(const std::string& path_or_key);
+// 030 M8b / 046 — Lower-level: load the raw EvalResults from S3 / local path
+// (transparently inflating .dmp.zst) without the SourceScenarioTrajectory
+// transformation. If `path_or_key` starts with "s3://bucket/key", that bucket
+// and key are used directly; otherwise `bucketOverride` (when non-empty, e.g.
+// cfg.s3Bucket in tracker_dmp_inspect) overrides cfg.trackerSourceBucket.
+EvalResults loadEvalResultsDmp(const std::string& path_or_key,
+                               const std::string& bucketOverride = "");
 
 // Filter out source scenarios where the source aircraft terminally
 // crashed mid-scenario (CrashReason::Boot/Sim/Eval per protocol.h

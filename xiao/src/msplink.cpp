@@ -371,22 +371,15 @@ static void consoleHeartbeat(bool hasServoActivation, int pathIdx)
   // (UNSCALED; kAccelScale_g is applied at the slot write). |a| is the bench
   // sanity check: ~1.00 at rest on a table, whatever the attitude.
   gp_vec3 accel = aircraft_state.getSpecificForceG();
-  // 041 P5-3 craft observations computed on each engaged tick via shared
-  // writeCraftObservations() + FitnessComputer::scoreGradientWorld().
+  // 046 Layout v5 — craft diagnostics (SCORE_GRAD_* retired).
   gp_scalar es = aircraft_state.getSpecificEnergy();
   gp_scalar bclr = aircraft_state.getBoundaryClosureRate();
-  gp_vec3 sg = aircraft_state.getScoreGradBody();
-  // Es / bClR / sg are produced ONLY inside the engaged tick path
-  // (they need the engage-resolved arena and the span's rabbit). When autoc is
-  // off they are not being computed, and printing the last engaged values makes
-  // stale numbers look live — the same dishonesty as printing a silent zero.
-  // Render them as "--" instead, which also shortens the disengaged line.
-  char chan[64];
+  char chan[48];
   if (state.autoc_enabled) {
-    snprintf(chan, sizeof(chan), "Es=%.1f bClR=%.2f sg=[%.2f,%.2f,%.2f]",
-             (double)es, (double)bclr, (double)sg.x(), (double)sg.y(), (double)sg.z());
+    snprintf(chan, sizeof(chan), "Es=%.1f bClR=%.2f",
+             (double)es, (double)bclr);
   } else {
-    snprintf(chan, sizeof(chan), "Es=-- bClR=-- sg=--");
+    snprintf(chan, sizeof(chan), "Es=-- bClR=--");
   }
   logPrint(INFO,
            "hb: mspOK=%s pos_raw=[%.2f,%.2f,%.2f] pos=[%.2f,%.2f,%.2f] vel=[%.2f,%.2f,%.2f] quat=[%.3f,%.3f,%.3f,%.3f] gyro=[%.2f,%.2f,%.2f] accel=[%.2f,%.2f,%.2f] |a|=%.2f %s armed=%s fs=%s rxOK=%s ovr=%s nav=%s%s fsPh=%u servo=%s autoc=%s rabbit=%s path=%d span=%u ticks=%lu drops=%lu",
@@ -538,13 +531,8 @@ static void mspUpdateNavControl()
           cone.coreRadius, cone.apexOffset, cone.goalAlong, cone.coreAngleDeg,
           cone.streakDecayRatio);
 
-      gp_vec3 scoreGradBody = gp_vec3::Zero();
-      // 043 v5 log — the score this tick, hoisted so flightLogTick can STORE it
-      // rather than have the desktop reader re-derive it. The segment tangent
-      // below is not in the log, and reconstructing it from successive rabbit
-      // positions flips the in-streak call on ~1% of ticks (see
-      // flight_log_format.h TickRecord::step_score). 0.0 when there is no
-      // active segment, which is the same "no score" the sim records.
+      // 043 v5 log — step_score logged for flight replay (046 Layout v5 retired
+      // SCORE_GRAD_* so FitnessComputer only computes g_tickStepScore here).
       g_tickStepScore = 0.0f;
       const int segIdx = current_path_index;
       if (segIdx >= 0 && segIdx < (int)flight_path.size()) {
@@ -561,24 +549,11 @@ static void mspUpdateNavControl()
         const double stepScore = scorer.decomposeStepScore(along, lateralDist).score;
         g_tickStepScore = static_cast<float>(stepScore);
 
-        // One accumulator for the tick, advanced with the wall-clock interval
-        // (ms-based leaky decay so a cadence change re-derives rather than rescales).
         score_envelope.advance(stepScore >= cone.streakThreshold,
                                static_cast<double>(MSP_LOOP_INTERVAL_MSEC),
                                cone.streakRampSec,
                                cone.streakDecayRatio);
-        const double multiplier =
-            1.0 + (cone.streakMultiplierMax - 1.0) *
-                      static_cast<double>(score_envelope.normalizedSecs(cone.streakRampSec));
-
-        // world -> body, the same convention as inwardBodyDirection. Stored
-        // RAW (unbounded); the gather applies tanh(norm/kScoreGradScale) with
-        // the direction preserved.
-        const gp_vec3 gradWorld = scorer.scoreGradientWorld(offset, segTangent);
-        scoreGradBody = (aircraft_state.getOrientation().inverse() * gradWorld) *
-                        static_cast<gp_scalar>(multiplier);
       }
-      aircraft_state.setScoreGradBody(scoreGradBody);
     }
     // ------------------------------------------------------------------
 

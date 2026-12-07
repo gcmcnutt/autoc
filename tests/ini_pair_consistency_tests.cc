@@ -108,11 +108,11 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "CraftGyroBiasSigmaDps", "CraftCompassYawSigmaDeg",
     // 043 T100 M1 path-3 switch (present in M1 full pairs, absent in basic/tracker).
     "AeroStandardPath3",
-    // 038 US3 tracker predictor gate + TrailDistance (present in tracker pairs, absent in M1).
-    "EnablePredictorHead", "TrailDistance",
-    // 041 T041f — the camera GEOMETRY (present in tracker pairs, absent in M1).
+    // 046 Layout v5: EnablePredictorHead retired; TrailDistance present in tracker pairs.
+    "TrailDistance",
+    // 041 T041f + 046 US3 — camera GEOMETRY + signal mode (present in tracker pairs, absent in M1).
     "CameraPixelsH", "CameraPixelsV", "CameraDegPerPixel",
-    "CameraDetectionRangeM",
+    "CameraMaxHalfAngleDeg", "CameraDetectionRangeM", "TrackerSignalMode",
 };
 
 // Additionally required of a BITWISE-REPRO pair: the scenario set itself.

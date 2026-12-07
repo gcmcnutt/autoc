@@ -196,9 +196,16 @@ def main():
     # --- panel 3: by regime ----------------------------------------------
     if reg is not None:
         pos = [n[(reg == r) & (n > 0)] for r in REGIMES]
-        parts = ax[2].violinplot(pos, showmedians=True)
-        for pc, r in zip(parts["bodies"], REGIMES):
-            pc.set_facecolor(RCOLOR[r]); pc.set_alpha(.7)
+        non_empty = [(i + 1, r, v) for i, (r, v) in enumerate(zip(REGIMES, pos)) if len(v) > 0]
+        if non_empty:
+            parts = ax[2].violinplot([v for _, _, v in non_empty],
+                                     positions=[idx for idx, _, _ in non_empty],
+                                     showmedians=True)
+            for pc, (_, r, _) in zip(parts["bodies"], non_empty):
+                pc.set_facecolor(RCOLOR[r]); pc.set_alpha(.7)
+        else:
+            ax[2].text(.5, .5, "no positive-g ticks", ha="center", va="center",
+                       transform=ax[2].transAxes)
         ax[2].set_xticks(range(1, len(REGIMES) + 1))
         ax[2].set_xticklabels([f"{r}\n{100*np.mean(reg==r):.1f}% of ticks" for r in REGIMES])
         ax[2].set_ylabel("load factor n (g), positive only")

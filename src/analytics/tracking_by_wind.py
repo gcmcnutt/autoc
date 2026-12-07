@@ -66,7 +66,7 @@ def read_meta(path):
         k, v = m.group(1), m.group(2)
         if k == "path_variant": cur["path"] = int(v)
         elif k == "score": cur["score"] = float(v)
-        elif k == "crash_reason": cur["crashed"] = (v.strip() != "RabbitComplete")
+        elif k == "crash_reason": cur["crashed"] = (v.strip() in {"Eval", "HullStrike", "Sim", "Boot"})
         elif k == "streak_steps": cur["streak_steps"] = float(v)
         elif k == "steps":
             sm = re.match(r"\s*(\d+)\s*/\s*(\d+)", v)

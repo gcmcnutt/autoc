@@ -322,9 +322,17 @@ struct WorkerInit {
   double inavRcExpo = 65.0;
   double rabbitSpeedMin = 8.0;
 
+  // 046 FR-005b — shared-wind airspace flag (RPC-only; zero .dmp schema break).
+  bool trackerChaseUseSourceWind = false;
+
+  // 046 US3 (FR-006/FR-007) — signal mode & composable REALISTIC layers (RPC-only).
+  autoc::eval::TrackerSignalMode trackerSignalMode = autoc::eval::TrackerSignalMode::PERFECT;
+  autoc::eval::SignalLayerConfig signalLayerConfig = autoc::eval::hb1DefaultSignalLayers();
+
   template<class Archive>
   void serialize(Archive& ar) {
     int m = static_cast<int>(mode);
+    int8_t sm = static_cast<int8_t>(trackerSignalMode);
     ar(m, sourceList, cameraConfig, beaconLeftConfig, beaconRightConfig,
        airframeObstruction, flightArena,
        signalConfig, acquisitionConfig, cameraVariations,
@@ -349,8 +357,13 @@ struct WorkerInit {
        craftGyroBiasSigmaDps, craftCompassYawSigmaDeg,
        // 045 Phase 0d -- Unified Surface 2 + leaky streak + control-effort tau/expo + rabbitSpeedMin (RPC-only)
        fitCoreRadius, fitApexOffset, fitGoalAlong, fitCoreAngleDeg,
-       fitStreakDecayRatio, controlEffortSlewTau, inavRcExpo, rabbitSpeedMin);
+       fitStreakDecayRatio, controlEffortSlewTau, inavRcExpo, rabbitSpeedMin,
+       // 046 FR-005b -- shared-wind airspace flag (RPC-only)
+       trackerChaseUseSourceWind,
+       // 046 US3 -- signal mode & composable layers (RPC-only)
+       sm, signalLayerConfig);
     mode = static_cast<Mode>(m);
+    trackerSignalMode = static_cast<autoc::eval::TrackerSignalMode>(sm);
   }
 };
 
@@ -983,7 +996,6 @@ struct ScenarioScore {
   gp_fitness excess_rotation = 0;  // 043 T102 diagnostic: craft_rotation - path_rotation (rad)
   gp_fitness craft_rotation = 0;
   gp_fitness path_rotation = 0;
-  gp_fitness prediction_score; // 038 US3: tracker aux span/closure-predictor error
   bool crashed;
   CrashReason crashReason;
   autoc::eval::ArenaEgressKind egress_kind;  // 041 P2-4: bound attribution for Eval crashes
@@ -1001,7 +1013,6 @@ struct ScenarioScore {
   ScenarioScore()
       : score(0.0), stability_score(0.0), energy_score(0.0),
         control_effort(0.0),
-        prediction_score(0.0),
         crashed(false), crashReason(CrashReason::None),
         egress_kind(autoc::eval::ArenaEgressKind::NONE),
         steps_completed(0), steps_total(0),
@@ -1013,7 +1024,6 @@ struct ScenarioScore {
     int ek = static_cast<int>(egress_kind);
     ar(score, stability_score, energy_score, control_effort,
        excess_rotation, craft_rotation, path_rotation,
-       prediction_score,
        crashed, cr, ek,
        steps_completed, steps_total,
        maxStreak, totalStreakSteps, maxMultiplier,

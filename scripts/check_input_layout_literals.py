@@ -26,11 +26,11 @@ import re
 import sys
 
 # Every width the M1 (pathgen) and M2 (tracker) input vectors have had, so a stale copy of an OLD width is
-# caught too: M1 33/37/42/45 and 044's 53; M2 54/58/63/66 and 044's 74.
-LAYOUT_WIDTHS = {33, 37, 42, 45, 53, 54, 58, 63, 66, 74}
+# caught too: M1 33/37/42/45/53 and 046's 49; M2 54/58/63/66/74 and 046's 70.
+LAYOUT_WIDTHS = {33, 37, 42, 45, 49, 53, 54, 58, 63, 66, 70, 74}
 
 SCAN_DIRS = ["src", "include", "tools", "xiao/src", "xiao/include", "xiao/web",
-             "specs/043-acro-dual-loop", "specs/044-m1-craft-history"]
+             "specs/043-acro-dual-loop", "specs/044-m1-craft-history", "specs/046-m2-tracking"]
 EXTS = {".py", ".cc", ".cpp", ".h", ".hpp", ".html", ".js"}
 EXCLUDE_PREFIXES = ("xiao/src/generated/",)
 DEFINITION_FILES = {"include/autoc/nn/nn_inputs.h", "include/autoc/nn/topology.h"}

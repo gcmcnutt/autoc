@@ -115,7 +115,7 @@ def plot_single(name, gen, rows, out, tick=None):
             a = axd[f"p{pv}"]; e = tick.get(pv, np.array([0.0]))
             a.hist(e, bins=bins, color=colors[i], alpha=0.85)
             a.axvline(np.median(e), color="k", ls="--", lw=1.3)
-            a.axvline(3.048, color="green", ls="-", lw=1.1, alpha=0.7)   # trail distance ref
+            a.axvline(3.0, color="green", ls="-", lw=1.1, alpha=0.7)     # FitGoalAlong 3.0m ref
             f5 = 100 * (e < 5).mean()
             a.set_title(f"path {pv}: med {np.median(e):.1f}m, %<5m {f5:.0f}", fontsize=8)
             a.tick_params(labelsize=7); a.grid(alpha=0.25)

@@ -233,11 +233,32 @@ static bool gChaseUseSourceScenarioSeed = false;
 // (NN mutation + camera stay on the M2 seed). Caller must ensure i is in range;
 // the startup guard enforces gSourceTrajectoryList.size() == gScenarioSeedTable
 // .size() whenever the knob is on, so both are indexable by the same i.
+// 046 FR-005b — Split chase seed vs shared-airspace wind seed:
+//   - chaseScenarioSeedAt(i): ALWAYS chase's own independent M2 scenarioSeed
+//     (drives chase entry dither, craft tolerances, camera mount, hull PRNG, simNoise).
+//   - windScenarioSeedAt(i): M1 source scenarioSeed when TrackerChaseUseSourceScenarioSeed=1
+//     so chase and target fly through the exact same wind, gusts, and thermals.
 static uint64_t chaseScenarioSeedAt(int i) {
+    return gScenarioSeedTable[i];
+}
+
+static uint64_t windScenarioSeedAt(int i) {
     if (gChaseUseSourceScenarioSeed) {
         return gSourceTrajectoryList[i].variation.scenarioSeed;
     }
     return gScenarioSeedTable[i];
+}
+
+// Per-scenario source tick counts for parent-side computeScenarioScores (046 FR-005b).
+static std::vector<int> buildSourceTickCounts(size_t numScenarios) {
+    if (gSourceTrajectoryList.empty()) return {};
+    std::vector<int> counts;
+    counts.reserve(numScenarios);
+    for (size_t i = 0; i < numScenarios; ++i) {
+        counts.push_back(static_cast<int>(
+            gSourceTrajectoryList[i % gSourceTrajectoryList.size()].samples.size()));
+    }
+    return counts;
 }
 
 // Variable rabbit speed: Global config, initialized at startup from config
@@ -501,7 +522,14 @@ static void prefetchAllVariations(int numScenarios, const VariationSigmas& sigma
         // before 044 it was drawn from [0..1] by a fresh ClassPRNG, sharing
         // the speed draw [1] and so coupling direction to speed. The
         // envelope targets are logged in the scenario table (044 FR-010).
-        autoc::util::ClassPRNG windPRNG(subseeds.wind);
+        // 046 FR-005b — wind-class draws come from windScenarioSeedAt(i) (M1 source
+        // seed when TrackerChaseUseSourceScenarioSeed=1, sharing exact airspace/wind),
+        // while chase entry/craft/camera/simNoise stay on chase's independent M2 seed.
+        const uint64_t windScenarioSeed = (i < static_cast<int>(gScenarioSeedTable.size()))
+            ? windScenarioSeedAt(i) : autoc::util::kSeedZeroSentinel;
+        const autoc::util::ClassSubSeeds windSubseeds =
+            autoc::util::deriveClassSubSeeds(windScenarioSeed);
+        autoc::util::ClassPRNG windPRNG(windSubseeds.wind);
         const autoc::eval::WindClassDraws windDraw =
             autoc::eval::drawWindClass(windPRNG, sigmas.windDirectionSigma);
         sv.entryOffsets.windDirectionOffset = enableWind ? windDraw.directionOffset : 0.0;
@@ -1212,6 +1240,9 @@ static WorkerInit buildWorkerInit() {
     init.craftGyroBiasSigmaDps         = cfg.craftGyroBiasSigmaDps;
     init.craftCompassYawSigmaDeg       = cfg.craftCompassYawSigmaDeg;
 
+    // 046 FR-005b — shared-wind airspace flag (worker pulls subseeds.wind from sourceList).
+    init.trackerChaseUseSourceWind = gChaseUseSourceScenarioSeed;
+
     if (init.mode != Mode::TRACKER) {
         return init;
     }
@@ -1222,14 +1253,32 @@ static WorkerInit buildWorkerInit() {
     init.sourceList = gSourceTrajectoryList;
 
     // 040 T029 — grid in, FOV derived (FR-003). No fov_* assignment exists to
-    // contradict the grid.
+    // contradict the grid. 046 FR-006 — circular image-circle half-angle clip.
     init.cameraConfig.pixels_h = cfg.cameraPixelsH;
     init.cameraConfig.pixels_v = cfg.cameraPixelsV;
     init.cameraConfig.deg_per_px = static_cast<gp_scalar>(cfg.cameraDegPerPixel);
+    init.cameraConfig.max_half_angle_deg = static_cast<gp_scalar>(cfg.cameraMaxHalfAngleDeg);
     init.cameraConfig.mount_offset_body =
         gp_vec3(static_cast<gp_scalar>(cfg.cameraMountOffsetX),
                 static_cast<gp_scalar>(cfg.cameraMountOffsetY),
                 static_cast<gp_scalar>(cfg.cameraMountOffsetZ));
+
+    // 046 US3 (FR-006/FR-007) — explicit signal mode & composable layers.
+    autoc::eval::TrackerSignalMode parsedSigMode = autoc::eval::TrackerSignalMode::PERFECT;
+    autoc::eval::parseTrackerSignalMode(cfg.trackerSignalMode, parsedSigMode);
+    init.trackerSignalMode = parsedSigMode;
+
+    autoc::eval::SignalHoldMode parsedHoldMode = autoc::eval::SignalHoldMode::SENTINEL;
+    autoc::eval::parseSignalHoldMode(cfg.signalHoldMode, parsedHoldMode);
+    init.signalLayerConfig.snr_quality = (cfg.signalLayerSnrQuality != 0);
+    init.signalLayerConfig.acquisition = (cfg.signalLayerAcquisition != 0);
+    init.signalLayerConfig.rate_smear = (cfg.signalLayerRateSmear != 0);
+    init.signalLayerConfig.backdrop_clutter = (cfg.signalLayerBackdropClutter != 0);
+    init.signalLayerConfig.hold_mode = parsedHoldMode;
+    init.signalLayerConfig.q_fix_threshold = static_cast<gp_scalar>(cfg.signalQFixThreshold);
+    init.signalLayerConfig.rate_knee_dps = static_cast<gp_scalar>(cfg.signalRateKneeDps);
+    init.signalLayerConfig.rate_max_dps = static_cast<gp_scalar>(cfg.signalRateMaxDps);
+    init.signalLayerConfig.terrain_penalty_db = static_cast<gp_scalar>(cfg.signalTerrainPenaltyDb);
 
     init.beaconLeftConfig.wavelength_nm = static_cast<uint16_t>(cfg.beaconLeftWavelengthNm);
     init.beaconLeftConfig.mount_body =
@@ -1460,7 +1509,9 @@ static void runNNEvaluation(
   // flightArena (matching worker-side EvalResultsLite ScoringParams).
   stampEvalResultsProvenance(evalResults);  // 033 §2.A + §2.B
   // Compute decomposed fitness then aggregate
-  auto evalScenarioScores = computeScenarioScores(evalResults);
+  const auto srcTickCounts = buildSourceTickCounts(evalResults.pathList.size());
+  auto evalScenarioScores = computeScenarioScores(
+      evalResults, srcTickCounts.empty() ? nullptr : &srcTickCounts);
   // 038 T001 — same crash penalty as training (eval reuses the stored variation_scale via
   // computeVariationScale's override), so eval-mode fitness reproduces the penalized training
   // fitness for the bitwise gate.
@@ -1739,7 +1790,9 @@ static void runNNEvolution(
       // Stamp runConfig.flightArena BEFORE scoring so egress_kind matches worker lite scoring.
       stampEvalResultsProvenance(bestResults);  // 033 §2.A + §2.B
       // Determinism check: re-eval fitness must match stored fitness exactly (T106)
-      auto reevalScores = computeScenarioScores(bestResults);
+      const auto srcTickCounts = buildSourceTickCounts(bestResults.pathList.size());
+      auto reevalScores = computeScenarioScores(
+          bestResults, srcTickCounts.empty() ? nullptr : &srcTickCounts);
       // 038 T001 — apply the SAME crash penalty as the population eval, else a penalized
       // elite's stored (penalized) fitness diverges from this (un-penalized) re-eval every
       // gen once the ramp activates the penalty (the t14 NN_ELITE_DIVERGED bug).
@@ -1991,16 +2044,12 @@ static void runNNEvolution(
         // 035 FR-003 — MAD-relative epsilon when LexicaseEpsilonMode=mad,
         // else the constant 0.5-floor path.
         const bool useMadEps = (cfg.lexicaseEpsilonMode == "mad");
-        // 038 US3 — add the aux span/closure-prediction lexicase axis when the
-        // EnablePredictorHead ablation gate is on (tracker-only; harmless in
-        // pathgen where prediction_score is 0 for all candidates).
-        const bool includePredAxis = (cfg.enablePredictorHead != 0);
         // 045 Phase 0d — conditional composite control-effort tie-break inside
-        // every tracking score case.
+        // every tracking score case (046 Layout v5 retired EnablePredictorHead).
         const bool controlEffortTiebreak = cfg.controlEffortTiebreak;
-        evoParams.select = [allScores, useMadEps, includePredAxis, controlEffortTiebreak](const NNPopulation&) {
+        evoParams.select = [allScores, useMadEps, controlEffortTiebreak](const NNPopulation&) {
           return lexicase_select(allScores, static_cast<int>(allScores.size()), useMadEps,
-                                 0.05, includePredAxis, controlEffortTiebreak);
+                                 0.05, controlEffortTiebreak);
         };
       } else if (selMode == SelectionMode::MINIMAX) {
         // Recompute fitness as minimax for tournament selection
@@ -2225,6 +2274,26 @@ int main(int argc, char** argv)
                         "and subset config." << endl;
       return 1;
     }
+    // 046 US3 — single-line perception summary (camera-signal-contract.md §1).
+    {
+      std::ostringstream ps;
+      ps << "TrackerPerception: lens=" << cfg.cameraPixelsH << "x" << cfg.cameraPixelsV
+         << "@" << cfg.cameraDegPerPixel << "deg/px maxHalf=" << cfg.cameraMaxHalfAngleDeg
+         << "deg range=" << cfg.cameraDetectionRangeM << "m mode=" << cfg.trackerSignalMode;
+      if (cfg.trackerSignalMode == "REALISTIC") {
+        std::string layers;
+        auto addL = [&](const char* tag) {
+          if (!layers.empty()) layers += ",";
+          layers += tag;
+        };
+        if (cfg.signalLayerSnrQuality) addL("L1");
+        if (cfg.signalLayerAcquisition) addL("L2");
+        if (cfg.signalLayerRateSmear) addL("L3");
+        if (cfg.signalLayerBackdropClutter) addL("L4");
+        ps << " layers=[" << layers << "] hold=" << cfg.signalHoldMode;
+      }
+      *logger.info() << ps.str() << endl;
+    }
     // 037: short corner-crash sources (< MIN_SCENARIO_TICKS) are kept (1:1 with
     // the 294 slots) and play through -- terminate cleanly via TimeLimit,
     // contributing their short real fitness. No skip/erase (operator 2026-06-09).
@@ -2370,9 +2439,8 @@ int main(int argc, char** argv)
       exit(1);
     }
     *logger.info() << "TrackerChaseUseSourceScenarioSeed=1: chase shares the M1 "
-                      "source's per-scenario wind/thermal/gust/entry/craft/"
-                      "crash-hull seeds (" << gScenarioSeedTable.size()
-                   << " scenarios); NN + camera stay on the M2 seed." << endl;
+                      "source's per-scenario wind/thermal/gust airspace (" << gScenarioSeedTable.size()
+                   << " scenarios); chase entry/craft/camera/hull/simNoise stay independent on the M2 seed." << endl;
   }
 
   // Pre-fetch all scenario variations from class-scoped PRNGs derived

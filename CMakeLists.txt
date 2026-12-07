@@ -183,6 +183,7 @@ add_executable(nnextractor tools/nnextractor.cc)
 add_executable(nn2cpp tools/nn2cpp.cc)
 add_executable(source_dmp_inspect tools/source_dmp_inspect.cc)
 add_executable(tracker_dmp_inspect tools/tracker_dmp_inspect.cc)
+add_executable(extract-source-traj tools/extract_source_traj.cc)  # 046 FR-005a
 add_executable(dmp-dump tools/dmp_dump.cc)  # 035 FR-P02/P06
 
 target_link_libraries(autoc autoc_common)
@@ -194,6 +195,7 @@ target_link_libraries(dmp-dump autoc_common)
 target_link_libraries(nn2cpp autoc_common)
 target_link_libraries(source_dmp_inspect autoc_common)
 target_link_libraries(tracker_dmp_inspect autoc_common)
+target_link_libraries(extract-source-traj autoc_common)
 
 if(ENABLE_AUTOC_TESTS)
   add_executable(nn_evaluator_tests tests/nn_evaluator_tests.cc)
@@ -249,6 +251,9 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(beacon_projection_tests tests/beacon_projection_tests.cc)
   target_link_libraries(beacon_projection_tests GTest::gtest GTest::gtest_main autoc_common)
 
+  add_executable(tracker_plumbing_parity_tests tests/tracker_plumbing_parity_tests.cc)
+  target_link_libraries(tracker_plumbing_parity_tests GTest::gtest GTest::gtest_main autoc_common)
+
   add_executable(signal_model_tests tests/signal_model_tests.cc)
   target_link_libraries(signal_model_tests GTest::gtest GTest::gtest_main autoc_common)
 
@@ -266,8 +271,7 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(situational_inputs_tests tests/situational_inputs_tests.cc)
   target_link_libraries(situational_inputs_tests GTest::gtest GTest::gtest_main autoc_common)
 
-  add_executable(predictor_head_tests tests/predictor_head_tests.cc)
-  target_link_libraries(predictor_head_tests GTest::gtest GTest::gtest_main autoc_common)
+  # 046 Layout v5 — predictor_head_tests retired with aux outputs[3..6].
 
   add_executable(tracker_dmp_roundtrip_tests tests/tracker_dmp_roundtrip_tests.cc)
   target_link_libraries(tracker_dmp_roundtrip_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -424,12 +428,13 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME source_dmp_loading_tests COMMAND source_dmp_loading_tests)
   add_test(NAME source_dmp_s3_integration_tests COMMAND source_dmp_s3_integration_tests)
   add_test(NAME beacon_projection_tests COMMAND beacon_projection_tests)
+  add_test(NAME tracker_plumbing_parity_tests COMMAND tracker_plumbing_parity_tests)
   add_test(NAME signal_model_tests COMMAND signal_model_tests)
   add_test(NAME acquisition_state_tests COMMAND acquisition_state_tests)
   add_test(NAME contract_tracker_config_tests COMMAND contract_tracker_config_tests)
   add_test(NAME gather_tracker_inputs_tests COMMAND gather_tracker_inputs_tests)
   add_test(NAME situational_inputs_tests COMMAND situational_inputs_tests)
-  add_test(NAME predictor_head_tests COMMAND predictor_head_tests)
+  # 046 Layout v5 — predictor_head_tests retired.
   add_test(NAME tracker_dmp_roundtrip_tests COMMAND tracker_dmp_roundtrip_tests)
   add_test(NAME tracker_stepper_init_tests COMMAND tracker_stepper_init_tests)
   add_test(NAME arena_tests COMMAND arena_tests)
@@ -487,12 +492,12 @@ if(ENABLE_AUTOC_TESTS)
             cereal_version_anchor_tests nn_sensor_interface_tests
             source_dmp_loading_tests source_dmp_s3_integration_tests
             beacon_projection_tests
+            tracker_plumbing_parity_tests
             signal_model_tests
             acquisition_state_tests
             contract_tracker_config_tests
             gather_tracker_inputs_tests
             situational_inputs_tests
-            predictor_head_tests
             tracker_dmp_roundtrip_tests
             tracker_stepper_init_tests
             arena_tests
@@ -565,12 +570,12 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND source_dmp_loading_tests --gtest_brief=1
     COMMAND source_dmp_s3_integration_tests --gtest_brief=1
     COMMAND beacon_projection_tests --gtest_brief=1
+    COMMAND tracker_plumbing_parity_tests --gtest_brief=1
     COMMAND signal_model_tests --gtest_brief=1
     COMMAND acquisition_state_tests --gtest_brief=1
     COMMAND contract_tracker_config_tests --gtest_brief=1
     COMMAND gather_tracker_inputs_tests --gtest_brief=1
     COMMAND situational_inputs_tests --gtest_brief=1
-    COMMAND predictor_head_tests --gtest_brief=1
     COMMAND tracker_dmp_roundtrip_tests --gtest_brief=1
     COMMAND tracker_stepper_init_tests --gtest_brief=1
     COMMAND arena_tests --gtest_brief=1

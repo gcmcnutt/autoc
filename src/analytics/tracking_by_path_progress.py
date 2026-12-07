@@ -87,7 +87,7 @@ def parse_meta(text):
         k, v = m.group(1), m.group(2)
         if k == "path_variant": cur["path"] = int(v)
         elif k == "score": cur["score"] = float(v)
-        elif k == "crash_reason": cur["crashed"] = (v.strip() != "RabbitComplete")
+        elif k == "crash_reason": cur["crashed"] = (v.strip() in {"Eval", "HullStrike", "Sim", "Boot"})
         elif k == "max_streak": cur["max_streak"] = float(v)
         elif k == "streak_steps": cur["streak_steps"] = float(v)
         elif k == "steps":

@@ -61,9 +61,53 @@
 //    The 0 and 9 ends are anchored (decode floor, AGC saturation); the span
 //    between them is assumed linear-in-dB.
 
+#include <cstdint>
+#include <string>
+
 #include "autoc/types.h"
 
 namespace autoc::eval {
+
+// 046 US3 (FR-006 / FR-007) — explicit signal fidelity mode. REQUIRED in
+// Mode = tracker configurations (Constitution VII: no silent fallback).
+enum class TrackerSignalMode : int8_t {
+    PERFECT = 0,    // Geometry/FOV/range/obstruction ON; SNR/CDMA/acquisition/rate/clutter OFF (q=9, CEP=0.02, TRACKING)
+    REALISTIC = 1,  // Composable signal layers L1-L4
+};
+
+// 046 US3 — hold-period behavior under Layer 2 (acquisition FSM).
+enum class SignalHoldMode : int8_t {
+    SENTINEL = 0,        // Report sentinel CEP during HOLD (default)
+    EXPANDING_CONE = 1,  // Hold last good bearing with linearly expanding CEP during HOLD
+};
+
+// 046 US3 — composable REALISTIC signal layers (Constitution VII: no in-class
+// defaults; travels in WorkerInit RPC only, never persisted to .dmp).
+struct SignalLayerConfig {
+    bool snr_quality;          // Layer 1: 1/r^2 SNR, aspect, prop attenuation, CDMA, q_fix
+    bool acquisition;          // Layer 2: word/cold/hold/coast FSM
+    bool rate_smear;           // Layer 3: image-plane angular-rate smear knee
+    bool backdrop_clutter;     // Layer 4: below-horizon terrain clutter penalty
+    SignalHoldMode hold_mode;
+    gp_scalar q_fix_threshold;     // normalized q in [0, 1]
+    gp_scalar rate_knee_dps;       // image-plane deg/s knee
+    gp_scalar rate_max_dps;        // image-plane deg/s full cutoff
+    gp_scalar terrain_penalty_db;  // dB below horizon (0 dB sky)
+
+    template <class Archive>
+    void serialize(Archive& ar) {
+        int8_t hm = static_cast<int8_t>(hold_mode);
+        ar(snr_quality, acquisition, rate_smear, backdrop_clutter,
+           hm, q_fix_threshold, rate_knee_dps, rate_max_dps, terrain_penalty_db);
+        hold_mode = static_cast<SignalHoldMode>(hm);
+    }
+};
+
+SignalLayerConfig hb1DefaultSignalLayers();
+bool parseTrackerSignalMode(const std::string& text, TrackerSignalMode& out);
+bool parseSignalHoldMode(const std::string& text, SignalHoldMode& out);
+const char* trackerSignalModeName(TrackerSignalMode mode);
+const char* signalHoldModeName(SignalHoldMode mode);
 
 // Per data-model.md §4. NO in-class default initializers: this travels in
 // WorkerInit, and Constitution VII exists because a stale default that silently

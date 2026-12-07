@@ -118,15 +118,11 @@ TEST(FlightLogFormat, RoundTripWithinQuantizationStep) {
   set(PathgenInput::ACCEL_X, 0.12f);
   set(PathgenInput::ACCEL_Y, -1.4f);
   set(PathgenInput::ACCEL_Z, 0.98f);
-  set(PathgenInput::SPECIFIC_ENERGY, 1.15f);
   set(PathgenInput::BOUNDARY_CLOSURE_RATE, -0.62f);
   set(PathgenInput::DIST_TO_BOUNDARY, 0.42f);  // tanh
   set(PathgenInput::INWARD_BODY_X, 0.1f);
   set(PathgenInput::INWARD_BODY_Y, -0.9f);
   set(PathgenInput::INWARD_BODY_Z, 0.3f);
-  set(PathgenInput::SCORE_GRAD_X, 0.55f);
-  set(PathgenInput::SCORE_GRAD_Y, -0.31f);
-  set(PathgenInput::SCORE_GRAD_Z, 0.77f);
 
   float outputs[kNumOutputs] = {-0.335f, 0.998f, 0.0421f};
   // v2 telemetry: engage-relative positions (metres), NED velocity (m/s)

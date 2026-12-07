@@ -78,24 +78,48 @@ inline void applyVariationScale(ScenarioMetadata& meta, gp_scalar scale,
     meta.entryNorthOffset = northScaled;
     meta.entryEastOffset = eastScaled;
     meta.entryAltOffset = altScaled;
+}
 
-    // 037 (operator 2026-06-10): craft variations are NOT ramped -- only the
-    // ENV variations above (entry pose, wind, position) ramp as a difficulty
-    // curriculum. Rationale: the ramp exists to keep a fresh random population
-    // from being killed by UNFLYABLE difficulty before it learns the core task,
-    // and that risk is environmental (extreme entry poses, big gusts), not the
-    // airframe. A varied craft -- CG/drag/trim/thrust/control-effectiveness plus
-    // the 037 actuator dynamics (servoSlew/thrustTau) -- is still
-    // perfectly flyable; it is DIVERSITY, not difficulty. Ramping it would only
-    // delay fleet-robustness training to the hard end of the env curriculum and
-    // (for the dynamics) means physically-odd interpolation of a time constant.
-    // So craft is present at its FULL drawn magnitude from gen 0: the base meta
-    // already holds the full draws (generateCraftFromClassPRNG), so we leave the
-    // craft fields UNTOUCHED here -- `scale` affects ONLY the env fields above.
-    //
-    // NOTE: future CAMERA variations (tracker mode) are the same category --
-    // sensor/airframe diversity, not difficulty -- and should likewise NOT be
-    // ramped when they land.
+// 046 FR-005b — Target-anchored, arena-clamped chase spawn offsets (NED meters).
+// Anchors nominal chase launch `1.5 * effectiveTrail_m` BEHIND target's initial
+// position along its initial velocity direction (falling back to +X North when
+// target speed < 0.5 m/s, matching CRRCSim's due-South -X launch convention), then
+// adds chase's own independent entry dither and clamps inside computeEntrySafeBounds.
+struct ChaseSpawnOffsetsNed {
+    double north_m;  // raw-ok: host/FDM NED meters matching ScenarioMetadata::entry*Offset
+    double east_m;   // raw-ok: host/FDM NED meters matching ScenarioMetadata::entry*Offset
+    double alt_m;    // raw-ok: host/FDM NED meters matching ScenarioMetadata::entry*Offset
+};
+
+inline ChaseSpawnOffsetsNed computeTrackerChaseSpawnOffsets(
+    const gp_vec3& targetPos0,
+    const gp_vec3& targetVel0,
+    gp_scalar effectiveTrail_m,
+    double chaseNorthOffset_m,  // raw-ok: ScenarioMetadata entry offset (m)
+    double chaseEastOffset_m,   // raw-ok: ScenarioMetadata entry offset (m)
+    double chaseAltOffset_m,    // raw-ok: ScenarioMetadata entry offset (m)
+    const FlightArena& arena) {
+    // Behind unit vector = -vel_unit (fallback +X North for due-South launch).
+    gp_vec3 behindDir(static_cast<gp_scalar>(1.0), static_cast<gp_scalar>(0.0), static_cast<gp_scalar>(0.0));
+    const gp_scalar vNorm = targetVel0.norm();
+    if (vNorm >= static_cast<gp_scalar>(0.5)) {
+        behindDir = -targetVel0 / vNorm;
+    }
+    const gp_vec3 anchor = targetPos0 + behindDir * (static_cast<gp_scalar>(1.5) * effectiveTrail_m);
+
+    double north = static_cast<double>(anchor.x()) + chaseNorthOffset_m;  // raw-ok: SI meters
+    double east  = static_cast<double>(anchor.y()) + chaseEastOffset_m;   // raw-ok: SI meters
+    double alt   = static_cast<double>(anchor.z()) + chaseAltOffset_m;    // raw-ok: SI meters
+
+    const EntrySafeBounds bounds = computeEntrySafeBounds(arena);
+    const double horizDist = std::sqrt(north * north + east * east);      // raw-ok: SI meters
+    if (horizDist > bounds.maxRadius_m && horizDist > 0.0) {
+        const double clampFactor = bounds.maxRadius_m / horizDist;        // raw-ok: ratio
+        north *= clampFactor;
+        east *= clampFactor;
+    }
+    alt = std::clamp(alt, bounds.minAltNed_m, bounds.maxAltNed_m);
+    return ChaseSpawnOffsetsNed{north, east, alt};
 }
 
 }  // namespace autoc::eval
