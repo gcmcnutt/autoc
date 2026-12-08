@@ -4219,16 +4219,29 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
           autoc::eval::hb1AirframeObstruction();
       const autoc::eval::CameraConfig ccfg{};
       const gp_vec3 mount = ccfg.mount_offset_body;
-      const gp_scalar rad_px = ccfg.radPerPx();
-      constexpr int kStride = 8;  // coarse: a legend, not an integral
+      // 046 fix: derive pixel angular pitch from the dmp's ACTUAL recorded FOV
+      // (e.g. 175.4 deg H -> 0.548 deg/px for the 1.26 mm optic), NOT ccfg's
+      // stale 0.304 deg/px default (which stopped sampling at +/-48.6 deg and
+      // chopped off the pod nose [-47.7..-73.5 deg] and half the prop disc!).
+      const gp_scalar rad_px_h =
+          static_cast<gp_scalar>(2.0 * static_cast<double>(half_h_rad_panel)) /
+          static_cast<gp_scalar>(ccfg.pixels_h);
+      const gp_scalar rad_px_v =
+          static_cast<gp_scalar>(2.0 * static_cast<double>(half_v_rad_panel)) /
+          static_cast<gp_scalar>(ccfg.pixels_v);
+      const gp_scalar max_half_rad = ConfigManager::isInitialized()
+          ? static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg * M_PI / 180.0)
+          : static_cast<gp_scalar>(M_PI / 2.0);
+      constexpr int kStride = 6;  // coarse: a legend, not an integral
       for (int iy = 0; iy < ccfg.pixels_v; iy += kStride) {
         for (int ix = 0; ix < ccfg.pixels_h; ix += kStride) {
           const gp_scalar bxr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(ix), ccfg.pixels_h, rad_px);
+              static_cast<int16_t>(ix), ccfg.pixels_h, rad_px_h);
           const gp_scalar byr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(iy), ccfg.pixels_v, rad_px);
+              static_cast<int16_t>(iy), ccfg.pixels_v, rad_px_v);
           // CAMERA-frame ray for this panel cell...
           const gp_scalar th = std::sqrt(bxr * bxr + byr * byr);
+          if (th > max_half_rad) continue;  // clip to circular lens image circle
           const gp_scalar sn = (th < static_cast<gp_scalar>(1e-9))
                                    ? static_cast<gp_scalar>(1)
                                    : std::sin(th) / th;
