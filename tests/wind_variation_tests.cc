@@ -173,3 +173,31 @@ TEST(WindVariation, FullStrengthTargetsAreTheRangeLerps_044) {
   EXPECT_DOUBLE_EQ(off.gustLx, 1.0);
   EXPECT_DOUBLE_EQ(off.thermX, 1.0);
 }
+
+// 046-t2: When pinFullWind=true (tracker sharing M1 source airspace), wind speed,
+// turbulence, gust length scale, and thermal count/strength realize at full 1.0
+// targets even when variationScale=0.0 (Gen 1 of VariationRampStep=40).
+TEST(WindVariation, PinFullWindRealizesFullEnvelopeAtScaleZero_046) {
+  const auto cfg = t4Config();
+  WindDraws d; d.uSpeed = 0.875; d.uTurb = 0.5; d.uGust = 0.0; d.uThermal = 1.0;
+  const double baseSpeed = 3.66;
+  const double baseTurb = 1.0;
+
+  // With pinFullWind=true at variationScale=0.0 -> full M1 targets (not base 3.66!)
+  const auto full = realizeWindVariation(
+      cfg, d, baseSpeed, baseTurb,
+      autoc::eval::effectiveWindRampScale(0.0, /*pinFullWind=*/true), true);
+  EXPECT_DOUBLE_EQ(full.windSpeedMps, 7.0);
+  EXPECT_DOUBLE_EQ(full.turbIntensity, 1.25);
+  EXPECT_DOUBLE_EQ(full.gustLengthScale, cfg.gustLengthScaleMin);
+  EXPECT_DOUBLE_EQ(full.thermalStrengthScale, cfg.thermalStrengthMax);
+  EXPECT_DOUBLE_EQ(full.rampScale, 1.0);
+
+  // With pinFullWind=false (M1 default) at variationScale=0.0 -> stays at base
+  const auto ramped = realizeWindVariation(
+      cfg, d, baseSpeed, baseTurb,
+      autoc::eval::effectiveWindRampScale(0.0, /*pinFullWind=*/false), true);
+  EXPECT_DOUBLE_EQ(ramped.windSpeedMps, baseSpeed);
+  EXPECT_DOUBLE_EQ(ramped.turbIntensity, baseTurb);
+  EXPECT_DOUBLE_EQ(ramped.rampScale, 0.0);
+}

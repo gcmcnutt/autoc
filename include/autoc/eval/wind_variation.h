@@ -136,6 +136,14 @@ struct WindRealization {
 
 inline double lerp(double a, double b, double u) { return a + (b - a) * u; }  // raw-ok: SI config/draw realised host-side, never in the NN byte format
 
+// 046-t2: When tracker mode shares the M1 source's wind/airspace, pin wind
+// envelope realization at 1.0 (full scale) so wind speed, turbulence, gust
+// length scale, and thermal count/strength match the recorded M1 trajectory
+// identically from Gen 1 even while chase entry & penalties ramp via VariationRampStep.
+inline double effectiveWindRampScale(double variationScale, bool pinFullWind) {  // raw-ok: host-side ramp scalar
+  return pinFullWind ? 1.0 : variationScale;
+}
+
 // base* are the sim's unmodified values (captured once at worker start).
 // variationScale is the per-eval curriculum ramp in [0,1]. enabled is the
 // master EnableWindVariations gate: when false everything returns base.
