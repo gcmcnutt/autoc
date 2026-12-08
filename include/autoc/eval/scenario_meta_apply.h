@@ -48,12 +48,19 @@ inline EntrySafeBounds computeEntrySafeBounds(const FlightArena& arena) {
 }
 
 inline void applyVariationScale(ScenarioMetadata& meta, gp_scalar scale,
-                                const FlightArena& arena = FlightArena{}) {
+                                const FlightArena& arena = FlightArena{},
+                                bool rampWind = true) {
     // Angular offsets: scale toward 0.
+    // 046-t2: In tracker mode with shared M1 wind (TrackerChaseUseSourceScenarioSeed=1),
+    // callers pass rampWind=false so windDirectionOffset stays at full scale (1.0)
+    // matching the recorded M1 source airspace from Gen 1, while chase's independent
+    // entry pose/position dither and crash penalties ramp cleanly via VariationRampStep.
     meta.entryHeadingOffset *= scale;
     meta.entryRollOffset *= scale;
     meta.entryPitchOffset *= scale;
-    meta.windDirectionOffset *= scale;
+    if (rampWind) {
+        meta.windDirectionOffset *= scale;
+    }
 
     // Speed factor: interpolate from 1.0 (nominal) toward the base value.
     // At scale=0 → 1.0; at scale=1 → base value.

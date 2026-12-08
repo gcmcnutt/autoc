@@ -870,6 +870,46 @@ TEST(SimParity_045, EntrySafeAltitudeClampsDerivedFromArena_F07) {
     EXPECT_DOUBLE_EQ(cb.maxAltNed_m, +30.0);
 }
 
+// 046-t2: When rampWind=false (tracker mode sharing M1 source airspace),
+// applyVariationScale ramps chase entry pose/position dither cleanly 0 -> 1
+// while leaving windDirectionOffset bit-identical at full scale (1.0).
+TEST(CraftVariation, RampWindFalsePinsWindWhileRampingChaseEntry) {
+    const autoc::eval::FlightArena arena;
+    ScenarioMetadata m;
+    m.entryHeadingOffset = static_cast<gp_scalar>(0.5);
+    m.entryRollOffset    = static_cast<gp_scalar>(-0.4);
+    m.entryPitchOffset   = static_cast<gp_scalar>(0.3);
+    m.entrySpeedFactor   = static_cast<gp_scalar>(1.10);
+    m.entryNorthOffset   = static_cast<gp_scalar>(12.0);
+    m.entryEastOffset    = static_cast<gp_scalar>(-8.0);
+    m.entryAltOffset     = static_cast<gp_scalar>(6.0);
+    m.windDirectionOffset = static_cast<gp_scalar>(1.234);
+
+    // At scale=0.0 with rampWind=false: entry zeroes out, wind stays 1.234!
+    ScenarioMetadata m0 = m;
+    applyVariationScale(m0, static_cast<gp_scalar>(0.0), arena, /*rampWind=*/false);
+    EXPECT_FLOAT_EQ(m0.entryHeadingOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.entryRollOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.entryPitchOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.entrySpeedFactor, 1.0f);
+    EXPECT_FLOAT_EQ(m0.entryNorthOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.entryEastOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.entryAltOffset, 0.0f);
+    EXPECT_FLOAT_EQ(m0.windDirectionOffset, static_cast<gp_scalar>(1.234));
+
+    // At scale=0.5 with rampWind=false: entry halves, wind STILL 1.234!
+    ScenarioMetadata mHalf = m;
+    applyVariationScale(mHalf, static_cast<gp_scalar>(0.5), arena, /*rampWind=*/false);
+    EXPECT_NEAR(mHalf.entryHeadingOffset, 0.25, 1e-6);
+    EXPECT_NEAR(mHalf.entryNorthOffset, 6.0, 1e-6);
+    EXPECT_FLOAT_EQ(mHalf.windDirectionOffset, static_cast<gp_scalar>(1.234));
+
+    // Backward compat (M1 default rampWind=true): scale=0.0 zeroes windDirectionOffset
+    ScenarioMetadata m1 = m;
+    applyVariationScale(m1, static_cast<gp_scalar>(0.0), arena, /*rampWind=*/true);
+    EXPECT_FLOAT_EQ(m1.windDirectionOffset, 0.0f);
+}
+
 // F-08: INAV throttle curve (min_check=1100 deadzone, 5% idle jump, compressed
 // slope) + first-order thrust lag (craftThrustTau active at nominal thrustScale=1.0).
 TEST(SimParity_045, ThrottleCurveAndFirstOrderThrustLag_F08) {

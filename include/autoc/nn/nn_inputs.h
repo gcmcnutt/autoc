@@ -459,18 +459,15 @@ struct TrackerInputs {  // raw-ok: NN-byte-format struct, all members fp32 by xi
     float beacon_r_y[6];     // raw-ok: NN-byte-format buffer
     float beacon_r_cep[6];   // raw-ok: NN-byte-format buffer
 
-    // ----- 032 PHASE 1 — derived perceptual features (FR per spec.md §1.5) -----
-    // beacon_pair_span: raw Euclidean distance between port + starboard
-    // beacon bearings, in RADIANS as of 040 T031 — `sqrt(dx² + dy²)`
-    // with no scaling, no normalization, no clipping. Same units as
-    // BeaconObservation::screen_x/y. 6-slot history at kNNHistoryLagsMsec.
-    // Substituted to 0.0 per-tick when EITHER beacon's CEP at "now"
-    // >= CepGateThreshold.
+    // ----- 032 PHASE 1 — derived perceptual features (046-t2 log-span) -----
+    // beacon_pair_span: 046-t2 log10-encoded great-circle angular separation
+    // (`encode_log_span`: 0.0 when unavailable/blind/<SeparationMinResolvablePx,
+    // `log10(max(span_rad, 0.010) / 0.010)` when resolvable). Every range
+    // doubling shifts by exactly -0.301; Gen-277 empirical std = 0.359.
     float beacon_pair_span[6];   // raw-ok: NN-byte-format buffer
-    // span_rate: signed RATE (rad/s) over the NOW↔TM1 lag gap =
-    // (span[5] - span[4]) / kNNHistoryRecentGapSec. 037 T022 changed this
-    // from a raw one-tick diff to a true per-second rate (cadence- and
-    // lag-invariant); M2 genomes retrain from scratch at the boundary.
+    // span_rate: 046-t2 gated fractional closing rate `tanh(d(ln span)/dt / 2.0)`
+    // over 200 ms lag (slot 2->5, fallback 100 ms / 50 ms immediately after lock).
+    // Strictly 0.0 across 0 <-> valid gating transitions (kills +/-27 rad/s spikes).
     float span_rate;             // raw-ok: NN-byte-format buffer
     // target_tilt encoded as (sin θ, cos θ) where θ = atan2(y_r-y_l, x_r-x_l)
     // over bearings. θ = 0 ⇔ port→starboard line is horizontal in image plane (chase

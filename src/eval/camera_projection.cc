@@ -213,23 +213,32 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     // path refines it: `projectPerceptionTick` applies the shared-detector
     // penalty, which needs BOTH beacons, and then the acquisition state machine,
     // which needs history. Neither is knowable from one beacon on one tick.
-    const SignalResult signal = computeSignal(range_m, emission_gain,
-                                              obstruction.attenuation,
-                                              /*shares_detector_element=*/false,
-                                              input.signal);
-    const gp_scalar cep_raw = std::clamp(
-        static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9),
-        static_cast<gp_scalar>(0),
-        static_cast<gp_scalar>(1));
-
     BeaconObservation obs;
     obs.raw_px_x = px_x;
     obs.raw_px_y = px_y;
     obs.bearing_x_rad = static_cast<float>(q_bearing_x);          // raw-ok: gp_scalar→NN-byte-format boundary
     obs.bearing_y_rad = static_cast<float>(q_bearing_y);          // raw-ok: gp_scalar→NN-byte-format boundary
-    obs.raw_cep_int8 = quantize_cep(static_cast<float>(cep_raw)); // raw-ok: gp_scalar→NN-byte-format boundary
-    obs.cep = dequantize_cep(obs.raw_cep_int8);
-    obs.raw_margin = static_cast<float>(signal.snr_db);           // raw-ok: gp_scalar→cereal byte-format boundary
+    if (input.skip_emission_gate) {
+        // 046-t2 perf: in PERFECT signal mode, refinePerfect() in
+        // projectPerceptionTick() immediately sets confident CEP and saturated
+        // margin, so skipping computeSignal() avoids 2x std::log10() per tick
+        // with bit-identical output.
+        obs.raw_cep_int8 = 0;
+        obs.cep = 0.0f;
+        obs.raw_margin = static_cast<float>(input.signal.q_saturation_db);  // raw-ok: gp_scalar→cereal byte-format boundary
+    } else {
+        const SignalResult signal = computeSignal(range_m, emission_gain,
+                                                  obstruction.attenuation,
+                                                  /*shares_detector_element=*/false,
+                                                  input.signal);
+        const gp_scalar cep_raw = std::clamp(
+            static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9),
+            static_cast<gp_scalar>(0),
+            static_cast<gp_scalar>(1));
+        obs.raw_cep_int8 = quantize_cep(static_cast<float>(cep_raw)); // raw-ok: gp_scalar→NN-byte-format boundary
+        obs.cep = dequantize_cep(obs.raw_cep_int8);
+        obs.raw_margin = static_cast<float>(signal.snr_db);           // raw-ok: gp_scalar→cereal byte-format boundary
+    }
     obs.lock_state = static_cast<int8_t>(LockState::TRACKING);
     return obs;
 }

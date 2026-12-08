@@ -16,6 +16,7 @@
 
 #include "autoc/eval/aircraft_state.h"
 #include "autoc/eval/arena.h"
+#include "autoc/eval/derived_features.h"
 #include "autoc/nn/evaluator.h"
 #include "autoc/nn/nn_inputs.h"
 #include "autoc/types.h"
@@ -193,8 +194,8 @@ TEST(GatherTrackerInputs, LayoutIsContiguousFloatArray) {
     EXPECT_FLOAT_EQ(flat[0], 0.123f);
     // Slot 35 (last beacon channel: right_cep[5]).
     EXPECT_FLOAT_EQ(flat[35], 0.987f);
-    // Slot 39 = beacon_pair_span[3] — the derived block now begins at 36.
-    EXPECT_FLOAT_EQ(flat[39], 0.456f);
+    // Slot 39 = beacon_pair_span[3] — log10-encoded (046-t2).
+    EXPECT_FLOAT_EQ(flat[39], autoc::eval::encode_log_span(0.456f));
     // Slot 46 is the first CraftCommonInputs slot, quat_w (identity = 1.0).
     EXPECT_FLOAT_EQ(flat[46], 1.0f);
     // And the sub-struct really is embedded there, not merely coincident.
@@ -231,10 +232,12 @@ void fillVisibleHistoryWithSpan(TrackerHistoryWindow& h,
 
 }  // namespace
 
-TEST(GatherTrackerInputs, CopiesSpanHistoryIntoOutputSlots) {
+TEST(GatherTrackerInputs, EncodesLogSpanHistoryIntoOutputSlots) {
     AircraftState chase = makeChaseState();
     TrackerHistoryWindow history{};
-    // Distinct span values per slot so out-of-order copy would be caught.
+    // Distinct span values per slot (including 0 = unavailable) to verify
+    // ordering, octave scaling, and zero-sentinel preservation.
+    const float raw_spans[6] = {0.0f, 0.02f, 0.04f, 0.08f, 0.16f, 0.32f};
     for (int i = 0; i < 6; ++i) {
         history.left_x[i] = 0.0f;
         history.left_y[i] = 0.0f;
@@ -242,27 +245,97 @@ TEST(GatherTrackerInputs, CopiesSpanHistoryIntoOutputSlots) {
         history.right_x[i] = 0.0f;
         history.right_y[i] = 0.0f;
         history.right_cep[i] = 0.5f;
-        history.span[i] = 0.10f + 0.05f * i;  // 0.10, 0.15, 0.20, ...
+        history.span[i] = raw_spans[i];
     }
     TrackerInputs out{};
     gather_tracker_inputs(chase, history, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
-    for (int i = 0; i < 6; ++i) {
-        EXPECT_FLOAT_EQ(out.beacon_pair_span[i], history.span[i]) << i;
+    EXPECT_FLOAT_EQ(out.beacon_pair_span[0], 0.0f);  // unavailable sentinel stays 0.0
+    for (int i = 1; i < 6; ++i) {
+        EXPECT_FLOAT_EQ(out.beacon_pair_span[i], autoc::eval::encode_log_span(raw_spans[i])) << i;
+    }
+    // Every doubling of span (halving of range) adds exactly +log10(2) = +0.30103.
+    const float kLog10_2 = std::log10(2.0f);
+    for (int i = 2; i < 6; ++i) {
+        EXPECT_NEAR(out.beacon_pair_span[i] - out.beacon_pair_span[i - 1], kLog10_2, 1e-5f) << i;
     }
 }
 
-TEST(GatherTrackerInputs, SpanRateIsRateOverRecentLagGap) {
-    // 037 T022 — span_rate is a true rate (NDC-units/s) over the NOW↔TM1
-    // lag gap (kNNHistoryRecentGapSec = 100 ms at every cadence); was a raw
-    // one-tick diff pre-037.
+TEST(GatherTrackerInputs, SpanRateIsGatedFractionalLogRate) {
+    // 046-t2 — gated fractional closing rate tanh(d(ln span)/dt / 2.0):
+    //   - prefers 200 ms lag (slot 2 -> 5), falls back to 100 ms (3 -> 5), 50 ms (4 -> 5)
+    //   - strictly 0.0 on any 0 <-> valid gating transition (no fake spikes)
+    //   - positive when closing (span growing), negative when opening (span shrinking)
     AircraftState chase = makeChaseState();
-    TrackerHistoryWindow history{};
-    fillVisibleHistoryWithSpan(history, 0.0f, 0.0f, 0.5f, 0.0f);  // span = 0.5
-    history.span[5] = 0.50f;
-    history.span[4] = 0.30f;
-    TrackerInputs out{};
-    gather_tracker_inputs(chase, history, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
-    EXPECT_FLOAT_EQ(out.span_rate, 0.20f / kNNHistoryRecentGapSec);  // 2.0/s
+
+    // Case 1: 200 ms preferred lag (all slots valid), closing (0.10 -> 0.12 in 0.20 s)
+    {
+        TrackerHistoryWindow h{};
+        fillVisibleHistoryWithSpan(h, 0.0f, 0.0f, 0.10f, 0.0f);
+        h.span[2] = 0.10f;
+        h.span[3] = 0.105f;
+        h.span[4] = 0.11f;
+        h.span[5] = 0.12f;
+        TrackerInputs out{};
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        const float expected = std::tanh((std::log(0.12f / 0.10f) / 0.20f) /
+                                         autoc::eval::kSpanRateLogScalePerSec);
+        EXPECT_NEAR(out.span_rate, expected, 1e-6f);
+        EXPECT_GT(out.span_rate, 0.0f);  // closing = positive
+    }
+
+    // Case 2: opening (span shrinking 0.20 -> 0.10 in 0.20 s) -> negative
+    {
+        TrackerHistoryWindow h{};
+        fillVisibleHistoryWithSpan(h, 0.0f, 0.0f, 0.20f, 0.0f);
+        h.span[2] = 0.20f;
+        h.span[5] = 0.10f;
+        TrackerInputs out{};
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        const float expected = std::tanh((std::log(0.10f / 0.20f) / 0.20f) /
+                                         autoc::eval::kSpanRateLogScalePerSec);
+        EXPECT_NEAR(out.span_rate, expected, 1e-6f);
+        EXPECT_LT(out.span_rate, 0.0f);  // opening = negative
+    }
+
+    // Case 3: fallback to 100 ms (slot 3) when slot 2 is 0, then 50 ms (slot 4)
+    {
+        TrackerHistoryWindow h{};
+        fillVisibleHistoryWithSpan(h, 0.0f, 0.0f, 0.10f, 0.0f);
+        h.span[2] = 0.0f;
+        h.span[3] = 0.10f;
+        h.span[4] = 0.11f;
+        h.span[5] = 0.12f;
+        TrackerInputs out{};
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        const float expected = std::tanh((std::log(0.12f / 0.10f) / 0.10f) /
+                                         autoc::eval::kSpanRateLogScalePerSec);
+        EXPECT_NEAR(out.span_rate, expected, 1e-6f);
+
+        h.span[3] = 0.0f;  // now fall back to 50 ms (slot 4)
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        const float expected50 = std::tanh((std::log(0.12f / 0.11f) / 0.05f) /
+                                           autoc::eval::kSpanRateLogScalePerSec);
+        EXPECT_NEAR(out.span_rate, expected50, 1e-6f);
+    }
+
+    // Case 4: GATING TRANSITIONS MUST RETURN STRICT 0.0 (no +/-27 rad/s fake spikes!)
+    {
+        // Acquired -> lost (now == 0, prior valid)
+        TrackerHistoryWindow h{};
+        fillVisibleHistoryWithSpan(h, 0.0f, 0.0f, 0.50f, 0.0f);
+        h.span[5] = 0.0f;
+        TrackerInputs out{};
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        EXPECT_FLOAT_EQ(out.span_rate, 0.0f);
+
+        // Lost -> just acquired (now > 0, slots 2..4 all 0)
+        h.span[2] = 0.0f;
+        h.span[3] = 0.0f;
+        h.span[4] = 0.0f;
+        h.span[5] = 0.50f;
+        gather_tracker_inputs(chase, h, FlightArena{}, 1.25f, SituationalAwarenessState{}, out);
+        EXPECT_FLOAT_EQ(out.span_rate, 0.0f);
+    }
 }
 
 TEST(GatherTrackerInputs, TiltAtMidRangeHorizontalPair) {
@@ -276,8 +349,8 @@ TEST(GatherTrackerInputs, TiltAtMidRangeHorizontalPair) {
     // θ = 0 → (sin, cos) = (0, 1)
     EXPECT_NEAR(out.target_tilt_sin, 0.0f, 1e-5f);
     EXPECT_NEAR(out.target_tilt_cos, 1.0f, 1e-5f);
-    // Span ~ 0.3
-    EXPECT_NEAR(out.beacon_pair_span[5], 0.30f, 1e-5f);
+    // Span = 0.30 rad -> log10(0.30 / 0.010) = log10(30)
+    EXPECT_NEAR(out.beacon_pair_span[5], autoc::eval::encode_log_span(0.30f), 1e-5f);
 }
 
 TEST(GatherTrackerInputs, TiltRolledNinetyDegreesRelative) {

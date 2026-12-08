@@ -712,21 +712,19 @@ void gather_tracker_inputs(const AircraftState& chase,
     // 032 PHASE 1 — Derived perceptual features (slots 36..44)
     // ====================================================================
 
-    // (1) beacon_pair_span[6] — copy cached values from history.span.
-    // Span was computed + CEP-gated upstream in projectAndShiftHistory; we
-    // just forward it here. Single computation site avoids divergent gating
-    // semantics between the autoc reference and crrcsim helper paths.
+    // (1) beacon_pair_span[6] — log10-encoded spherical pair separation
+    // (046-t2 / 041 Proposal C). `history.span[]` stays in physical radians
+    // for envelope estimation and telemetry; the NN sees uniform octave
+    // resolution `log10(max(span, 0.010) / 0.010)` with 0.0f when unavailable.
     for (int i = 0; i < 6; ++i) {
-        out.beacon_pair_span[i] = history.span[i];  // raw-ok: NN-byte-format primitive
+        out.beacon_pair_span[i] = autoc::eval::encode_log_span(history.span[i]);  // raw-ok: NN-byte-format primitive
     }
 
-    // (2) span_rate — signed RATE (rad/s, 040 T031) over the NOW↔TM1 lag gap
-    // (100 ms at every cadence; 037 T022 — was a raw one-tick diff). No own
-    // CEP-gate; mechanically derives from history.span. Per spec Q3 + R3 +
-    // data-model.md §3.1: visibility transitions produce signed step
-    // artifacts (acquired-then-lost → negative, lost-then-acquired →
-    // positive). Documented as intentional.
-    out.span_rate = (history.span[5] - history.span[4]) / kNNHistoryRecentGapSec;  // raw-ok: NN-byte-format primitive
+    // (2) span_rate — gated fractional closing rate tanh(d(ln span)/dt / 2.0)
+    // over 200 ms lag (slot 2 -> 5, fallback 100 ms / 50 ms right after lock).
+    // Strictly 0.0f across 0 <-> valid gating transitions (046-t2: eliminates
+    // the +/-27 rad/s fake spikes that drowned valid closing rate by 7.4x).
+    out.span_rate = autoc::eval::encode_log_span_rate(history.span, kNNHistoryLagsMsec);  // raw-ok: NN-byte-format primitive
 
     // (3) target_tilt — (sin θ, cos θ) over the port→starboard bearing line.
     // CEP-gate at "now": if EITHER beacon is untrusted, substitute neutral
