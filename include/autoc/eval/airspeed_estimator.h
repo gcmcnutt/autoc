@@ -58,6 +58,50 @@ inline gp_scalar estimateAirspeedFromWindSnapshot(const gp_vec3& groundVelNedMps
     return std::isfinite(static_cast<double>(spd)) ? spd : static_cast<gp_scalar>(0);
 }
 
+// 046 Phase 5B — Xiao flight-span wind-snapshot latch state machine.
+// Rules (operator 2026-12-09):
+//   - Starts at (0, 0, 0) on arm; resets to (0, 0, 0) ONLY on disarm.
+//   - Snapshots INAV's running horizontal wind estimate ONLY on a
+//     LOITER (NAV_POSHOLD) -> AUTOC=Y rising edge when windValid is true.
+//   - Persists across subsequent autoc spans (disengage does NOT clear it):
+//       * Never engaged from LOITER => snapshot stays (0, 0, 0).
+//       * Span 1 engaged from LOITER => latched; Span 2 from ACRO reuses it.
+//       * Span 3 re-entered from LOITER => refreshes snapshot.
+//   - Pitot is NOT consumed here (diagnostic cross-check only, never NN input).
+struct WindSnapshotLatch {
+    gp_vec3 snapshotNedMps = gp_vec3::Zero();
+    bool preEngagePoshold = false;
+    bool hasLatchedSnapshot = false;
+
+    void onDisarm() {
+        snapshotNedMps = gp_vec3::Zero();
+        preEngagePoshold = false;
+        hasLatchedSnapshot = false;
+    }
+
+    // Call each tick while autoc is NOT engaged.
+    void observeIdle(bool isArmed, bool isPoshold) {
+        if (!isArmed) {
+            onDisarm();
+            return;
+        }
+        preEngagePoshold = isPoshold;
+    }
+
+    // Call once on the autoc engage rising edge. Returns true iff snapshot updated.
+    bool onAutocEngage(bool isPosholdNow, bool windValid,
+                       gp_scalar estWindNorthMps, gp_scalar estWindEastMps) {
+        const bool fromLoiter = preEngagePoshold || isPosholdNow;
+        preEngagePoshold = false;
+        if (fromLoiter && windValid) {
+            snapshotNedMps = sanitizeHorizontalWindSnapshot(estWindNorthMps, estWindEastMps);
+            hasLatchedSnapshot = true;
+            return true;
+        }
+        return false;
+    }
+};
+
 #ifndef ARDUINO
 template <typename Rng>
 inline gp_vec3 drawWindSnapshotErrorNed(

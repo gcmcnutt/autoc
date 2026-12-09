@@ -74,3 +74,45 @@ TEST(AirspeedEstimator, SimWindSnapshotErrorIsBoundedDeterministicAndOptional) {
     EXPECT_NEAR(snapNoisy.y(), -3.0f + e1.y(), 1e-5f);
     EXPECT_FLOAT_EQ(snapNoisy.z(), 0.0f);
 }
+
+TEST(AirspeedEstimator, WindSnapshotLatchLoiterEdgeSemantics) {
+    WindSnapshotLatch latch;
+
+    // 1. Armed in ACRO (no LOITER) -> engage => stays (0, 0, 0).
+    latch.observeIdle(/*isArmed=*/true, /*isPoshold=*/false);
+    EXPECT_FALSE(latch.onAutocEngage(/*isPosholdNow=*/false, /*windValid=*/true, 4.0f, -2.0f));
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.norm(), 0.0f);
+    EXPECT_FALSE(latch.hasLatchedSnapshot);
+
+    // 2. Climb into LOITER -> engage (LOITER->AUTOC=Y edge) => snapshots (4.0, -2.0, 0).
+    latch.observeIdle(/*isArmed=*/true, /*isPoshold=*/true);
+    EXPECT_TRUE(latch.onAutocEngage(/*isPosholdNow=*/true, /*windValid=*/true, 4.0f, -2.0f));
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.x(),  4.0f);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.y(), -2.0f);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.z(),  0.0f);
+    EXPECT_TRUE(latch.hasLatchedSnapshot);
+
+    // 3. Disengage to ACRO, then Span 2 engage from ACRO => REUSES Span 1 snapshot
+    //    even though INAV's running estimator drifted during Span 1 aerobatics!
+    latch.observeIdle(/*isArmed=*/true, /*isPoshold=*/false);
+    EXPECT_FALSE(latch.onAutocEngage(/*isPosholdNow=*/false, /*windValid=*/true, 9.0f, 9.0f));
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.x(),  4.0f);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.y(), -2.0f);
+
+    // 4. Re-enter LOITER before Span 3, then engage => REFRESHES snapshot!
+    latch.observeIdle(/*isArmed=*/true, /*isPoshold=*/true);
+    EXPECT_TRUE(latch.onAutocEngage(/*isPosholdNow=*/false, /*windValid=*/true, -3.5f, 1.5f));
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.x(), -3.5f);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.y(),  1.5f);
+
+    // 5. LOITER->AUTOC edge with windValid=false does NOT clobber existing snapshot.
+    latch.observeIdle(/*isArmed=*/true, /*isPoshold=*/true);
+    EXPECT_FALSE(latch.onAutocEngage(/*isPosholdNow=*/true, /*windValid=*/false, 0.0f, 0.0f));
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.x(), -3.5f);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.y(),  1.5f);
+
+    // 6. Disarm resets snapshot back to (0, 0, 0) for next flight.
+    latch.observeIdle(/*isArmed=*/false, /*isPoshold=*/false);
+    EXPECT_FLOAT_EQ(latch.snapshotNedMps.norm(), 0.0f);
+    EXPECT_FALSE(latch.hasLatchedSnapshot);
+}
