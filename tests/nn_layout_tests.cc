@@ -166,7 +166,7 @@ TEST(NNLayoutV5, CountsAndWeights_046) {
     EXPECT_EQ(TRACKER_NN_OUTPUT_COUNT, 3);
     EXPECT_EQ(NN_WEIGHT_COUNT, 2435);
     EXPECT_EQ(TRACKER_NN_WEIGHT_COUNT, 3107);
-    EXPECT_EQ(kNNHistoryLayoutVersion, 5u);
+    EXPECT_EQ(kNNHistoryLayoutVersion, 6u);
 }
 
 TEST(NNLayoutV5, CraftTailOrderAndHistoryAdjacency_046) {

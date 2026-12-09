@@ -84,8 +84,8 @@ TEST(EnvelopeAccelInputs, SteadyLevelFlightReadsOneG_NotZero_T040a) {
     EXPECT_NEAR(nz_g, -1.0, 1e-5);
 
     // Lateral and longitudinal are quiet in level flight.
-    EXPECT_NEAR(static_cast<double>(in.common.accel_x) * kAccelScale_g, 0.0, 1e-5);
-    EXPECT_NEAR(static_cast<double>(in.common.accel_y) * kAccelScale_g, 0.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(in.common.accel_x) * kAccelXScale_g, 0.0, 1e-5);
+    EXPECT_NEAR(static_cast<double>(in.common.accel_y) * kAccelYScale_g, 0.0, 1e-5);
 }
 
 // ---------------------------------------------------------------------------
@@ -456,12 +456,13 @@ TEST(BoundaryClosureRate, IsInformativeWhereDistanceIsSaturated_P2_2g) {
     const NNInputs out_in = gatherFrom(out_st);
     const NNInputs in_in  = gatherFrom(in_st);
 
-    // Distance says almost nothing here — both are saturated.
-    EXPECT_GT(out_in.common.dist_to_boundary, 0.99f);
-    EXPECT_GT(in_in.common.dist_to_boundary, 0.99f);
-    EXPECT_NEAR(out_in.common.dist_to_boundary, in_in.common.dist_to_boundary, 0.02f);
+    // Proximity warning is quiet/near-zero well inside the arena (exp(-60/25) ≈ 0.09,
+    // exp(-80/25) ≈ 0.04) — both small and close together.
+    EXPECT_LT(out_in.common.dist_to_boundary, 0.12f);
+    EXPECT_LT(in_in.common.dist_to_boundary, 0.12f);
+    EXPECT_NEAR(out_in.common.dist_to_boundary, in_in.common.dist_to_boundary, 0.06f);
 
-    // The rate separates them completely, and with opposite signs.
+    // The rate separates them completely, and with opposite signs (±15/26 = ±0.577).
     EXPECT_GT(out_in.common.boundary_closure_rate, 0.5f);
     EXPECT_LT(in_in.common.boundary_closure_rate, -0.5f);
 }

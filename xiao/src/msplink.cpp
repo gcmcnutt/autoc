@@ -1,5 +1,6 @@
 #include <main.h>
 #include <autoc/eval/aircraft_state.h>
+#include <autoc/eval/airspeed_estimator.h>
 #include <embedded_pathgen_selector.h>
 #include <autoc/eval/sensor_math.h>
 #include <autoc/nn/nn_input_computation.h>
@@ -38,6 +39,9 @@ static float g_tickStepScore = 0.0f;
 // Test origin anchoring (captured at autoc enable; aircraft_state is expressed relative to this origin)
 static gp_vec3 test_origin_offset(0.0f, 0.0f, 0.0f);
 static bool test_origin_set = false;
+// 046 Phase 5B: frozen horizontal wind snapshot (NED, m/s, z=0) captured once
+// at autoc engage so aerobatic pulls never corrupt INAV's wind estimator.
+static gp_vec3 engage_wind_snapshot_ned(0.0f, 0.0f, 0.0f);
 
 // 039 FR-001 / D5 — engage-scoped arena. Resolved in the span-activation
 // path (below) from the codegen template + the engage point, BEFORE
@@ -210,6 +214,7 @@ static void stopAutoc(flightlog::DisengageReason reason, bool requireServoReset)
   msp_staleness_guard.reset();
   test_origin_set = false;
   test_origin_offset = gp_vec3(0.0f, 0.0f, 0.0f);
+  engage_wind_snapshot_ned = gp_vec3(0.0f, 0.0f, 0.0f);
   state.autoc_countdown = 0;
   resetPositionHistory();
   analogWrite(GREEN_PIN, 255);
@@ -881,6 +886,13 @@ void mspUpdateState()
     {
       test_origin_offset = neuVectorToNedMeters(state.autoc_state.pos); // capture absolute INAV position at enable
       test_origin_set = true;
+      if (state.autoc_state.status_flags & AUTOC_STATUS_WIND_VALID) {
+        engage_wind_snapshot_ned = autoc::eval::sanitizeHorizontalWindSnapshot(
+            static_cast<gp_scalar>(state.autoc_state.est_wind_x_cms) * static_cast<gp_scalar>(0.01f),
+            static_cast<gp_scalar>(state.autoc_state.est_wind_y_cms) * static_cast<gp_scalar>(0.01f));
+      } else {
+        engage_wind_snapshot_ned = gp_vec3::Zero();
+      }
 
       // Use cached path selector value from cycle sampling
       int pathIndex = pathSelectorIndex;
@@ -1251,12 +1263,22 @@ void convertMSPStateToAircraftState(AircraftState &aircraftState)
   // Paths now generate at canonical (0,0,0); craft already at virtual (0,0,0) when armed
   // If no new quaternion data, retain previous orientation from aircraft state
 
-  gp_scalar speed_magnitude = velocity.norm();
+  gp_scalar airspeed_est = velocity.norm();
+  if (state.autoc_state_valid) {
+    if ((state.autoc_state.status_flags & AUTOC_STATUS_PITOT_VALID) &&
+        state.autoc_state.pitot_airspeed_cms > 0) {
+      airspeed_est = static_cast<gp_scalar>(state.autoc_state.pitot_airspeed_cms) *
+                     static_cast<gp_scalar>(0.01f);
+    } else {
+      airspeed_est = autoc::eval::estimateAirspeedFromWindSnapshot(
+          velocity, engage_wind_snapshot_ned);
+    }
+  }
 
   aircraftState.setPosition(position_rel);
   aircraftState.setOrientation(orientation);
   aircraftState.setVelocity(velocity);
-  aircraftState.setRelVel(speed_magnitude);
+  aircraftState.setRelVel(airspeed_est);
   aircraftState.setSimTimeMsec(state.asOfMsec);
 
   // Gyro rates from INAV (deci-deg/s → rad/s, with sign correction)

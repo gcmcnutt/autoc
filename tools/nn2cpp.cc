@@ -133,9 +133,12 @@ static void emitScaleSignature(std::stringstream& code) {
         {"kDistToBoundaryScale_m", kDistToBoundaryScale_m},
         {"kTargetDistScale_m",     kTargetDistScale_m},
         {"kClosingRateScale_mps",  kClosingRateScale_mps},
-        {"kGyroScale_radps",       kGyroScale_radps},
-        {"kAccelScale_g",          kAccelScale_g},
-        {"kTimeSinceSeenScale_s",  kTimeSinceSeenScale_s},
+        {"kGyroScale_radps",              kGyroScale_radps},
+        {"kAccelScale_g",                 kAccelScale_g},
+        {"kAccelXScale_g",                kAccelXScale_g},
+        {"kAccelYScale_g",                kAccelYScale_g},
+        {"kBoundaryClosureRateScale_mps", kBoundaryClosureRateScale_mps},
+        {"kTimeSinceSeenScale_s",         kTimeSinceSeenScale_s},
     };
     code << "\n// 041 P2-9 fail-loud INPUT SCALE guard. The input-count assert above catches\n";
     code << "// a LAYOUT change; P2-8 changed input SCALES with the layout untouched, so a\n";

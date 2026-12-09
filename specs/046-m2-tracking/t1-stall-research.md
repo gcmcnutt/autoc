@@ -95,3 +95,54 @@ Gen 277 chase holds the **exact same throttle and airspeed at every range** (`+2
    - Pre-build `TickRuleConfig` + `applyCameraVariation()` once per scenario in `CrrcsimTrackerHelper::initScenario()`.
    - Skip redundant `computeSignal()` / `std::log10()` inside `projectBeacon()` when `skip_emission_gate == true` (`PERFECT` signal mode).
    - Skip unused world-frame camera-pose quaternion math in `CrrcsimTrackerHelper::projectAndShiftHistory()` when `evalData.liteResults == true`.
+
+---
+
+## 5. Follow-Up Finding (`046-t3` Gen 201–206): Wind Sensitivity, Groundspeed `vel`, and Crosswind Crab
+
+Forensic analysis of `autoc-046-t3-m2-perfect` Gen 201–206 (`tracking_by_wind.png`, `0.0–7.9 m/s` realized wind) vs M1 baseline `045-t3` g800:
+
+* **Overall wind slope:** M2 tracking score/step drops **`2.15×`** from `0–2 m/s` to `6+ m/s` (`0.139 → 0.115 → 0.092 → 0.065`; `pctInStreak 11.0% → 4.2%`). For reference, M1 `045-t3` g800 (with full 3D target state) already drops **`1.80×`** across the same bins (`0.85 → 0.80 → 0.53 → 0.47`).
+* **Tick-level split on `046-t3` Gen 201 (`wind ≥ 4.5 m/s`, all 294 scenarios) by instantaneous wind along target track:**
+
+| Regime (`wind ≥ 4.5 m/s`) | `stpPt` | `vis%` | `along` | `lat` | `vT_air` | `vC_air` | `thrCmd` | `crabT` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Tailwind (`w_along > +3 m/s`) | 0.188 | 78.1% | -4.01 m | 11.49 m | 12.49 m/s | 15.15 m/s | +0.654 | 20.3° |
+| Crosswind (`\|w_along\| ≤ 3 m/s`) | 0.149 | 83.7% | -10.45 m | **13.94 m** | 15.68 m/s | 15.67 m/s | +0.585 | **24.8°** |
+| Headwind (`w_along < -3 m/s`) | **0.097** | 91.2% | **-18.74 m** | 12.60 m | **19.20 m/s** | **16.00 m/s** | **+0.515** | 10.0° |
+
+### Root Causes & Future-Work Notes
+
+1. **`vel` Input Is GPS Groundspeed — No Airspeed or Wind-Direction Estimator:**
+   - The `AIRSPEED` (`vel`) NN input (`include/autoc/nn/nn_inputs.h`, `src/nn/evaluator.cc:483`) reads `state.getRelVel() / 13.0`, which is **groundspeed magnitude** (`corr(vel, v_gnd) = 1.000`, `corr(vel, v_air) = 0.648`), matching real-hardware xiao/INAV (no pitot tube).
+   - Chase has **no airspeed sensor, no ground-track course vector, and no wind-direction/wind-speed estimator** mixed into its inputs.
+   - Because M1 target tracks ground-paced paths, it pushes to **`19.2 m/s` airspeed** into strong headwinds (`vT_gnd ≈ 13.9 m/s`). At Gen 201, chase still has `corr(thrCmd, v_gnd) = +0.241` — so when headwind cuts groundspeed, chase eases throttle (`+0.515` vs `+0.654` tailwind), stays near `16.0 m/s` airspeed, and drops back to `along = -18.7 m`.
+2. **Crosswind Crab & Parallax vs Ground-Velocity Scoring Cone:**
+   - By Galilean invariance in steady wind, pure boresight pursuit (`blX0 ≈ 0`) settles behind the target's **air-relative tail** (`-v_T,air`), whereas `computeTrailRabbit()` (`include/autoc/eval/trail_rabbit.h`, `src/eval/tracker_stepper.cc`) aligns the `-3 m` scoring cone with **ground velocity** (`v_T,gnd`).
+   - In `6+ m/s` crosswind the target crabs `20–25°` into the wind, shifting the ground-velocity pocket `20–25°` off the target's air-tail (`lat = rng · sin(25°)`). At `< 8 m` range and `|crab| > 15°`, Gen 201 only holds `-4.1°` signed `blX0` offset (`lat` peaks at `13.94 m`).
+   - In close pursuit without a wind estimator, a vision tracker must infer any needed crab/lead purely from **visual bearing-drift / parallax cues** on the target over its history window.
+3. **Candidate Follow-Ups (Evaluate After `046-t3` Reaches Gen 800):**
+   - Re-measure the headwind/crosswind/tailwind table at Gen 400–800 to see how much of the headwind throttle deficit and parallax-driven crab lead `046-t3` closes on its own.
+   - Evaluate whether real-world-aligned M2 scoring should orient the trailing cone along **target air-relative velocity / fuselage tail** rather than ground velocity.
+   - Evaluate whether a hardware-available **heading-vs-COG (crab) or wind-direction cue** (derivable from INAV GPS velocity vector + AHRS heading, without a pitot) is worth testing if `046-t3` still leaves significant wind performance on the table at convergence.
+
+---
+
+## 6. Overnight `046-t3` Wrap-Up (Stopped Cleanly at Gen 476, 2026-12-09)
+
+`autoc-046-t3-m2-perfect` ran 23h56m to **Gen 476** (`scale = 0.58`, `Best = -16,105.8`, `sigma = 0.115`, `pctInStreak = 8.9%`, `rotRatio = 2.34`, `ctrlEffort = 121,716`, **`0/294` OOB crashes**, `1/294` `HullStrike`) before clean stop for Phase 5B generic fixes:
+
+1. **Speed-Matching & Wind Breakthrough:** By Gen 453, chase learned monotonic throttle-vs-range (`<6 m: +0.225 / 14.5 m/s` → `>35 m: +0.927 / 19.2 m/s`), `corr(spn0, thrCmd) = -0.420`, `corr(dspn, thrCmd) = -0.219`, `corr(tltS, rollCmd) = +0.320`, and flipped the headwind throttle sign (`+0.707` headwind / `18.3 m/s` airspeed > `+0.648` tailwind), narrowing the `0–2 / 6+ m/s` wind gap to **`1.61×`** (`0.134 → 0.083`, beating M1's `1.80×`). Median range fell to **`13.0 m`** (`p10 = 5.9 m`), riding `+2.1 m` below target (clearing wing/nose occlusion to `<0.9%` of ticks).
+2. **Spawn-Inside-Hull Root Cause (`scenario_meta_apply.h:115-129`):**
+   - `computeTrackerChaseSpawnOffsets()` anchored chase only `4.5 m` behind `targetPos0` (`1.5 × FitGoalAlong`) and added `EntryPositionRadiusSigma = 10.0 m` isotropic dither with **no minimum-separation exclusion sphere**.
+   - At Gen 453 (`scale = 0.58`), `5/294` scenarios spawned `< 2.0 m` from target; the **sole crash** (`sc=31`, `HullStrike`, `steps=0`) literally spawned at **`rng0 = 0.65 m`** inside the `1.0 m` `CrashHullRadius` (`sc=47` at `1.39 m` and `sc=228` at `1.31 m` logged 14 more hull ticks at `0.25–0.30 s` = `21%` of all hull ticks).
+   - **Fix (Phase 5B):** Anchor chase further behind target and enforce an explicit minimum-separation push-out (`≥ 5.0 m` from `targetPos0`, behind target) before the arena clamp.
+3. **Input Conditioning Outliers (`input_investment.png` + Flight 2 Blackbox):**
+   - `ACCEL_X` (`sim std = 0.072`, Flight 2 blackbox `std = 0.487 g`, `p95|x| = 1.134 g`) grew the **highest** first-layer weight norm (`1.16–1.30×`) fighting `acZ`'s `÷ 8.0 g` divisor → rescale `acX` (`÷ 2.0 g`).
+   - `ACCEL_Y` (`sim std = 0.018`, only `LOW_STD` slot; Flight 2 blackbox `std = 0.128 g`) — noisy/tiny lateral accel.
+   - `DIST_TO_BOUNDARY` (`dBnd`, `sim mean = 0.983`, `std = 0.037`) pinned near `1.0` → zero-when-safe warning (`exp(-d/25 m)`).
+   - `BOUNDARY_CLOSURE_RATE` (`bClR`, `sim std = 0.776`) `2×` louder than span/gyro/accel_z → rescale (`÷ 26.0 m/s` or `tanh`).
+4. **INAV Wind/Airspeed Estimator Audit (Real Flight 2 Blackbox Check):**
+   - INAV `getAirspeedEstimate()` (`pitotmeter.c:298`) is **pitot-only**.
+   - INAV `wind_estimator.c` (Premerlani 3D fuselage-vs-GPS, `estimatedWind[3]`, `0.98/0.02` LPF) assumes constant airspeed & zero AoA change, with horizontal-only `theta` (`atan2`). On our actual **calm-day** Flight 2 aerobatic blackbox (`flight-20261208`), `wind[2]` (vertical) drifted to **`+2.44 m/s` median / `+6.82 m/s` peak** (nose-up AoA artifact!) and horizontal wind drifted to **`3.64 m/s`** during aerobatics.
+   - Therefore raw INAV `wind_estimator.c` is **cruise/level-turn only** — all-attitude aerobatic airspeed requires either (a) a real **I2C pitot** (native INAV `USE_PITOT`, instant all-attitude dynamic pressure), or (b) a **level-gated horizontal-only** wind estimate (`wind_z = 0`, frozen during aerobatics, subtracted from 3D `nav->vel`).

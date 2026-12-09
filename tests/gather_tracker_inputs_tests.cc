@@ -102,12 +102,12 @@ TEST(GatherTrackerInputs, DistToBoundaryComputedFromArenaAndVelocity) {
     TrackerInputs out{};
     gather_tracker_inputs(chase, history, arena, 1.25f, SituationalAwarenessState{}, out);
 
-    // M11.preA.2: dist_to_boundary is tanh(d / kDistToBoundaryScale_m).
+    // 046 Phase 5B: dist_to_boundary is zero-when-safe exp(-d / kDistToBoundaryScale_m).
     // d_raw ≈ 60 m (wall hit; no floor/ceiling intersection since vz = 0).
-    // tanh(60/20) = tanh(3) ≈ 0.995 — saturated, i.e. far from the boundary.
+    // exp(-60/25) ≈ 0.0907 — quiet/near-zero when safely far from the boundary.
     EXPECT_NEAR(out.common.dist_to_boundary,
-                std::tanh(60.0f / kDistToBoundaryScale_m), 1e-4f);
-    EXPECT_GT(out.common.dist_to_boundary, 0.99f);
+                std::exp(-60.0f / kDistToBoundaryScale_m), 1e-4f);
+    EXPECT_LT(out.common.dist_to_boundary, 0.12f);
 }
 
 TEST(GatherTrackerInputs, DistToBoundaryWithDescendingVelocityHitsFloor) {
@@ -134,12 +134,11 @@ TEST(GatherTrackerInputs, DistToBoundaryWithDescendingVelocityHitsFloor) {
     gather_tracker_inputs(chase, history, arena, 1.25f, SituationalAwarenessState{}, out);
 
     // The MINIMUM over wall/deck/ceiling is taken, and it is the deck: 37.5 m.
+    // Higher proximity warning than the wall at 100 m (exp(-100/25) = 0.0183).
     EXPECT_NEAR(out.common.dist_to_boundary,
-                std::tanh(37.5f / kDistToBoundaryScale_m), 1e-3f);
-    // Distinguishable from the wall's 100 m, which would read 0.99999 — the
-    // assertion that the MINIMUM was taken, not merely that something was.
-    EXPECT_LT(out.common.dist_to_boundary,
-              std::tanh(100.0f / kDistToBoundaryScale_m) - 0.01f);
+                std::exp(-37.5f / kDistToBoundaryScale_m), 1e-3f);
+    EXPECT_GT(out.common.dist_to_boundary,
+              std::exp(-100.0f / kDistToBoundaryScale_m) + 0.15f);
 }
 
 // 030 M11.preA.2 — soft-sat shape exercised in the gradient region. Place
@@ -162,8 +161,8 @@ TEST(GatherTrackerInputs, DistToBoundarySoftSatShapeNearWall) {
     gather_tracker_inputs(chase, history, arena, 1.25f, SituationalAwarenessState{}, out);
 
     EXPECT_NEAR(out.common.dist_to_boundary,
-                std::tanh(10.0f / kDistToBoundaryScale_m), 1e-3f);
-    EXPECT_NEAR(out.common.dist_to_boundary, 0.4621f, 1e-3f);
+                std::exp(-10.0f / kDistToBoundaryScale_m), 1e-3f);
+    EXPECT_NEAR(out.common.dist_to_boundary, 0.6703f, 1e-3f);
 }
 
 // reinterpret_cast<float*>(&trackerInputs) is the path nn_forward uses;

@@ -43,6 +43,9 @@ TEST(InputScaling, NoScaleIsZeroOrNegative) {
     EXPECT_GT(kClosingRateScale_mps,0.0f);
     EXPECT_GT(kGyroScale_radps,     0.0f);
     EXPECT_GT(kAccelScale_g,        0.0f);
+    EXPECT_GT(kAccelXScale_g,       0.0f);
+    EXPECT_GT(kAccelYScale_g,       0.0f);
+    EXPECT_GT(kBoundaryClosureRateScale_mps, 0.0f);
 }
 
 }  // namespace

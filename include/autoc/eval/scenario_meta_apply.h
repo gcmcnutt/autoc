@@ -87,11 +87,19 @@ inline void applyVariationScale(ScenarioMetadata& meta, gp_scalar scale,
     meta.entryAltOffset = altScaled;
 }
 
-// 046 FR-005b — Target-anchored, arena-clamped chase spawn offsets (NED meters).
-// Anchors nominal chase launch `1.5 * effectiveTrail_m` BEHIND target's initial
-// position along its initial velocity direction (falling back to +X North when
-// target speed < 0.5 m/s, matching CRRCSim's due-South -X launch convention), then
-// adds chase's own independent entry dither and clamps inside computeEntrySafeBounds.
+// 046 FR-005b / Phase 5B — Target-anchored, behind-guarded, arena-clamped chase
+// spawn offsets (NED meters).
+// Anchors nominal chase launch `2.5 * effectiveTrail_m` (7.5 m at -3 m goal)
+// BEHIND target's initial position along its initial velocity direction
+// (falling back to +X North when target speed < 0.5 m/s, matching CRRCSim's
+// due-South -X launch convention), adds chase's independent entry dither, then
+// enforces two physical separation guards before clamping inside
+// computeEntrySafeBounds:
+//   1. Behind-target plane: projection along `behindDir` >= kMinBehindM (2.0 m)
+//      so chase generally spawns behind the target's dithered entry.
+//   2. 3D exclusion sphere: ||spawn - targetPos0|| >= minSeparation_m (5.0 m,
+//      5x CrashHullRadius) pushed along `behindDir`, eliminating unavoidable
+//      tick-1/tick-5 spawn-inside-hull deaths (046-t3 sc=31 spawned at 0.65 m).
 struct ChaseSpawnOffsetsNed {
     double north_m;  // raw-ok: host/FDM NED meters matching ScenarioMetadata::entry*Offset
     double east_m;   // raw-ok: host/FDM NED meters matching ScenarioMetadata::entry*Offset
@@ -105,18 +113,52 @@ inline ChaseSpawnOffsetsNed computeTrackerChaseSpawnOffsets(
     double chaseNorthOffset_m,  // raw-ok: ScenarioMetadata entry offset (m)
     double chaseEastOffset_m,   // raw-ok: ScenarioMetadata entry offset (m)
     double chaseAltOffset_m,    // raw-ok: ScenarioMetadata entry offset (m)
-    const FlightArena& arena) {
+    const FlightArena& arena,
+    double minSeparation_m = 5.0) {  // raw-ok: SI meters
     // Behind unit vector = -vel_unit (fallback +X North for due-South launch).
     gp_vec3 behindDir(static_cast<gp_scalar>(1.0), static_cast<gp_scalar>(0.0), static_cast<gp_scalar>(0.0));
     const gp_scalar vNorm = targetVel0.norm();
     if (vNorm >= static_cast<gp_scalar>(0.5)) {
         behindDir = -targetVel0 / vNorm;
     }
-    const gp_vec3 anchor = targetPos0 + behindDir * (static_cast<gp_scalar>(1.5) * effectiveTrail_m);
+    const gp_vec3 anchor = targetPos0 + behindDir * (static_cast<gp_scalar>(2.5) * effectiveTrail_m);
 
     double north = static_cast<double>(anchor.x()) + chaseNorthOffset_m;  // raw-ok: SI meters
     double east  = static_cast<double>(anchor.y()) + chaseEastOffset_m;   // raw-ok: SI meters
     double alt   = static_cast<double>(anchor.z()) + chaseAltOffset_m;    // raw-ok: SI meters
+
+    // Guard 1: keep chase behind the target's entry plane (at least 2.0 m behind).
+    constexpr double kMinBehindM = 2.0;  // raw-ok: SI meters
+    const double bx = static_cast<double>(behindDir.x());  // raw-ok: unit vector
+    const double by = static_cast<double>(behindDir.y());  // raw-ok: unit vector
+    const double bz = static_cast<double>(behindDir.z());  // raw-ok: unit vector
+    double rx = north - static_cast<double>(targetPos0.x());  // raw-ok: SI meters
+    double ry = east  - static_cast<double>(targetPos0.y());  // raw-ok: SI meters
+    double rz = alt   - static_cast<double>(targetPos0.z());  // raw-ok: SI meters
+    const double behindProj = rx * bx + ry * by + rz * bz;    // raw-ok: SI meters
+    if (behindProj < kMinBehindM) {
+        const double push = kMinBehindM - behindProj;          // raw-ok: SI meters
+        north += push * bx;
+        east  += push * by;
+        alt   += push * bz;
+        rx = north - static_cast<double>(targetPos0.x());
+        ry = east  - static_cast<double>(targetPos0.y());
+        rz = alt   - static_cast<double>(targetPos0.z());
+    }
+
+    // Guard 2: 3D minimum separation from targetPos0 (prevents spawn-inside-hull).
+    const double sepSq = rx * rx + ry * ry + rz * rz;  // raw-ok: SI m^2
+    if (sepSq < minSeparation_m * minSeparation_m) {
+        // Decompose into along-behindDir and perpendicular components; increase
+        // behindDir component so total 3D distance == minSeparation_m.
+        const double bNow = rx * bx + ry * by + rz * bz;  // raw-ok: SI meters
+        const double perpSq = std::max(0.0, sepSq - bNow * bNow);  // raw-ok: SI m^2
+        const double bNeed = std::sqrt(std::max(0.0, minSeparation_m * minSeparation_m - perpSq));  // raw-ok: SI meters
+        const double push = bNeed - bNow;  // raw-ok: SI meters
+        north += push * bx;
+        east  += push * by;
+        alt   += push * bz;
+    }
 
     const EntrySafeBounds bounds = computeEntrySafeBounds(arena);
     const double horizDist = std::sqrt(north * north + east * east);      // raw-ok: SI meters

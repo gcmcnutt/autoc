@@ -253,6 +253,8 @@ if(ENABLE_AUTOC_TESTS)
 
   add_executable(tracker_plumbing_parity_tests tests/tracker_plumbing_parity_tests.cc)
   target_link_libraries(tracker_plumbing_parity_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_executable(airspeed_estimator_tests tests/airspeed_estimator_tests.cc)
+  target_link_libraries(airspeed_estimator_tests GTest::gtest GTest::gtest_main autoc_common)
 
   add_executable(signal_model_tests tests/signal_model_tests.cc)
   target_link_libraries(signal_model_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -429,6 +431,7 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME source_dmp_s3_integration_tests COMMAND source_dmp_s3_integration_tests)
   add_test(NAME beacon_projection_tests COMMAND beacon_projection_tests)
   add_test(NAME tracker_plumbing_parity_tests COMMAND tracker_plumbing_parity_tests)
+  add_test(NAME airspeed_estimator_tests COMMAND airspeed_estimator_tests)
   add_test(NAME signal_model_tests COMMAND signal_model_tests)
   add_test(NAME acquisition_state_tests COMMAND acquisition_state_tests)
   add_test(NAME contract_tracker_config_tests COMMAND contract_tracker_config_tests)
@@ -493,6 +496,7 @@ if(ENABLE_AUTOC_TESTS)
             source_dmp_loading_tests source_dmp_s3_integration_tests
             beacon_projection_tests
             tracker_plumbing_parity_tests
+            airspeed_estimator_tests
             signal_model_tests
             acquisition_state_tests
             contract_tracker_config_tests
@@ -571,6 +575,7 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND source_dmp_s3_integration_tests --gtest_brief=1
     COMMAND beacon_projection_tests --gtest_brief=1
     COMMAND tracker_plumbing_parity_tests --gtest_brief=1
+    COMMAND airspeed_estimator_tests --gtest_brief=1
     COMMAND signal_model_tests --gtest_brief=1
     COMMAND acquisition_state_tests --gtest_brief=1
     COMMAND contract_tracker_config_tests --gtest_brief=1

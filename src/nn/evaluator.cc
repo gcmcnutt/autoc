@@ -511,17 +511,18 @@ static void writeCraftCommonInputs(const AircraftState& state,
         out.accel_z_tm1 = static_cast<float>(c1.accelZ_g) / kAccelScale_g;        // raw-ok: NN-byte-format slot write
     }
 
-    // Body-frame specific force, g → NN units.
+    // Body-frame specific force, g → NN units (046 Phase 5B per-axis scales:
+    // acX ÷ 2 g, acY ÷ 1 g for knife-edge, acZ ÷ 8 g for high-G load axis).
     {
         const gp_vec3 sf = state.getSpecificForceG();
-        out.accel_x = static_cast<float>(sf.x()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
-        out.accel_y = static_cast<float>(sf.y()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
-        out.accel_z = static_cast<float>(sf.z()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
+        out.accel_x = static_cast<float>(sf.x()) / kAccelXScale_g;  // raw-ok: NN-byte-format slot write
+        out.accel_y = static_cast<float>(sf.y()) / kAccelYScale_g;  // raw-ok: NN-byte-format slot write
+        out.accel_z = static_cast<float>(sf.z()) / kAccelScale_g;   // raw-ok: NN-byte-format slot write
     }
 
-    // Outward radial closure on the wall, m/s → cruise-normalized.
+    // Outward radial closure on the wall, m/s → 2x-cruise-normalized (26 m/s).
     out.boundary_closure_rate =                                    // raw-ok: NN-byte-format slot write
-        static_cast<float>(state.getBoundaryClosureRate()) / kCruiseSpeed_mps;
+        static_cast<float>(state.getBoundaryClosureRate()) / kBoundaryClosureRateScale_mps;
 
     // ⚠️ The two arena-derived slots below are the ONE place the gather still
     // computes rather than copies, and it is justified differently: they are
@@ -533,7 +534,7 @@ static void writeCraftCommonInputs(const AircraftState& state,
         const float dist_raw = static_cast<float>(   // raw-ok: NN-byte-format primitive
             autoc::eval::distanceToBoundary(state.getPosition(),
                                             state.getVelocity(), arena));
-        out.dist_to_boundary = std::tanh(dist_raw / kDistToBoundaryScale_m);  // raw-ok: NN-byte-format slot write
+        out.dist_to_boundary = std::exp(-dist_raw / kDistToBoundaryScale_m);  // raw-ok: NN-byte-format slot write
     }
     {
         const gp_vec3 inward = autoc::eval::inwardBodyDirection(

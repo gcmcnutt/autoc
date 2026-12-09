@@ -261,7 +261,7 @@ struct msp_attitude_t {
 // (replaces the broken 32-bit truncated packBoxModeFlags where BOXFAILSAFE sat
 // at bit 33 and was silently truncated off the wire). Must match ~/inav
 // src/main/fc/fc_msp.c and xiao/include/flight_log_format.h.
-#define MSP_AUTOC_STATE_VERSION           2
+#define MSP_AUTOC_STATE_VERSION           3
 #define AUTOC_STATUS_ARMED                (1UL << 0)
 #define AUTOC_STATUS_FAILSAFE_ACTIVE      (1UL << 1)
 #define AUTOC_STATUS_ANGLE_MODE           (1UL << 2)
@@ -275,6 +275,8 @@ struct msp_attitude_t {
 #define AUTOC_STATUS_NAV_RTH              (1UL << 10)
 #define AUTOC_STATUS_NAV_POSHOLD          (1UL << 11)
 #define AUTOC_STATUS_NAV_ALTHOLD          (1UL << 12)
+#define AUTOC_STATUS_WIND_VALID           (1UL << 13)  // 046 Phase 5B: INAV horizontal wind estimate valid
+#define AUTOC_STATUS_PITOT_VALID          (1UL << 14)  // 046 Phase 5B: INAV I2C pitot sensor healthy
 #define AUTOC_STATUS_FAILSAFE_PHASE_SHIFT 16U
 #define AUTOC_STATUS_FAILSAFE_PHASE_MASK  (0x0FUL << AUTOC_STATUS_FAILSAFE_PHASE_SHIFT)
 #define AUTOC_STATUS_IWDG_RESET           (1UL << 24)  // reserved (0 while INAV IWDG / L9 is deferred)
@@ -299,13 +301,17 @@ struct msp_autoc_state_t {
                     // FRD = (+x, -y, -z). Bench-proven 2026-08-22 on
                     // MAMBAF722_2022A, three static attitudes — see
                     // COORDINATE_CONVENTIONS.md "MEASURED ON THE WIRE".
-  // 045 F-01 v2 trailer (+4 B → 68 B total, 4-byte aligned): grows payload past
-  // v1's 64 B so an un-upgraded INAV build fails loud on payload length + version.
-  uint8_t layout_version;   // must equal MSP_AUTOC_STATE_VERSION (2)
-  uint8_t gps_numsat;       // GPS satellite count (diagnostic)
-  uint16_t reserved;        // 0
+  // 046 Phase 5B v3 trailer (76 B total, 4-byte aligned): grows payload past
+  // v2's 68 B so un-upgraded INAV builds fail loud on length + version.
+  uint8_t layout_version;     // must equal MSP_AUTOC_STATE_VERSION (3)
+  uint8_t gps_numsat;         // GPS satellite count (diagnostic)
+  uint16_t reserved;          // 0
+  int16_t est_wind_x_cms;     // horizontal wind North (cm/s, airmass vel; snapshotted at engage)
+  int16_t est_wind_y_cms;     // horizontal wind East  (cm/s, airmass vel; snapshotted at engage)
+  uint16_t pitot_airspeed_cms; // I2C pitot airspeed (cm/s) when AUTOC_STATUS_PITOT_VALID, else 0
+  uint16_t reserved2;         // 0
 } __attribute__ ((packed));
-static_assert(sizeof(msp_autoc_state_t) == 68, "msp_autoc_state_t wire size must be 68 B");
+static_assert(sizeof(msp_autoc_state_t) == 76, "msp_autoc_state_t wire size must be 76 B");
 
 // MSP_ALTITUDE reply
 struct msp_altitude_t {

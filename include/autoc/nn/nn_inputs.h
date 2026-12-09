@@ -26,7 +26,14 @@
 // (greenfield, no backward compat per project policy). data.dat byte format
 // unchanged.
 constexpr float kCruiseSpeed_mps = 13.0f;
-constexpr float kDistToBoundaryScale_m = 20.0f;
+// 046 Phase 5B: zero-when-safe exponential boundary proximity warning
+// exp(-d / kDistToBoundaryScale_m) ∈ (0, 1] (0 = safe/far, 0.37 @ 25 m,
+// 0.67 @ 10 m, 0.82 @ 5 m, 1.0 @ wall), replacing tanh(d/20) which sat pinned
+// at 0.996 DC bias (std 0.037) across 95% of the 70 m arena.
+constexpr float kDistToBoundaryScale_m = 25.0f;
+// 046 Phase 5B: boundary closure rate normalized by 2x cruise (26 m/s) so its
+// std (~0.39) sits beside span/gyro/accel_z instead of 2x louder (0.78).
+constexpr float kBoundaryClosureRateScale_mps = 26.0f;
 
 // ============================================================================
 // 041 P2-8 (2026-08-20) — FINISH THE JOB 030 STARTED. Scale the four remaining
@@ -82,6 +89,12 @@ constexpr float kGyroScale_radps      = 6.0f;
 // without saturating the unit. A scale of 1 g would put every manoeuvre deep in
 // tanh saturation and destroy exactly the resolution the load axis needs.
 constexpr float kAccelScale_g = 8.0f;
+// 046 Phase 5B: dedicated longitudinal/lateral accel scales (Flight 2 blackbox
+// acX p95|x| = 1.13 g, std = 0.49 g; knife-edge acY = ±1.0 g, std = 0.13 g).
+// Keeps kAccelScale_g = 8.0 g for acZ (load axis, matches AccelScaleG .ini key
+// and g_load.py) while lifting acX/acY out of the 8 g basement.
+constexpr float kAccelXScale_g = 2.0f;
+constexpr float kAccelYScale_g = 1.0f;
 
 // 038 P0-D FR-P0H (A) — time-since-seen normalization. Blind-tick count × dt
 // (seconds) fed through tanh(t / kTimeSinceSeenScale_s): 1 s → 0.46, 2 s →
@@ -125,7 +138,10 @@ constexpr float kNNHistoryRecentGapSec =
 //   v5 = 046: − SPECIFIC_ENERGY − SCORE_GRAD_X/Y/Z from CraftCommonInputs
 //        (28→24 common; 49 M1 / 70 M2 inputs) and retired M2 aux predictor
 //        head (7→3 outputs)
-constexpr uint32_t kNNHistoryLayoutVersion = 5;
+//   v6 = 046 Phase 5B: slot #50 AIRSPEED = frozen-wind-snapshot estimated
+//        airspeed (not groundspeed), acX ÷ 2.0 g, acY ÷ 1.0 g,
+//        bClR ÷ 26.0 m/s, dBnd = exp(-d / 25 m) zero-when-safe proximity
+constexpr uint32_t kNNHistoryLayoutVersion = 6;
 
 // 044 FR-001 — craft-sensor HISTORY lags, oldest first, ending at now. ONE
 // definition: the ring depth (aircraft_state.h), the gather and the slot names
@@ -188,15 +204,15 @@ struct CraftCommonInputs {  // raw-ok: NN-byte-format struct, all members fp32 b
     // kinematic acceleration, which would put a constant ~1 g offset in the most
     // load-relevant axis. autoc/eval/specific_force.h is the one definition,
     // shared with dmp-dump so reader and input cannot disagree.
-    float accel_x;           // raw-ok: NN-byte-format buffer — longitudinal
-    float accel_y;           // raw-ok: NN-byte-format buffer — lateral
+    float accel_x;           // raw-ok: NN-byte-format buffer — longitudinal ÷ kAccelXScale_g (2.0 g)
+    float accel_y;           // raw-ok: NN-byte-format buffer — lateral ÷ kAccelYScale_g (1.0 g, knife-edge)
     float accel_z_tm2;       // raw-ok: NN-byte-format buffer — 100 ms ago (044)
     float accel_z_tm1;       // raw-ok: NN-byte-format buffer — 50 ms ago (044)
-    float accel_z;           // raw-ok: NN-byte-format buffer — normal, the load axis
+    float accel_z;           // raw-ok: NN-byte-format buffer — normal ÷ kAccelScale_g (8.0 g), the load axis
     // Outward radial velocity (p·v)/‖p‖ over the horizontal radius, normalized
-    // by kCruiseSpeed_mps. POSITIVE = closing on the wall.
-    float boundary_closure_rate;  // raw-ok: NN-byte-format buffer — (p̂·v)/kCruiseSpeed_mps, + = outward
-    float dist_to_boundary;  // raw-ok: NN-byte-format buffer — tanh(d/kDistToBoundaryScale_m), [0,1), along-velocity ray
+    // by kBoundaryClosureRateScale_mps (26 m/s). POSITIVE = closing on the wall.
+    float boundary_closure_rate;  // raw-ok: NN-byte-format buffer — (p̂·v)/kBoundaryClosureRateScale_mps, + = outward
+    float dist_to_boundary;  // raw-ok: NN-byte-format buffer — exp(-d/kDistToBoundaryScale_m), (0,1], 0=safe 1=wall
     float inward_body_x;     // raw-ok: NN-byte-format buffer — chase_quat.conjugate()*normalize(center-pos), body frame
     float inward_body_y;     // raw-ok: NN-byte-format buffer
     float inward_body_z;     // raw-ok: NN-byte-format buffer

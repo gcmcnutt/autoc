@@ -57,28 +57,45 @@ TEST(TrackerPlumbingParity, TargetAnchoredChaseSpawnSignMagnitudeAndClamp) {
     arena.ceiling_agl_m = 105.0f;
 
     // Case 1: Target at (10, -5, 2) flying due South (-X) at 12 m/s, zero dither.
-    // Behind = +X North by 1.5 * 3.0 = +4.5 m -> anchor (14.5, -5.0, 2.0).
+    // Behind = +X North by 2.5 * 3.0 = +7.5 m -> anchor (17.5, -5.0, 2.0).
     {
         const auto s = computeTrackerChaseSpawnOffsets(
             gp_vec3(10.0f, -5.0f, 2.0f), gp_vec3(-12.0f, 0.0f, 0.0f),
             3.0f, 0.0, 0.0, 0.0, arena);
-        EXPECT_NEAR(s.north_m, 14.5, 1e-5);
+        EXPECT_NEAR(s.north_m, 17.5, 1e-5);
         EXPECT_NEAR(s.east_m,  -5.0, 1e-5);
         EXPECT_NEAR(s.alt_m,    2.0, 1e-5);
     }
 
-    // Case 2: Target flying East (+Y) at 10 m/s -> behind is West (-Y) by 4.5 m,
+    // Case 2: Target flying East (+Y) at 10 m/s -> behind is West (-Y) by 7.5 m,
     // plus chase independent dither (+2 N, -3 E, +1 D).
     {
         const auto s = computeTrackerChaseSpawnOffsets(
             gp_vec3(0.0f, 0.0f, 0.0f), gp_vec3(0.0f, 10.0f, 0.0f),
             3.0f, 2.0, -3.0, 1.0, arena);
-        EXPECT_NEAR(s.north_m,  2.0, 1e-5);
-        EXPECT_NEAR(s.east_m,  -7.5, 1e-5);
-        EXPECT_NEAR(s.alt_m,    1.0, 1e-5);
+        EXPECT_NEAR(s.north_m,   2.0, 1e-5);
+        EXPECT_NEAR(s.east_m,  -10.5, 1e-5);
+        EXPECT_NEAR(s.alt_m,     1.0, 1e-5);
     }
 
-    // Case 3: Extreme target + extreme chase dither must clamp strictly inside
+    // Case 3: Forward dither that would place chase on top of or ahead of target
+    // (046-t3 sc=31 spawned at 0.65 m inside the 1 m hull!) MUST be pushed behind
+    // target and >= 5.0 m away in 3D.
+    {
+        // Target flying South (-X); behindDir = +X. Anchor is +7.5 m N.
+        // Forward dither of -8.0 m N would land at -0.5 m (ahead of target, 0.5 m sep).
+        const auto s = computeTrackerChaseSpawnOffsets(
+            gp_vec3(0.0f, 0.0f, 0.0f), gp_vec3(-12.0f, 0.0f, 0.0f),
+            3.0f, -8.0, 0.3, 0.2, arena);
+        EXPECT_GE(s.north_m, 2.0 - 1e-5);  // strictly behind target plane
+        const double dist3d = std::sqrt(s.north_m * s.north_m + s.east_m * s.east_m + s.alt_m * s.alt_m);
+        EXPECT_GE(dist3d, 5.0 - 1e-5);
+        // Lateral + vertical dither preserved while pushing behind along +X.
+        EXPECT_NEAR(s.east_m, 0.3, 1e-5);
+        EXPECT_NEAR(s.alt_m,  0.2, 1e-5);
+    }
+
+    // Case 4: Extreme target + extreme chase dither must clamp strictly inside
     // computeEntrySafeBounds(arena) (maxRadius = 55 m, alt in [-40, +20] m NED).
     {
         const auto bounds = computeEntrySafeBounds(arena);
