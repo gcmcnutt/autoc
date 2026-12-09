@@ -673,6 +673,10 @@ void msplinkSetup()
   {
     state.command_buffer.channel[i] = MSP_DEFAULT_CHANNEL_VALUE;
   }
+  // Safe non-neutral defaults: throttle off (CH3=1000) and NAV POSHOLD/RTH OFF
+  // (CH8=1000; 1500 sits inside POSHOLD 1300-1700 under msp_override_channels=175).
+  state.command_buffer.channel[2] = safety::StopFrameSender::kMotorOffPwm;
+  state.command_buffer.channel[7] = 1000;
 
   // No ticker — single 20Hz loop in controllerUpdate() handles sends
   pipelineStats.reset();
@@ -1113,6 +1117,7 @@ void mspSetControls()
       state.command_buffer.channel[2] = safety::StopFrameSender::kMotorOffPwm;
       state.command_buffer.channel[3] = safety::StopFrameSender::kNeutralPwm;
       state.command_buffer.channel[5] = safety::StopFrameSender::kNeutralPwm;
+      state.command_buffer.channel[7] = 1000;  // CH8/AUX4: POSHOLD/RTH OFF during stop frames
       msp.send(MSP_SET_RAW_RC, &state.command_buffer, sizeof(state.command_buffer));
     }
     return;
@@ -1232,18 +1237,15 @@ static void performMspSendLocked()
   // "self-level". There is no attitude reference and no recovery beyond the
   // envelope — upset recovery stays the policy's (and the pilot's) job.
   //
-  // msp_override_channels bitmask must include bit 5 (CLI: set
-  // msp_override_channels = 47). ⚠️ Corrected 2026-11-12 (045 research R8):
-  // MANUAL is on RC6 (`aux 2 12 1 900 1200`), the channel this override HOLDS,
-  // so MANUAL is NOT available while autoc is engaged (intended: the companion
-  // forces ACRO). `aux 4` on RC8 is NAV RTH / POSHOLD, which needs a valid nav
-  // estimate. The pilot escape is RC9 override off (`aux 6 50 4`): INAV stops
+  // msp_override_channels bitmask must include bits 0..3, 5, and 7 (CLI: set
+  // msp_override_channels = 175 = 47 + 128). ⚠️ Corrected 2026-11-12 (045 research
+  // R8) & extended 2026-12-09 (046 Phase 5B): MANUAL is on RC6 (`aux 2 12 1 900
+  // 1200`) and NAV POSHOLD/RTH is on RC8 (`aux 4/5`), BOTH held by this override
+  // during autoc so the companion forces pure ACRO even when engaged directly from
+  // LOITER. The sole pilot escape is RC9 override off (`aux 6 50 4`): INAV stops
   // merging these channels within ~1 RX frame (rx/rx.c, rx/msp_override.c), and
-  // the pilot's own RC6 mode switch (MANUAL / ANGLE / ACRO) applies again.
-  // 046 Phase 5B: also hold CH8 (index 7, AUX4 = POSHOLD/RTH) at 1000 (OFF)
-  // with `msp_override_channels = 175` (47 + 128) so engaging AUTOC=Y directly
-  // from LOITER drops INAV cleanly into ACRO, and flipping RC9 override off
-  // returns control straight to LOITER or ACRO.
+  // the pilot's own RC6/RC8 switches (MANUAL / ANGLE / ACRO / POSHOLD / RTH) apply
+  // immediately.
   state.command_buffer.channel[5] = 1500;
   state.command_buffer.channel[7] = 1000;
   msp.send(MSP_SET_RAW_RC, &state.command_buffer, sizeof(state.command_buffer));

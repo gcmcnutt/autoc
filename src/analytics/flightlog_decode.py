@@ -416,9 +416,15 @@ def report(header, spans, events, warnings, flight_states, out=sys.stderr):
     # exactly as the policy consumed them -- NOT physical. Reading one as
     # physical is the bug that made the renderer draw every chase vector 26x too
     # short (041, 2026-08-22). pos/vel/rabbit ARE physical (m, m/s).
-    p("  NOTE: NN input columns are POST-SCALE NN units, not physical -- "
-      "dist = m/26, gyro = rad/s/6, accel = g/8, airspeed & bClR = m/s/13, "
-      "closing_rate = m/s/16. pos/vel/rabbit ARE physical.")
+    if header["format_version"] >= 8:
+        p("  NOTE: NN input columns are POST-SCALE NN units (Layout v6), not physical -- "
+          "dist = m/26, gyro = rad/s/6, acX = g/2, acY = g/1, acZ = g/8, "
+          "airspeed = m/s/13, bClR = m/s/26, dBnd = exp(-d/25), closing_rate = m/s/16. "
+          "pos/vel/rabbit/wind_snap ARE physical.")
+    else:
+        p("  NOTE: NN input columns are POST-SCALE NN units, not physical -- "
+          "dist = m/26, gyro = rad/s/6, accel = g/8, airspeed & bClR = m/s/13, "
+          "closing_rate = m/s/16. pos/vel/rabbit ARE physical.")
     p(f"  totals: {len(spans)} spans, {sum(len(s['ticks']) for s in spans)} ticks, "
       f"{total_gaps} gaps, {len(flight_states)} flight-state breadcrumbs")
 
