@@ -28,7 +28,7 @@ import zlib
 # inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord. v5 (the
 # 043 flights) is still read from the frozen description below. Anything else is
 # refused (Constitution V).
-SUPPORTED_VERSIONS = (5, 6, 7)
+SUPPORTED_VERSIONS = (5, 6, 7, 8)
 MAGIC = 0x314C4641  # "AFL1" little-endian
 SLOT_NAME_LEN = 24   # v6/v7 header slot-name field (kNNSlotNameLen, include/autoc/nn/nn_inputs.h)
 
@@ -70,7 +70,8 @@ V5_INPUT_NAMES = (
 V5_NUM_OUTPUTS = 3
 
 # Fixed-width records (independent of the layout).
-ENGAGE_HDR = struct.Struct("<BIH3fffh")       # 29 B
+ENGAGE_HDR = struct.Struct("<BIH3fffh")       # 29 B (v5-v7)
+ENGAGE_HDR_V8 = struct.Struct("<BIH3fffh2fB") # 38 B (v8: + wind_snapshot_ned[2], wind_snapshot_flags)
 EVENT_REC = struct.Struct("<BIBI")            # 10 B
 SUMMARY_REC = struct.Struct("<BIH5I13I3I2II")  # 103 B
 FLIGHT_REC = struct.Struct("<BI3h3h4h")       # 25 B armed-not-engaged breadcrumb
@@ -94,7 +95,8 @@ class Layout:
         self.file_size = self.prefix_size + self.file_tail.size
         v7_tail = "II" if version >= 7 else ""
         self.tick = struct.Struct(f"<BIH{self.n_in}h{self.n_out}h3h3h3hBb3HBh{v7_tail}")
-        self.record_size = {T_FILE: self.file_size, T_ENGAGE: ENGAGE_HDR.size, T_TICK: self.tick.size,
+        self.engage_hdr = ENGAGE_HDR_V8 if version >= 8 else ENGAGE_HDR
+        self.record_size = {T_FILE: self.file_size, T_ENGAGE: self.engage_hdr.size, T_TICK: self.tick.size,
                             T_EVENT: EVENT_REC.size, T_SUMMARY: SUMMARY_REC.size, T_FLIGHT: FLIGHT_REC.size}
         self.columns = [n.lower() for n in self.names]
 
@@ -242,15 +244,20 @@ def decode(blob):
         elif t == T_ENGAGE:
             if header is None:
                 fail("EngageHeader before FileHeader — stream corrupt")
-            f = ENGAGE_HDR.unpack(raw)
+            f = layout.engage_hdr.unpack(raw)
+            eng = {
+                "engage_timestamp_ms": f[1],
+                "span_id": f[2],
+                "origin_n": f[3], "origin_e": f[4], "origin_d": f[5],
+                "floor_z_ned": f[6], "ceiling_z_ned": f[7],
+                "path_index": f[8],
+            }
+            if layout.version >= 8:
+                eng["wind_snap_n"] = f[9]
+                eng["wind_snap_e"] = f[10]
+                eng["wind_snap_flags"] = f[11]
             current = {
-                "engage": {
-                    "engage_timestamp_ms": f[1],
-                    "span_id": f[2],
-                    "origin_n": f[3], "origin_e": f[4], "origin_d": f[5],
-                    "floor_z_ned": f[6], "ceiling_z_ned": f[7],
-                    "path_index": f[8],
-                },
+                "engage": eng,
                 "ticks": [],
                 "summary": None,
             }
@@ -274,8 +281,16 @@ def decode(blob):
             row = {"timestamp_ms": ts, "tick_counter": counter}
             if current is not None:
                 row["span_id"] = current["engage"]["span_id"]
+                if layout.version >= 8:
+                    row["wind_snap_n"] = current["engage"].get("wind_snap_n", 0.0)
+                    row["wind_snap_e"] = current["engage"].get("wind_snap_e", 0.0)
+                    row["wind_snap_flags"] = current["engage"].get("wind_snap_flags", 0)
             else:
                 row["span_id"] = -1
+                if layout.version >= 8:
+                    row["wind_snap_n"] = 0.0
+                    row["wind_snap_e"] = 0.0
+                    row["wind_snap_flags"] = 0
                 warnings.append(f"tick at offset {pos - size} outside any span")
             for i, name in enumerate(layout.columns):
                 row[name] = q_in[i] / scales[i]
@@ -362,10 +377,13 @@ def report(header, spans, events, warnings, flight_states, out=sys.stderr):
     for s in spans:
         e = s["engage"]
         ticks = s["ticks"]
+        wind_str = (f", wind_snap=({e['wind_snap_n']:+.2f},{e['wind_snap_e']:+.2f}) m/s "
+                    f"flags=0x{e['wind_snap_flags']:02x}"
+                    if "wind_snap_n" in e else "")
         p(f"  span {e['span_id']}: {len(ticks)} ticks"
           + (f", path={e.get('path_index')}, origin_ned=({e.get('origin_n', 0):.1f},"
              f"{e.get('origin_e', 0):.1f},{e.get('origin_d', 0):.1f}), "
-             f"floor_z={e.get('floor_z_ned', 0):.1f}, ceiling_z={e.get('ceiling_z_ned', 0):.1f}"
+             f"floor_z={e.get('floor_z_ned', 0):.1f}, ceiling_z={e.get('ceiling_z_ned', 0):.1f}{wind_str}"
              if e["span_id"] != -1 else " [ORPHAN — ticks outside spans]"))
         # tick_counter gap report (contract: REPORTED, never interpolated)
         gaps = []
@@ -411,7 +429,8 @@ def write_csv(header, spans, path):
             + TELEM_NAMES
             + ["recurrent_reset", "path_index", "rc_roll", "rc_pitch", "rc_throttle",
                "state_valid", "step_score"]
-            + (["inav_timestamp_us", "status_flags"] if header["format_version"] >= 7 else []))
+            + (["inav_timestamp_us", "status_flags"] if header["format_version"] >= 7 else [])
+            + (["wind_snap_n", "wind_snap_e", "wind_snap_flags"] if header["format_version"] >= 8 else []))
     with open(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()

@@ -231,8 +231,9 @@ static void testF13bFreshQuatAndSO3Conjugation() {
 
 static void testFlightLogV6AndV7RoundTrip() {
   using namespace flightlog;
-  static_assert(kFormatVersion == 7, "v7 version");
-  static_assert(sizeof(TickRecord) == sizeof(TickRecordV6) + 8, "v7 appends 8 B");
+  static_assert(kFormatVersion == 8, "v8 version");
+  static_assert(sizeof(EngageHeader) == sizeof(EngageHeaderV7) + 9, "v8 EngageHeader appends 9 B");
+  static_assert(sizeof(TickRecord) == sizeof(TickRecordV6) + 8, "v7+ TickRecord appends 8 B");
 
   const ConeConstantsLog cone{7.0f, 2.0f, 45.0f, 0.5f, 5.0f, 5.0f};
   uint8_t fw[8] = {1, 2, 3, 4, 5, 6, 7, 8};

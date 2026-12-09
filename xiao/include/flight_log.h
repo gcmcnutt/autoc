@@ -26,11 +26,14 @@ void flightLogBeginFile(const uint8_t firmware_id[8], const uint8_t weight_id[8]
 // the console by the caller when human-relevant).
 void flightLogEvent(uint8_t code, uint32_t value);
 
-// Span activation: resolved engage-anchored arena provenance (FR-001).
+// Span activation: resolved engage-anchored arena provenance (FR-001) +
+// v8 latched horizontal wind snapshot (NED m/s) and flags.
 // Resets the per-span tick/drop counters.
 void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
                      const float origin_ned[3], float floor_z_ned,
-                     float ceiling_z_ned, int16_t path_index);
+                     float ceiling_z_ned, int16_t path_index,
+                     const float wind_snapshot_ned[2],
+                     uint8_t wind_snapshot_flags);
 
 // One control tick while engaged. inputs = the 37 post-gather values ACTUALLY
 // fed to the NN this tick (honest recording); outputs = the 3 NN outputs.

@@ -897,15 +897,19 @@ void mspUpdateState()
       test_origin_set = true;
       const bool isPosholdNow = (state.autoc_state.status_flags & AUTOC_STATUS_NAV_POSHOLD) != 0;
       const bool windValid = (state.autoc_state.status_flags & AUTOC_STATUS_WIND_VALID) != 0;
-      const bool updated = wind_snapshot_latch.onAutocEngage(
+      const bool windUpdatedThisSpan = wind_snapshot_latch.onAutocEngage(
           isPosholdNow, windValid,
           static_cast<gp_scalar>(state.autoc_state.est_wind_x_cms) * static_cast<gp_scalar>(0.01f),
           static_cast<gp_scalar>(state.autoc_state.est_wind_y_cms) * static_cast<gp_scalar>(0.01f));
-      logPrint(INFO, "Wind snapshot (%s): N=%.2f E=%.2f m/s (poshold=%d valid=%d)",
-               updated ? "latched on LOITER->AUTOC" : "kept",
+      const uint8_t windSnapFlags =
+          (wind_snapshot_latch.hasLatchedSnapshot ? flightlog::kWindSnapLatched : 0u) |
+          (windUpdatedThisSpan                    ? flightlog::kWindSnapFreshThisSpan : 0u) |
+          (windValid                              ? flightlog::kWindSnapInavValid : 0u);
+      logPrint(INFO, "Wind snapshot (%s): N=%.2f E=%.2f m/s (poshold=%d valid=%d flags=0x%02x)",
+               windUpdatedThisSpan ? "latched on LOITER->AUTOC" : "kept",
                (double)wind_snapshot_latch.snapshotNedMps.x(),
                (double)wind_snapshot_latch.snapshotNedMps.y(),
-               isPosholdNow ? 1 : 0, windValid ? 1 : 0);
+               isPosholdNow ? 1 : 0, windValid ? 1 : 0, (unsigned)windSnapFlags);
 
       // Use cached path selector value from cycle sampling
       int pathIndex = pathSelectorIndex;
@@ -968,10 +972,13 @@ void mspUpdateState()
             (float)engage_arena.origin_ned.x(),
             (float)engage_arena.origin_ned.y(),
             (float)engage_arena.origin_ned.z()};
+        const float windSnap[2] = {
+            (float)wind_snapshot_latch.snapshotNedMps.x(),
+            (float)wind_snapshot_latch.snapshotNedMps.y()};
         flightLogEngage(span_id_counter, millis(), origin,
                         (float)engage_arena.floor_z_ned,
                         (float)engage_arena.ceiling_z_ned,
-                        (int16_t)pathIndex);
+                        (int16_t)pathIndex, windSnap, windSnapFlags);
         flightLogEvent(flightlog::kEventEngage, span_id_counter);
         // v3: INAV clock anchor at the engage boundary
         flightLogEvent(flightlog::kEventInavClock, (uint32_t)state.inavSampleTimeMsec);

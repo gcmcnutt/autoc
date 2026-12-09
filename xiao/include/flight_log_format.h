@@ -69,9 +69,18 @@ constexpr uint32_t kMagic = 0x314C4641u;
 // v7 (045 M1 cleanup): TickRecord appends per-tick inav_timestamp_us (u32, exact
 // INAV microsecond clock for command transport-delay join) and semantic
 // status_flags (u32, F-01 AUTOC_STATUS_* bitmask replacing truncated box bits).
-// FileHeader and all other record types are byte-identical to v6.
-constexpr uint8_t kFormatVersion = 7;
+// v8 (046 Phase 5B): EngageHeader appends the Xiao-latched horizontal wind
+// snapshot (float wind_snapshot_ned[2] m/s + uint8_t wind_snapshot_flags = +9 B
+// per span, 0 per-tick overhead) so post-flight analysis can replay both the
+// exact online snapshot estimator and any offline re-derived estimator against
+// the recorded raw 3D vel[3] + inav_timestamp_us.
+constexpr uint8_t kFormatVersion = 8;
 constexpr uint8_t kMinSupportedVersion = 6;
+
+// EngageHeader::wind_snapshot_flags bits (v8)
+constexpr uint8_t kWindSnapLatched       = (1u << 0);  // LOITER snapshot active on this span (else 0,0)
+constexpr uint8_t kWindSnapFreshThisSpan = (1u << 1);  // freshly latched on THIS span's LOITER->AUTOC edge
+constexpr uint8_t kWindSnapInavValid     = (1u << 2);  // INAV reported AUTOC_STATUS_WIND_VALID at engage
 
 // Semantic status_flags bits carried in TickRecord::status_flags (v7) and
 // MSP2_AUTOC_STATE::status_flags (0x210E v2). Must match INAV fc_msp.c and MSP.h.
@@ -320,14 +329,29 @@ struct FileHeader {
   uint32_t scale_table_crc;            // crc32 over `scales` bytes
 };
 
-struct EngageHeader {
-  uint8_t type;                // kEngageHeader
+// Frozen v5–v7 EngageHeader layout (29 B) — retained for multi-version readers.
+struct EngageHeaderV7 {
+  uint8_t type;                  // kEngageHeader
   uint32_t engage_timestamp_ms;  // boot-relative millis at span activation
-  uint16_t span_id;            // flight-unique, monotonically increasing from 1
-  float origin_ned[3];         // raw INAV-frame NED engage point (arena anchor + virtual origin)
-  float floor_z_ned;           // RESOLVED: z_engage + K  (raw NED, down-positive)
-  float ceiling_z_ned;         // RESOLVED: z_engage − K
-  int16_t path_index;          // selected path at engage
+  uint16_t span_id;              // flight-unique, monotonically increasing from 1
+  float origin_ned[3];           // raw INAV-frame NED engage point (arena anchor + virtual origin)
+  float floor_z_ned;             // RESOLVED: z_engage + K  (raw NED, down-positive)
+  float ceiling_z_ned;           // RESOLVED: z_engage − K
+  int16_t path_index;            // selected path at engage
+};
+
+struct EngageHeader {
+  uint8_t type;                  // kEngageHeader
+  uint32_t engage_timestamp_ms;  // boot-relative millis at span activation
+  uint16_t span_id;              // flight-unique, monotonically increasing from 1
+  float origin_ned[3];           // raw INAV-frame NED engage point (arena anchor + virtual origin)
+  float floor_z_ned;             // RESOLVED: z_engage + K  (raw NED, down-positive)
+  float ceiling_z_ned;           // RESOLVED: z_engage − K
+  int16_t path_index;            // selected path at engage
+  // v8 (046 Phase 5B, +9 B per span): active Xiao horizontal wind snapshot for
+  // this span (NED m/s, z=0; 0,0 if never engaged from LOITER) + latch flags.
+  float wind_snapshot_ned[2];    // [0]=North m/s, [1]=East m/s
+  uint8_t wind_snapshot_flags;   // kWindSnap* bitmask
 };
 
 // Frozen v6 TickRecord layout (148 B at N=53) — retained so dual-version
@@ -468,8 +492,10 @@ static_assert(sizeof(FileHeader) == 1 + 4 + 1
                   + 6 * 4 /* v5 cone constants */
                   + 4 * kNumScaledFields + 4,
               "FileHeader must be packed");
-static_assert(sizeof(EngageHeader) == 1 + 4 + 2 + 12 + 4 + 4 + 2,
-              "EngageHeader must be packed");
+static_assert(sizeof(EngageHeaderV7) == 1 + 4 + 2 + 12 + 4 + 4 + 2,
+              "EngageHeaderV7 must match frozen v5-v7 layout (29 B)");
+static_assert(sizeof(EngageHeader) == sizeof(EngageHeaderV7) + 8 + 1,
+              "EngageHeader (v8) must be packed (38 B)");
 static_assert(sizeof(EventRecord) == 1 + 4 + 1 + 4, "EventRecord must be packed");
 static_assert(sizeof(FlightStateRecord) == 1 + 4 + 6 + 6 + 8,
               "FlightStateRecord must be packed (25 B — ~500 B/s at 20 Hz outside spans)");
@@ -547,10 +573,11 @@ inline uint64_t headerLayoutSignature(const FileHeader& h) {
 
 enum class ValidateResult { kOk, kBadMagic, kBadVersion, kBadScaleCrc, kBadLayout };
 
-inline ValidateResult validateFileHeader(const FileHeader& h, bool allow_v6 = false) {
+inline ValidateResult validateFileHeader(const FileHeader& h, bool allow_legacy = false) {
   if (h.magic != kMagic) return ValidateResult::kBadMagic;
   const bool version_ok = (h.format_version == kFormatVersion) ||
-                          (allow_v6 && h.format_version == 6);
+                          (allow_legacy && h.format_version >= kMinSupportedVersion &&
+                           h.format_version < kFormatVersion);
   if (!version_ok) return ValidateResult::kBadVersion;
   // v6/v7 — a log from another input layout (count, order, names or version).
   if (h.num_inputs != kNumInputs || h.num_outputs != kNumOutputs ||
@@ -633,7 +660,7 @@ struct RecordView {
 inline size_t recordSizeForType(uint8_t type, uint8_t format_version = kFormatVersion) {
   switch (type) {
     case kFileHeader: return sizeof(FileHeader);
-    case kEngageHeader: return sizeof(EngageHeader);
+    case kEngageHeader: return (format_version <= 7) ? sizeof(EngageHeaderV7) : sizeof(EngageHeader);
     case kTick: return (format_version == 6) ? sizeof(TickRecordV6) : sizeof(TickRecord);
     case kEvent: return sizeof(EventRecord);
     case kSpanSummary: return sizeof(SpanSummary);
@@ -664,7 +691,7 @@ class StreamWalker {
     out.size = sz;
     if (type == kFileHeader) {
       const FileHeader* fh = reinterpret_cast<const FileHeader*>(out.data);
-      if (fh->format_version == 6 || fh->format_version == kFormatVersion) {
+      if (fh->format_version >= kMinSupportedVersion && fh->format_version <= kFormatVersion) {
         format_version_ = fh->format_version;
       }
     }

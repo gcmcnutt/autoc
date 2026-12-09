@@ -236,6 +236,9 @@ TEST(FlightLogFormat, StreamWalkSkipsPaddingAndFailsLoudOnUnknownType) {
   eh.floor_z_ned = 17.5f;
   eh.ceiling_z_ned = -77.5f;
   eh.path_index = 3;
+  eh.wind_snapshot_ned[0] = -4.25f;
+  eh.wind_snapshot_ned[1] = 2.75f;
+  eh.wind_snapshot_flags = kWindSnapLatched | kWindSnapFreshThisSpan | kWindSnapInavValid;
 
   ScaleTableFixture t;
   float in[kNumInputs] = {0}, out[kNumOutputs] = {0.1f, -0.2f, 0.3f};
@@ -326,6 +329,10 @@ TEST(FlightLogFormat, StreamWalkSkipsPaddingAndFailsLoudOnUnknownType) {
   ASSERT_NE(gotEh, nullptr);
   EXPECT_EQ(gotEh->span_id, 1);
   EXPECT_FLOAT_EQ(gotEh->floor_z_ned, 17.5f);
+  EXPECT_FLOAT_EQ(gotEh->wind_snapshot_ned[0], -4.25f);
+  EXPECT_FLOAT_EQ(gotEh->wind_snapshot_ned[1],  2.75f);
+  EXPECT_EQ(gotEh->wind_snapshot_flags,
+            kWindSnapLatched | kWindSnapFreshThisSpan | kWindSnapInavValid);
   EXPECT_EQ(tickCount, 3);
   EXPECT_EQ(eventCount, 1);
   EXPECT_EQ(summaryCount, 1);
@@ -355,7 +362,7 @@ TEST(FlightLogFormat, StreamWalkSkipsPaddingAndFailsLoudOnUnknownType) {
 // ---------------------------------------------------------------------------
 
 TEST(FlightLogFormatV6, HeaderCarriesTheLayout_044) {
-  EXPECT_EQ(kFormatVersion, 7);
+  EXPECT_EQ(kFormatVersion, 8);
   EXPECT_EQ(kMinSupportedVersion, 6);
   uint8_t fw[8] = {0}, wt[8] = {0};
   FileHeader h;
@@ -389,7 +396,7 @@ TEST(FlightLogFormatV7, DualVersionV6AndV7ValidationAndStreamWalk) {
     v6blob.insert(v6blob.end(), b, b + n);
   };
   putV6(&h6, sizeof(h6));
-  EngageHeader e{};
+  EngageHeaderV7 e{};
   e.type = kEngageHeader; e.engage_timestamp_ms = 2000; e.span_id = 1; e.path_index = 1;
   putV6(&e, sizeof(e));
   TickRecordV6 t6{};

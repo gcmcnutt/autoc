@@ -2965,15 +2965,33 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
       }
 
       case kEngageHeader: {
-        const EngageHeader* eh = v.as<EngageHeader>();
         closeSpan();
-        currentOrigin = vec3(eh->origin_ned[0], eh->origin_ned[1], eh->origin_ned[2]);
-        spanStartTimeMs = eh->engage_timestamp_ms;
+        if (header && header->format_version <= 7) {
+          const EngageHeaderV7* eh7 = v.as<EngageHeaderV7>();
+          if (!eh7) {
+            std::cerr << "flight log: v6/v7 EngageHeader size mismatch" << std::endl;
+            return false;
+          }
+          currentOrigin = vec3(eh7->origin_ned[0], eh7->origin_ned[1], eh7->origin_ned[2]);
+          spanStartTimeMs = eh7->engage_timestamp_ms;
+          currentSpanData = SpanData();
+          currentSpanData.origin = currentOrigin;
+          currentSpanData.startStateIdx = currentStateIdx;
+          currentSpanData.pathIndex = eh7->path_index;
+        } else {
+          const EngageHeader* eh = v.as<EngageHeader>();
+          if (!eh) {
+            std::cerr << "flight log: v8 EngageHeader size mismatch" << std::endl;
+            return false;
+          }
+          currentOrigin = vec3(eh->origin_ned[0], eh->origin_ned[1], eh->origin_ned[2]);
+          spanStartTimeMs = eh->engage_timestamp_ms;
+          currentSpanData = SpanData();
+          currentSpanData.origin = currentOrigin;
+          currentSpanData.startStateIdx = currentStateIdx;
+          currentSpanData.pathIndex = eh->path_index;
+        }
         inSpan = true;
-        currentSpanData = SpanData();
-        currentSpanData.origin = currentOrigin;
-        currentSpanData.startStateIdx = currentStateIdx;
-        currentSpanData.pathIndex = eh->path_index;
         break;
       }
 

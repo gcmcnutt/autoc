@@ -567,7 +567,7 @@
     // inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord.
     // Columns are the lowercased slot (enum) names, identical to
     // src/analytics/flightlog_decode.py.
-    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7], FL_SLOT_NAME_LEN = 24;
+    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7, 8], FL_SLOT_NAME_LEN = 24;
     const FL_EVENTS = { 1: 'ARM', 2: 'DISARM', 3: 'ENGAGE', 4: 'DISENGAGE',
                         5: 'FETCH_TIMEOUT', 6: 'LOG_DROP', 7: 'FLASH_FULL',
                         8: 'DISENGAGE_REASON', 9: 'FAILSAFE', 10: 'SERVO_SWITCH',
@@ -611,7 +611,7 @@
       L.hdrTick = prefix + 112; L.hdrCone = prefix + 114; L.hdrScales = prefix + 138;
       L.hdrSize = L.hdrScales + 4 * nScaled + 4;
       L.scaleTelem = nIn + nOut; L.scaleStep = L.scaleTelem + 9;
-      L.sizes = { 1: L.hdrSize, 2: 29, 3: L.tickSize, 4: 10, 5: 103, 6: 25 };
+      L.sizes = { 1: L.hdrSize, 2: version >= 8 ? 38 : 29, 3: L.tickSize, 4: 10, 5: 103, 6: 25 };
       return L;
     }
 
@@ -692,15 +692,19 @@
                      layout_signature: L.signature === null ? '(v5: frozen layout v3)'
                                                             : L.signature.toString(16).padStart(16, '0') };
         } else if (t === 2) {                            // EngageHeader
-          cur = { engage: {
-                    ts: dv.getUint32(pos + 1, true),
-                    span_id: dv.getUint16(pos + 5, true),
-                    origin: [dv.getFloat32(pos + 7, true), dv.getFloat32(pos + 11, true),
-                             dv.getFloat32(pos + 15, true)],
-                    floor_z: dv.getFloat32(pos + 19, true),
-                    ceiling_z: dv.getFloat32(pos + 23, true),
-                    path_index: dv.getInt16(pos + 27, true) },
-                  ticks: [], summary: null };
+          const eng = {
+            ts: dv.getUint32(pos + 1, true),
+            span_id: dv.getUint16(pos + 5, true),
+            origin: [dv.getFloat32(pos + 7, true), dv.getFloat32(pos + 11, true),
+                     dv.getFloat32(pos + 15, true)],
+            floor_z: dv.getFloat32(pos + 19, true),
+            ceiling_z: dv.getFloat32(pos + 23, true),
+            path_index: dv.getInt16(pos + 27, true) };
+          if (L.version >= 8) {
+            eng.wind_snap = [dv.getFloat32(pos + 29, true), dv.getFloat32(pos + 33, true)];
+            eng.wind_snap_flags = dv.getUint8(pos + 37);
+          }
+          cur = { engage: eng, ticks: [], summary: null };
           spans.push(cur);
         } else if (t === 3) {                            // TickRecord
           if (!scales) throw new Error('tick before FileHeader');

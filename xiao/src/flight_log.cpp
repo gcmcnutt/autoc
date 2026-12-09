@@ -68,7 +68,9 @@ void flightLogEvent(uint8_t code, uint32_t value) {
 
 void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
                      const float origin_ned[3], float floor_z_ned,
-                     float ceiling_z_ned, int16_t path_index) {
+                     float ceiling_z_ned, int16_t path_index,
+                     const float wind_snapshot_ned[2],
+                     uint8_t wind_snapshot_flags) {
   g_tickCounter = 0;
   g_ticksLogged = 0;
   g_ticksDropped = 0;
@@ -81,6 +83,9 @@ void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
   eh.floor_z_ned = floor_z_ned;
   eh.ceiling_z_ned = ceiling_z_ned;
   eh.path_index = path_index;
+  eh.wind_snapshot_ned[0] = wind_snapshot_ned[0];
+  eh.wind_snapshot_ned[1] = wind_snapshot_ned[1];
+  eh.wind_snapshot_flags = wind_snapshot_flags;
   if (!flashLoggerWriteBinary(&eh, sizeof(eh))) {
     logPrint(ERROR, "Flight log: EngageHeader write failed (span %u)", span_id);
   }
