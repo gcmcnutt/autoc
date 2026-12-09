@@ -429,10 +429,12 @@ TEST(FlightLogFormatV7, DualVersionV6AndV7ValidationAndStreamWalk) {
   EXPECT_FALSE(w6.failed());
   EXPECT_EQ(v6ticks, 1);
 
-  // Build a genuine v7 stream and verify inav_timestamp_us + status_flags round-trip.
+  // Build a genuine v7 stream (EngageHeaderV7 + v7 TickRecord) and verify
+  // inav_timestamp_us + status_flags round-trip under multi-version StreamWalker.
   FileHeader h7;
   initFileHeader(h7, fw, wt, "fixture:045/dual_v7", 50, kTestCone);
-  ASSERT_EQ(validateFileHeader(h7, /*allow_v6=*/true), ValidateResult::kOk);
+  h7.format_version = 7;
+  ASSERT_EQ(validateFileHeader(h7, /*allow_legacy=*/true), ValidateResult::kOk);
   std::vector<uint8_t> v7blob;
   auto putV7 = [&v7blob](const void* p, size_t n) {
     const uint8_t* b = static_cast<const uint8_t*>(p);
