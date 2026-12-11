@@ -58,16 +58,12 @@
 - **Why M2 is unaffected:** in M2, chase pursues a real aircraft flying in the **same wind mass** (`v_gnd = v_air + w`), so this mismatch disappears naturally in M2.
 
 **Planned work (for next M1 refresh after M2 / M2 virtual-path flight):**
-1. **Airspeed-feasible rabbit speed (replace naive absolute groundspeed):**
-   - Narrow speed variation and/or reference rabbit speed to the **airmass** (`v_rb_air ∈ [11.5, 15.0] m/s`, `Sigma ≈ 1.0 m/s`) so `v_rb_gnd` along track stays flyable both upwind (`≤ Vmax`) and downwind (`≥ Vstall + margin`).
-2. **Arena-awareness requirement (MUST accompany airspeed-referenced rabbit):**
-   - Groundspeed still governs **arena boundaries** (Earth-fixed cylinder + floor/ceiling). Adding tailwind increases downwind groundspeed and turn radius `R = v_gnd² / (g tan φ)`, so the path generator / rabbit advance must stay explicitly arena-aware:
-     - **Wind-shifted origin / upwind bias:** bias downwind legs to start upwind of arena center so faster downwind ground tracks stay well inside the cylinder instead of pinning chase against the downwind wall.
-     - **Wind-scaled turn-in margin:** guarantee rabbit turns inside `R_arena − margin(v_air + w)` so a chase trailing `7–15 m` behind has a physically feasible turn radius without triggering `egRadius` OOB.
-     - **Duration / arc-length balance:** ensure faster downwind legs don't prematurely end short paths (or slower upwind legs hit `timeLimit`).
+1. **Keep it simple — constrain M1 rabbit speed variations (keep path origin at origin):**
+   - M1 is now a **priming engine for M2** (M2 naturally gets real sim-physics paths in the same wind mass). Do **not** shift path origin off `(0, 0, 0)` or over-engineer pathgen.
+   - Simply tighten `RabbitSpeedSigma` / min–max bounds (e.g., `~11.5–15.0 m/s`, `Sigma ≈ 1.0 m/s`, or modest airmass-aware speed clamping) so the M1 rabbit stays roughly flyable across wind without extreme stall/overspeed forcing, while staying arena-aware inside the fixed Earth cylinder.
    - Keep the sensor separation clean: **`AIRSPEED`** remains airmass-referenced (`|v_gnd - w_snap| / 13`), while **`DIST_TO_BOUNDARY`**, **`BOUNDARY_CLOSURE_RATE`**, and **`INWARD_BODY_X/Y/Z`** remain strictly Earth/arena-referenced.
 
-### [046 Phase 5B wrap-up, filed 2026-12-09 · flight / M2 bridge · post-M2] M2 Virtual-Target Flight, Wind-Latch Verification & Docs Sync
+### [046 Phase 5B wrap-up, filed 2026-12-09 · candidate `047` feature · flight / M2 bridge] Feature `047`: M2 Virtual-Target Flight, Wind-Latch Verification & Docs Sync
 - **M2 virtual-target flight on real craft (Article 1 / Article 2):** Before flying live IR beacons, run the trained 046 M2 policy on Xiao against a virtual rabbit projected through the exact simulated camera model (`beacon_projection`), verifying M2 tracker inputs, blind-gap behavior, and the `LOITER → AUTOC=Y` wind-snapshot latch (`v8` flight log) in real air.
 - **Wind-estimator flight validation (`v8` log + INAV blackbox):** Verify on real flights how tightly `LOITER → AUTOC=Y` (`60°` bank, `30 m` CCW loiter) converges INAV's horizontal `wind[0..1]`, replay offline against re-derived wind / optional diagnostic pitot cross-check, and revisit `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance` once longer-range M2 flights begin.
 - **Housekeeping — `docs/COORDINATE_CONVENTIONS.md` Layout v6 sync:** Update §input table entries from v4/v5 to Layout v6 (`AIRSPEED` = frozen-wind estimated airspeed, `acX ÷ 2 g`, `acY ÷ 1 g`, `bClR ÷ 26 m/s`, `dBnd = exp(-d/25)`, `msp_override_channels = 175`).
