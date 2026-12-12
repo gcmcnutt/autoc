@@ -70,9 +70,15 @@ constexpr gp_scalar kCraftThrustTauMax    = static_cast<gp_scalar>(0.300);  // s
 // (-1.0, the 043 t6 value the gen-488 FRF chose) and streamer-on (-3.5, the free-Cm
 // fit of the 2026-10-18 flight at I_yy 0.0094), spanning both; σ 0.5 puts 2.5σ on
 // the clamps. (043 t6: -1.0 in [-2.0, -0.2]; earlier -4.2 against I_yy 0.0013.)
-constexpr gp_scalar kCraftCmQCenter = static_cast<gp_scalar>(-2.25);
-constexpr gp_scalar kCraftCmQMin    = static_cast<gp_scalar>(-3.5);
-constexpr gp_scalar kCraftCmQMax    = static_cast<gp_scalar>(-1.0);
+// 046 Flight-2 + Flight-3 Bode fit (2026-12-12): real streamer-on Article 1
+// has H(1.2-2.2 Hz) = 1.31-1.40 and H(2.2-3.2 Hz) = 1.70-1.90 (lightly damped
+// short-period mode, matching Cm_q ≈ -1.0 to -1.35). Prior center -2.25
+// ([-3.5, -1.0]) over-damped pitch by ~2x. Recentered at -1.35 spanning
+// heavy-streamer (-2.5) to partial/no-streamer & Article 2 (-0.7); σ 0.4
+// reaches both clamps at 2.5σ.
+constexpr gp_scalar kCraftCmQCenter = static_cast<gp_scalar>(-1.35);
+constexpr gp_scalar kCraftCmQMin    = static_cast<gp_scalar>(-2.5);
+constexpr gp_scalar kCraftCmQMax    = static_cast<gp_scalar>(-0.7);
 
 // 044 FR-006 -- craftClP roll-damping axis. ABSOLUTE Cl_p + clamp, like craftCmQ.
 // The 2026-10-18 flight put the aircraft's roll corner near 5 Hz against the t6

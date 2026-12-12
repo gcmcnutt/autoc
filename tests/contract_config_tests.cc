@@ -477,10 +477,14 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
             << name << " LexicaseEpsilonMode must parse cleanly as 'mad' (inline '#' stripped)";
         EXPECT_TRUE(accelScaleGValid(reader.GetReal("", "AccelScaleG", 8.0)))
             << name << " AccelScaleG must match kAccelScale_g";
-        EXPECT_EQ(reader.GetInteger("", "ComputeLatencyMsec", -1), 25)
-            << name << " must set ComputeLatencyMsec = 25";
+        EXPECT_EQ(reader.GetInteger("", "ComputeLatencyMsec", -1), 40)
+            << name << " must set ComputeLatencyMsec = 40";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "ComputeLatencyJitterSigmaMsec", -1.0), 6.0)
             << name << " must set ComputeLatencyJitterSigmaMsec = 6.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftPitchEffSigma", -1.0), 0.18)
+            << name << " must set CraftPitchEffSigma = 0.18";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCmQSigma", -1.0), 0.4)
+            << name << " must set CraftCmQSigma = 0.4";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftGyroBiasSigmaDps", -1.0), 0.6)
             << name << " must set CraftGyroBiasSigmaDps = 0.6";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCompassYawSigmaDeg", -1.0), 4.0)

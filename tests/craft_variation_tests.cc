@@ -391,20 +391,19 @@ TEST(CraftVariationImu, CraftCmQCentersAndClamps) {
     using autoc::eval::kCraftCmQCenter;
     using autoc::eval::kCraftCmQMin;
     using autoc::eval::kCraftCmQMax;
-    // 044 FR-007: centred at the midpoint of bare (-1.0) and streamer-on (-3.5,
-    // the 2026-10-18 flight fit), spanning both (043 t6 was -1.0 in [-2.0, -0.2]).
-    EXPECT_EQ(kCraftCmQCenter, static_cast<gp_scalar>(-2.25));
-    EXPECT_EQ(kCraftCmQMin, static_cast<gp_scalar>(-3.5));
-    EXPECT_EQ(kCraftCmQMax, static_cast<gp_scalar>(-1.0));
+    // 046 Flight-2 + Flight-3 Bode fit: recentered at -1.35 in [-2.5, -0.7]
+    // spanning heavy streamer (-2.5) to partial/bare & Article 2 (-0.7).
+    EXPECT_EQ(kCraftCmQCenter, static_cast<gp_scalar>(-1.35));
+    EXPECT_EQ(kCraftCmQMin, static_cast<gp_scalar>(-2.5));
+    EXPECT_EQ(kCraftCmQMax, static_cast<gp_scalar>(-0.7));
 
     // σ=0 → exactly the center.
     { CraftSigmas z; ClassPRNG p(0x1u);
       EXPECT_EQ(generateCraftFromClassPRNG(p, z).craftCmQ, kCraftCmQCenter); }
 
     // σ=0.6 over many seeds: every draw in-range; 2.5σ = 1.5 overshoots both
-    // clamps (-3.75 / -0.75), so the extremes must sit AT the clamps — proving the
-    // clamp and the reach are both correct. (The operating σ is 0.5: 2.5σ = the
-    // clamps exactly.)
+    // clamps (-2.85 / +0.15), so the extremes must sit AT the clamps — proving the
+    // clamp and the reach are both correct. (The operating σ is 0.4.)
     CraftSigmas s; s.craftCmQSigma = 0.6;
     gp_scalar lo = kCraftCmQMax, hi = kCraftCmQMin;
     for (uint32_t seed = 1; seed <= 5000; ++seed) {
@@ -414,8 +413,8 @@ TEST(CraftVariationImu, CraftCmQCentersAndClamps) {
         EXPECT_LE(v, kCraftCmQMax);
         lo = std::min(lo, v); hi = std::max(hi, v);
     }
-    EXPECT_LT(lo, static_cast<gp_scalar>(-3.45));   // reaches the -3.5 floor
-    EXPECT_GT(hi, static_cast<gp_scalar>(-1.05));   // reaches the -1.0 ceiling
+    EXPECT_LT(lo, static_cast<gp_scalar>(-2.45));   // reaches the -2.5 floor
+    EXPECT_GT(hi, static_cast<gp_scalar>(-0.75));   // reaches the -0.7 ceiling
 }
 
 // ============================================================================

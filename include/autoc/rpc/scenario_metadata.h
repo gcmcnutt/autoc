@@ -113,7 +113,7 @@ struct ScenarioMetadata {
     gp_scalar craftAccelBiasX = static_cast<gp_scalar>(0.0);  // g
     gp_scalar craftAccelBiasY = static_cast<gp_scalar>(0.0);  // g
     gp_scalar craftAccelBiasZ = static_cast<gp_scalar>(0.0);  // g
-    gp_scalar craftCmQ = static_cast<gp_scalar>(-2.25);       // pitch damping (absolute + clamp) = kCraftCmQCenter (044)
+    gp_scalar craftCmQ = static_cast<gp_scalar>(-1.35);       // pitch damping (absolute + clamp) = kCraftCmQCenter (046)
     // 044 FR-006 — roll damping Cl_p (absolute + clamp), appended LAST. Default =
     // kCraftClPCenter (pinned by craft_variation_tests). Serialized in every dmp's
     // scenarioList, hence EvalResults schema v5.
