@@ -313,6 +313,23 @@ fi
 run pitch_cycle_progress.py --run "$RUN" --gens "1-$GEN" --stride "$STRIDE" -i "$INI" \
     --label "$NAME" --total-gens "$TOTAL_GENS" --cache "$PCYC_CACHE" "${PCYC_REF[@]}" \
     -o "$OUT/${NAME}_pitch_cycle.png"
+# overshoot_progress (046, 2026-12-13) — OVERSHOOT SPIRALS & AIRMASS COMPENSATION OVER
+# GENERATIONS: spiral occupancy (|track turn| > 65 deg/s while dist > 8 m), off-track 360°
+# orbits (p0 oval vs all paths), upwind/downwind throttle separation (ΔThr), and downwind
+# airspeed stall margin + wind envelope. Reference overlay from `ref__<NAME>_overshoot_v1.csv`
+# when present in $CACHE_DIR (build once by hand against the pinned compare run).
+OVERSHOOT_CACHE="$CACHE_DIR/${SAFE}__dmp${DSIG}_overshoot_v1.csv"
+OVERSHOOT_REF=()
+if [[ ${#COMPARE[@]} -ge 2 ]]; then
+  OVERSHOOT_REFCACHE="$CACHE_DIR/ref__${COMPARE[1]%%:*}_overshoot_v1.csv"
+  if [[ -s "$OVERSHOOT_REFCACHE" ]]; then
+    OVERSHOOT_REF=( --ref "${COMPARE[1]%%:*}:$OVERSHOOT_REFCACHE" )
+  fi
+fi
+run overshoot_progress.py --run "$RUN" --gens "1-$GEN" --stride "$STRIDE" -i "$INI" \
+    --tick-sec "$TICK_SEC" --label "$NAME" --total-gens "$TOTAL_GENS" \
+    --cache "$OVERSHOOT_CACHE" "${OVERSHOOT_REF[@]}" \
+    -o "$OUT/${NAME}_overshoot_progress.png"
 # tracking_by_wind (043 t4, 2026-10-06, pre-staged for the next run) — SNAPSHOT of the
 # latest gen: every scenario binned by the wind it actually flew in (median ‖wN,wE‖
 # over its ticks; 0–2/2–4/4–6/6+ m/s), with tracking score, crash count, in-streak
