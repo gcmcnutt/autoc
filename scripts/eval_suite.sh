@@ -150,6 +150,57 @@ run_eval() {
 
     read avg_score avg_maxStrk avg_strkSteps avg_maxMult <<< "$eval_stats"
 
+    # Extract Flight-3 PIO & tracking dynamics (p23, r35, dPt, dist50) from local eval dmp cache
+    local pio_stats="p23=n/a r35=n/a dPt=n/a d50=n/a"
+    if [[ -n "$s3_key" && -x ./build/dmp-dump ]]; then
+        pio_stats=$(python3 - "$s3_key" "$overlay" <<'PYEOF' 2>/dev/null || echo "p23=n/a r35=n/a dPt=n/a d50=n/a"
+import sys, subprocess, csv, math
+import numpy as np
+s3_key, ini = sys.argv[1], sys.argv[2]
+proc = subprocess.Popen(["./build/dmp-dump", f"s3://autoc-eval/{s3_key}/", "--gen", "1", "--csv-only", "-i", ini],
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+r = csv.reader(l for l in proc.stdout if l and not l.startswith("#"))
+h = next(r)
+idx = {}; last = {}
+for i, n in enumerate(h):
+    idx.setdefault(n, i); last[n] = i
+by_s = {}
+for row in r:
+    if len(row) < len(h): continue
+    by_s.setdefault(int(row[idx["scenario"]]), []).append((
+        float(row[idx["dist"]]), float(row[idx["out_pt"]]),
+        math.degrees(float(row[last["gyrP"]]) * 6.0),
+        math.degrees(float(row[last["gyrQ"]]) * 6.0),
+    ))
+proc.stdout.close(); proc.wait()
+def band_rms(x, lo, hi, fs=20.0):
+    x = x - np.mean(x)
+    n = len(x)
+    if n < 32: return float("nan")
+    X = np.fft.rfft(x * np.hanning(n))
+    fr = np.fft.rfftfreq(n, 1.0 / fs)
+    # Parseval scaling for Hann window
+    psd = (np.abs(X) ** 2) / (n * np.sum(np.hanning(n) ** 2) / n)
+    m = (fr >= lo) & (fr < hi)
+    # One-sided RMS: sqrt(2/N * sum |X_k|^2 / win_power)
+    p = np.sum(np.abs(X[m]) ** 2) * 2.0 / (n * np.sum(np.hanning(n) ** 2))
+    return math.sqrt(max(0.0, p))
+p23s, r35s, dpts, d50s = [], [], [], []
+for rows in by_s.values():
+    if len(rows) < 32: continue
+    a = np.asarray(rows)
+    d50s.append(float(np.median(a[:, 0])))
+    dpts.append(float(np.mean(np.abs(np.diff(a[:, 1])))))
+    r35s.append(band_rms(a[:, 2], 3.0, 5.0))
+    p23s.append(band_rms(a[:, 3], 2.0, 3.0))
+if p23s:
+    print(f"p23={np.nanmean(p23s):4.1f} r35={np.nanmean(r35s):4.1f} dPt={np.nanmean(dpts):.3f} d50={np.nanmedian(d50s):4.1f}m")
+else:
+    print("p23=n/a r35=n/a dPt=n/a d50=n/a")
+PYEOF
+)
+    fi
+
     # Determine pass/fail
     local completion_pct=0
     [[ $total -gt 0 ]] && completion_pct=$(echo "scale=1; $ok_count * 100 / $total" | bc)
@@ -159,7 +210,7 @@ run_eval() {
     # score is negative (lower = better), maxStrk is in ticks (higher = better)
     case "$name" in
         tier1-*|sens-*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
-        tier2-*|tier3-stress*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
+        tier2-*|tier3-stress*|tier3-craft*) [[ $(echo "$completion_pct < 95" | bc -l) -eq 1 ]] && result="FAIL" ;;
         tier3-quiet*) [[ $crash_count -gt 0 ]] && result="FAIL" ;;
     esac
 
@@ -169,14 +220,15 @@ Test: $name
 Result: $result
 Flights: $total  OK: $ok_count  CRASH: $crash_count  Completion: ${completion_pct}%
 Avg score: $avg_score  maxStrk: $avg_maxStrk  strkSteps: $avg_strkSteps  maxMult: $avg_maxMult
+Dynamics: $pio_stats
 SUMMARY
     cat "$outdir/summary.txt"
     echo ""
 
     # Append to overall summary
-    printf "%-25s %s  %3d/%3d (%5.1f%%)  score=%7.1f  strk=%5.1f  mult=%4.2f\n" \
+    printf "%-25s %s  %3d/%3d (%5.1f%%)  score=%7.1f  strk=%5.1f  mult=%4.2f  %s\n" \
         "$name" "$result" "$ok_count" "$total" "$completion_pct" \
-        "$avg_score" "$avg_maxStrk" "$avg_maxMult" >> "$RESULTS_DIR/summary.txt"
+        "$avg_score" "$avg_maxStrk" "$avg_maxMult" "$pio_stats" >> "$RESULTS_DIR/summary.txt"
     if [[ -n "$s3_key" ]]; then
         echo "  build/renderer -i $overlay -k ${s3_key}/" >> "$RESULTS_DIR/summary.txt"
     fi
@@ -379,6 +431,17 @@ run_tier3() {
         "RabbitSpeedSigma = 2.4" \
         "ComputeLatencyJitterSigmaMsec = 7.2"
     run_eval "tier3-stress" "$RESULTS_DIR/tier3-stress.ini"
+
+    # 046 Craft/Plant stress — 120% pitch-eff/CmQ/latency sigmas (Flight-3 PIO robustness gate)
+    make_eval_ini "$RESULTS_DIR/tier3-craft.ini" \
+        "PathGeneratorMethod = aeroStandard" \
+        "Seed = ${MASTER_SEED:-424242}" \
+        "EvalVariationScale = 1.0" \
+        "CraftPitchEffSigma = 0.216" \
+        "CraftCmQSigma = 0.48" \
+        "ComputeLatencyMsec = 43" \
+        "ComputeLatencyJitterSigmaMsec = 7.2"
+    run_eval "tier3-craft" "$RESULTS_DIR/tier3-craft.ini"
 
     # Quiet throttle baseline — no wind, no variation, constant 12 m/s rabbit
     make_eval_ini "$RESULTS_DIR/tier3-quiet.ini" \
