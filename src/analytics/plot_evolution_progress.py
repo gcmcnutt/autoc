@@ -90,6 +90,8 @@ NNGEN_RE = re.compile(
     r"(?:\s+w_xh0_cv=(?P<cv0>-?\d+\.?\d*|nan))?"
     r"(?:\s+w_xh1_cv=(?P<cv1>-?\d+\.?\d*|nan))?"
     r"(?:\s+w_hh_cv=(?P<cvh>-?\d+\.?\d*|nan))?"
+    r"(?:\s+ctrlEffort=(?P<ctrlEffort>-?\d+\.?\d*|nan))?"
+    r"(?:\s+w_rms=(?P<wrms>-?\d+\.?\d*|nan))?"
 )
 
 LOG_GEN_RE = re.compile(
@@ -132,10 +134,13 @@ def _parse_float_or_nan(s):
 
 
 def load_stc(path: Path):
-    rows = dict(gens=[], best=[], avg=[], worst=[], sigma=[],
+    rows = dict(gens=[], best=[], avg=[], worst=[], sigma=[], w_rms=[],
                 streak=[], pct=[], stability=[], energy=[],
-                whh_xh_ratio=[], w_xh0_cv=[], w_xh1_cv=[], w_hh_cv=[], excessRot=[], rotRatio=[])
-    for line in path.read_text().splitlines():
+                whh_xh_ratio=[], w_xh0_cv=[], w_xh1_cv=[], w_hh_cv=[], excessRot=[], rotRatio=[],
+                multi_scale=False)
+    text = path.read_text()
+    rows["multi_scale"] = bool(re.search(r"NNMultiScaleMutation\s*[:=]\s*(?:1|true)", text, re.I))
+    for line in text.splitlines():
         m = NNGEN_RE.search(line)
         if not m:
             continue
@@ -144,6 +149,7 @@ def load_stc(path: Path):
         rows["avg"].append(float(m.group(3)))
         rows["worst"].append(float(m.group(4)))
         rows["sigma"].append(float(m.group(5)))
+        rows["w_rms"].append(_parse_float_or_nan(m.group("wrms")))
         rows["streak"].append(float(m.group(6)))
         rows["pct"].append(float(m.group(7)))
         rows["stability"].append(_parse_float_or_nan(m.group(8)) if m.group(8) is not None else 0.0)
@@ -159,12 +165,12 @@ def load_stc(path: Path):
 
 def load_log(path: Path):
     """Load comparator best-fitness trajectory. Auto-detects format in order:
-      1. `#NNGen gen=N best=...` (post-028 .stc / log) — has sigma.
+      1. `#NNGen gen=N best=...` (post-028 .stc / log) — has sigma (and post-045 w_rms).
       2. `Gen N Best=...` (pre-028 worker logs) — has sigma.
       3. `NN_ELITE_(SAME|DIVERGED): gen=N fitness=X` (current autoc.log) —
          sigma absent (NaN), best-fitness still plottable.
     Tries each in order, stops at the first one with hits."""
-    rows = dict(gens=[], best=[], sigma=[])
+    rows = dict(gens=[], best=[], sigma=[], w_rms=[])
     text = path.read_text()
     for line in text.splitlines():
         m = NNGEN_RE.search(line)
@@ -173,6 +179,7 @@ def load_log(path: Path):
         rows["gens"].append(int(m.group(1)))
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float(m.group(5)))
+        rows["w_rms"].append(_parse_float_or_nan(m.group("wrms")))
     if rows["gens"]:
         return rows
     for line in text.splitlines():
@@ -182,6 +189,7 @@ def load_log(path: Path):
         rows["gens"].append(int(m.group(1)))
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float(m.group(5)))
+        rows["w_rms"].append(float("nan"))
     if rows["gens"]:
         return rows
     for line in text.splitlines():
@@ -191,6 +199,7 @@ def load_log(path: Path):
         rows["gens"].append(int(m.group(1)))
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float("nan"))
+        rows["w_rms"].append(float("nan"))
     return rows
 
 
@@ -440,21 +449,67 @@ def main():
         ax_crash.grid(True, linewidth=0.4, alpha=0.4, which="both")
         ax_crash.legend(loc="upper right", framealpha=0.9, fontsize=9)
 
-    # --- Panel 5 (right col): sigma ---
-    for i, (name, cd) in enumerate(compares):
-        if cd["gens"]:
-            ax_sigma.plot(cd["gens"], cd["sigma"], linewidth=1.0, alpha=0.45,
-                          color=compare_colors[i % len(compare_colors)],
-                          label=f"{name} (final {cd['sigma'][-1]:.3f})")
-    ax_sigma.plot(f["gens"], f["sigma"], "red", linewidth=1.8,
-                  label=f"{focus_name} (final {f['sigma'][-1]:.3f})")
-    ax_sigma.axhline(y=0.05, color="gray", linestyle="--", linewidth=0.7, alpha=0.6,
-                     label="sigma floor 0.05")
-    ax_sigma.set_ylabel("bestSigma")
-    ax_sigma.grid(True, linewidth=0.4, alpha=0.4)
-    ax_sigma.legend(loc="upper right", framealpha=0.9, fontsize=9)
-    ax_sigma.set_ylim(bottom=0)
-    ax_sigma.set_xlim(0, args.total_gens)
+    # --- Panel 5 (right col): relative mutation scale (sigma / w_rms) + w_rms ---
+    # Raw bestSigma is misleading when two runs have very different weight norms
+    # (e.g. compact w_rms=0.17 at sigma=0.05 is 0.29x, broader than w_rms=0.54 at
+    # sigma=0.13 = 0.24x). When w_rms is present, plot dimensionless sigma/w_rms
+    # (plus the [0.35x, 1.5x] multi-scale band when NNMultiScaleMutation is on)
+    # with w_rms on a light twin right axis. Falls back to raw bestSigma for
+    # pre-045 logs without w_rms.
+    def _rel_sigma(rec):
+        return [
+            (s / w) if (not math.isnan(s) and not math.isnan(w) and w > 1e-6) else float("nan")
+            for s, w in zip(rec["sigma"], rec.get("w_rms", [float("nan")] * len(rec["sigma"])))
+        ]
+
+    f_rel = _rel_sigma(f)
+    if not _all_nan(f_rel):
+        for i, (name, cd) in enumerate(compares):
+            if cd["gens"]:
+                c_rel = _rel_sigma(cd)
+                if not _all_nan(c_rel):
+                    ax_sigma.plot(cd["gens"], c_rel, linewidth=1.0, alpha=0.45,
+                                  color=compare_colors[i % len(compare_colors)],
+                                  label=f"{name} σ/w (final {c_rel[-1]:.2f}, σ={cd['sigma'][-1]:.3f})")
+        ax_sigma.plot(f["gens"], f_rel, "red", linewidth=1.8,
+                      label=f"{focus_name} σ/w (final {f_rel[-1]:.2f}, σ={f['sigma'][-1]:.3f})")
+        if f.get("multi_scale"):
+            lo = [0.35 * v if not math.isnan(v) else float("nan") for v in f_rel]
+            hi = [1.50 * v if not math.isnan(v) else float("nan") for v in f_rel]
+            ax_sigma.fill_between(f["gens"], lo, hi, color="red", alpha=0.12,
+                                  label=f"multi-scale [0.35×..1.5×] ({lo[-1]:.2f}..{hi[-1]:.2f})")
+        ax_sigma.axhline(y=0.25, color="gray", linestyle="--", linewidth=0.7, alpha=0.5,
+                         label="typical 0.25× equilibrium")
+        ax_sigma.set_ylabel("Relative step σ / w_rms")
+        # Cap y at 0.80 so gen-1 Xavier spike (~1.5x) doesn't squash gens 2..800
+        ax_sigma.set_ylim(0, 0.80)
+        ax_sigma.grid(True, linewidth=0.4, alpha=0.4)
+        ax_sigma.set_xlim(0, args.total_gens)
+
+        ax_w = ax_sigma.twinx()
+        ax_w.plot(f["gens"], f["w_rms"], color="tab:purple", linestyle=":", linewidth=1.3, alpha=0.85,
+                  label=f"w_rms (final {f['w_rms'][-1]:.3f})")
+        ax_w.set_ylabel("w_rms", color="tab:purple")
+        ax_w.tick_params(axis="y", labelcolor="tab:purple")
+        ax_w.set_ylim(bottom=0)
+        h1, l1 = ax_sigma.get_legend_handles_labels()
+        h2, l2 = ax_w.get_legend_handles_labels()
+        ax_sigma.legend(h1 + h2, l1 + l2, loc="upper right", framealpha=0.9, fontsize=8.5)
+    else:
+        for i, (name, cd) in enumerate(compares):
+            if cd["gens"]:
+                ax_sigma.plot(cd["gens"], cd["sigma"], linewidth=1.0, alpha=0.45,
+                              color=compare_colors[i % len(compare_colors)],
+                              label=f"{name} (final {cd['sigma'][-1]:.3f})")
+        ax_sigma.plot(f["gens"], f["sigma"], "red", linewidth=1.8,
+                      label=f"{focus_name} (final {f['sigma'][-1]:.3f})")
+        ax_sigma.axhline(y=0.05, color="gray", linestyle="--", linewidth=0.7, alpha=0.6,
+                         label="sigma floor 0.05")
+        ax_sigma.set_ylabel("bestSigma")
+        ax_sigma.grid(True, linewidth=0.4, alpha=0.4)
+        ax_sigma.legend(loc="upper right", framealpha=0.9, fontsize=9)
+        ax_sigma.set_ylim(bottom=0)
+        ax_sigma.set_xlim(0, args.total_gens)
 
     # --- Panel 6 top: whh_xh_ratio (signal 1) ---
     if _all_zeros_or_nan(f["whh_xh_ratio"]):
