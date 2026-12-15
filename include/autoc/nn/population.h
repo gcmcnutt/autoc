@@ -39,10 +39,11 @@ inline void nn_init_population(NNPopulation& pop,
 // Arithmetic crossover (BLX-alpha blend)
 NNGenome nn_arithmetic_crossover(const NNGenome& parent1, const NNGenome& parent2, float alpha);
 
-// Gaussian mutation with self-adaptive sigma and optional mild L2 weight decay.
-// w_i <- (1 - weight_decay) * w_i + N(0, sigma^2). Applied to mutated offspring
-// ONLY (never on elite clones).
-void nn_gaussian_mutation(NNGenome& genome, double weight_decay = 0.0);
+// Gaussian mutation with self-adaptive sigma, optional mild L2 weight decay,
+// and optional multi-scale step multiplier (1.0 = legacy bit-identical).
+// w_i <- (1 - weight_decay) * w_i + N(0, (sigma * sigma_scale)^2). Applied to
+// mutated offspring ONLY (never on elite clones).
+void nn_gaussian_mutation(NNGenome& genome, double weight_decay = 0.0, double sigma_scale = 1.0);
 
 // 045 Phase 0d — RMS of all genome weights (logged as w_rms in #NNGen).
 double nn_weight_rms(const NNGenome& genome);
@@ -76,6 +77,7 @@ struct NNEvolveParams {
     int elitism_count = 1;       // GP & NN: AddBestToNewPopulation
     double elitism_band = 0.0;   // 045 Phase 0d: LexicographicElitismBand (e.g. 0.005 = 0.5%)
     double weight_decay = 0.0;   // 045 Phase 0d: NNWeightDecay (e.g. 0.003; mutated offspring only)
+    bool multi_scale_mutation = false; // 046 M2: multi-scale sigma on mutation-only offspring
     SelectionFn select;          // Selection function (default: tournament on scalar fitness)
 };
 

@@ -2032,6 +2032,7 @@ static void runNNEvolution(
       evoParams.elitism_count = cfg.addBestToNewPopulation;    // GP & NN
       evoParams.elitism_band = cfg.lexicographicElitismBand;   // 045 Phase 0d
       evoParams.weight_decay = cfg.nnWeightDecay;              // 045 Phase 0d
+      evoParams.multi_scale_mutation = cfg.nnMultiScaleMutation; // 046 M2
 
       // Selection strategy (015)
       SelectionMode selMode = parseSelectionMode(cfg.selectionMode);
@@ -2044,12 +2045,15 @@ static void runNNEvolution(
         // 035 FR-003 — MAD-relative epsilon when LexicaseEpsilonMode=mad,
         // else the constant 0.5-floor path.
         const bool useMadEps = (cfg.lexicaseEpsilonMode == "mad");
-        // 045 Phase 0d — conditional composite control-effort tie-break inside
-        // every tracking score case (046 Layout v5 retired EnablePredictorHead).
+        // 045 Phase 0d + 046 M2 — conditional composite control-effort tie-break inside
+        // every tracking score case, optional glider-free conditional energy, and score eps scale.
         const bool controlEffortTiebreak = cfg.controlEffortTiebreak;
-        evoParams.select = [allScores, useMadEps, controlEffortTiebreak](const NNPopulation&) {
+        const bool standaloneEnergy = cfg.lexicaseStandaloneEnergy;
+        const double scoreEpsScale = cfg.lexicaseScoreEpsScale;
+        evoParams.select = [allScores, useMadEps, controlEffortTiebreak,
+                            standaloneEnergy, scoreEpsScale](const NNPopulation&) {
           return lexicase_select(allScores, static_cast<int>(allScores.size()), useMadEps,
-                                 0.05, controlEffortTiebreak);
+                                 0.05, controlEffortTiebreak, standaloneEnergy, scoreEpsScale);
         };
       } else if (selMode == SelectionMode::MINIMAX) {
         // Recompute fitness as minimax for tournament selection
@@ -2536,6 +2540,9 @@ int main(int argc, char** argv)
                  << " (ControlEffortSlewTau=" << cfg.controlEffortSlewTau
                  << ", InavRcExpo=" << cfg.inavRcExpo
                  << ", LexicographicElitismBand=" << cfg.lexicographicElitismBand
+                 << ", LexicaseStandaloneEnergy=" << (cfg.lexicaseStandaloneEnergy ? "true" : "false")
+                 << ", LexicaseScoreEpsScale=" << cfg.lexicaseScoreEpsScale
+                 << ", NNMultiScaleMutation=" << (cfg.nnMultiScaleMutation ? "true" : "false")
                  << ", NNWeightDecay=" << cfg.nnWeightDecay << ")" << std::endl;
   generationPaths = generateSmoothPaths(const_cast<char*>(cfg.generatorMethod.c_str()),
                                         cfg.simNumPathsPerGen,

@@ -74,12 +74,17 @@ NNGenome nn_arithmetic_crossover(const NNGenome& parent1, const NNGenome& parent
 // T062: Gaussian mutation with self-adaptive sigma
 // ============================================================
 
-void nn_gaussian_mutation(NNGenome& genome, double weight_decay) {
+void nn_gaussian_mutation(NNGenome& genome, double weight_decay, double sigma_scale) {
     // Self-adapt sigma: sigma' = sigma * exp(tau * N(0,1))
     // tau = 1 / sqrt(2 * n) per Schwefel (1981)
     double n = static_cast<double>(genome.weights.size());
     double tau = 1.0 / std::sqrt(2.0 * n);
     double sigma_perturbation = std::exp(tau * randGaussian(1.0));
+    if (sigma_scale != 1.0 && sigma_scale > 0.0) {
+        // Gently pull stored sigma toward the chosen multi-scale regime so winning
+        // fine/coarse offspring adapt sigma faster than tau ≈ 0.013 alone.
+        sigma_perturbation *= std::pow(sigma_scale, 0.25);
+    }
     genome.mutation_sigma = static_cast<float>(genome.mutation_sigma * sigma_perturbation);
 
     // Clamp sigma to reasonable range (sigma floor from config if set)
@@ -88,11 +93,15 @@ void nn_gaussian_mutation(NNGenome& genome, double weight_decay) {
     if (genome.mutation_sigma < sigma_min) genome.mutation_sigma = sigma_min;
     if (genome.mutation_sigma > SIGMA_MAX) genome.mutation_sigma = SIGMA_MAX;
 
-    // Mutate weights with mild L2 weight decay: w <- (1 - lambda) * w + N(0, sigma^2)
+    const double applied_sigma = (sigma_scale > 0.0)
+        ? (static_cast<double>(genome.mutation_sigma) * sigma_scale)
+        : static_cast<double>(genome.mutation_sigma);
+
+    // Mutate weights with mild L2 weight decay: w <- (1 - lambda) * w + N(0, applied_sigma^2)
     const double decay_factor = 1.0 - std::clamp(weight_decay, 0.0, 1.0);
     for (size_t i = 0; i < genome.weights.size(); i++) {
         const double decayed = decay_factor * static_cast<double>(genome.weights[i]);
-        genome.weights[i] = static_cast<float>(decayed + randGaussian(genome.mutation_sigma));
+        genome.weights[i] = static_cast<float>(decayed + randGaussian(applied_sigma));
     }
 }
 
@@ -271,7 +280,14 @@ void nn_evolve_generation(NNPopulation& pop, const NNEvolveParams& params) {
             int p = selectParent(pop);
             NNGenome child = pop.individuals[p]; // copy
             child.generation = pop.generation + 1;
-            nn_gaussian_mutation(child, params.weight_decay);
+            double sigma_scale = 1.0;
+            if (params.multi_scale_mutation) {
+                // 046 M2: multi-scale local refinement (35% fine 0.35x, 50% nominal 1.0x, 15% jump 1.5x)
+                const double ms = randDouble();
+                if (ms < 0.35) sigma_scale = 0.35;
+                else if (ms >= 0.85) sigma_scale = 1.5;
+            }
+            nn_gaussian_mutation(child, params.weight_decay, sigma_scale);
             next_gen.push_back(std::move(child));
         } else {
             // Crossover only, no mutation (remainder)

@@ -39,14 +39,21 @@ LexicaseStats drainLexicaseStats();  // returns the accumulated counters and zer
 //   use_mad_epsilon == true  (mad):      eps = per-axis MAD (median abs deviation)
 //                                        of the field over the surviving candidates.
 //
-// Conditional tie-break (045 Phase 0d):
+// Conditional tie-break (045 Phase 0d + 046 M2 tuning):
 //   When `control_effort_tiebreak == true`, inside every tracking `score` case,
-//   after filtering S1 on `score`, filter S2 on `ScenarioScore::control_effort`
-//   (lower is better). Smoothness only discriminates among candidates that track
-//   equally well on this scenario; a passive flyer never enters the tie-break.
+//   after filtering S1 on `score` (with `score_eps_scale` multiplying the score
+//   epsilon so sparse-reward M2 lets near-tied trackers enter tie-breaking),
+//   filter S2 on `ScenarioScore::control_effort` (lower is better).
+//   When `standalone_energy == false` (046 M2 glider-free mode), standalone
+//   `energy_score` cases are omitted from the shuffled pool so zero-tracking
+//   passive gliders can never win a parent pick; instead, `energy_score` runs
+//   as a second conditional tie-break after `control_effort` inside `score`
+//   cases (strictly among surviving trackers).
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon = 0.05,
-                    bool control_effort_tiebreak = false);  // 045 Phase 0d — conditional effort tie-break
+                    bool control_effort_tiebreak = false,   // 045 Phase 0d — conditional effort tie-break
+                    bool standalone_energy = true,          // 046 M2 — false moves energy to conditional tie-break
+                    double score_eps_scale = 1.0);          // 046 M2 — multiplier on tracking score epsilon
 
 // Minimax fitness: worst-case scenario drives selection.
 double minimax_fitness(const std::vector<ScenarioScore>& scores);

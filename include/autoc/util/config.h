@@ -195,6 +195,17 @@ struct AutocConfig {
     double controlEffortSlewTau = 2.0;         // τ_s (τ_s² = 4.0) weighting Δy_pt² + Δy_rl² + Δu_th² (post-expo y)
     double inavRcExpo = 65.0;                  // INAV ACRO rc_expo [0..100] % (matches hb1_streamer.xml & inav-hb1.cfg)
     double lexicographicElitismBand = 0.005;   // 0.5% of |best_raw_score| for calm-elite tie-break
+    // 046 M2 population & calmness tuning (t5 wrap):
+    //   - lexicaseStandaloneEnergy: true = M1 legacy (50% standalone energy_score cases);
+    //     false = M2 glider-free (energy_score runs only as a conditional tie-break inside
+    //     tracking score cases, after control_effort, so zero-tracking gliders never win).
+    //   - lexicaseScoreEpsScale: multiplier on tracking-score MAD epsilon (> 0; 1.0 = legacy,
+    //     1.5 widens sparse M2 score tie-break entry so control_effort votes on ~50% of picks).
+    //   - nnMultiScaleMutation: when true, mutation-only offspring sample multi-scale sigma
+    //     (35% fine 0.35x, 50% nominal 1.0x, 15% jump 1.5x) to prevent self-adaptive sigma lock-in.
+    bool lexicaseStandaloneEnergy = true;
+    double lexicaseScoreEpsScale = 1.0;
+    bool nnMultiScaleMutation = false;
     // 038 t7 — tracker-only: derive the CHASE's per-scenario variation seed
     // from the M1 SOURCE's recorded scenarioSeed instead of a fresh M2 seed, so
     // the chase flies the SAME realized wind/thermal/gust + entry + craft +
@@ -545,6 +556,9 @@ struct AutocConfig {
     X(double,         controlEffortSlewTau,      "ControlEffortSlewTau") \
     X(double,         inavRcExpo,                "InavRcExpo") \
     X(double,         lexicographicElitismBand,  "LexicographicElitismBand") \
+    X(bool,           lexicaseStandaloneEnergy,  "LexicaseStandaloneEnergy") \
+    X(double,         lexicaseScoreEpsScale,     "LexicaseScoreEpsScale") \
+    X(bool,           nnMultiScaleMutation,      "NNMultiScaleMutation") \
     X(int,            trackerChaseUseSourceScenarioSeed, "TrackerChaseUseSourceScenarioSeed") \
     X(double,         hullCrashPenaltyFactor,    "HullCrashPenaltyFactor") \
     X(double,         oobCrashPenaltyWeight,     "OobCrashPenaltyWeight") \

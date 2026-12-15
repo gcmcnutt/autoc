@@ -271,7 +271,9 @@ TEST(ContractConfig, ConfigFieldsMacroCount) {
     // 046 US3 added CameraMaxHalfAngleDeg + TrackerSignalMode + 4 SignalLayer* +
     // SignalHoldMode + 4 layer thresholds (+11) → 191; Layout v5 retired
     // EnablePredictorHead (−1) → 190.
-    EXPECT_EQ(n, 190u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
+    // 046 t6 added LexicaseStandaloneEnergy, LexicaseScoreEpsScale,
+    // NNMultiScaleMutation (+3) → 193.
+    EXPECT_EQ(n, 193u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
                          "expected count and confirm parse+print still match";
 }
 
@@ -517,8 +519,18 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
             << name << " must set ControlEffortSlewTau = 2.0";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "InavRcExpo", -1.0), 65.0)
             << name << " must set InavRcExpo = 65.0";
-        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicographicElitismBand", -1.0), 0.005)
-            << name << " must set LexicographicElitismBand = 0.005";
+        const bool isM2Ini = (std::string(name).find("tracker") != std::string::npos ||
+                              std::string(name).find("m2") != std::string::npos);
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicographicElitismBand", -1.0),
+                         isM2Ini ? 0.02 : 0.005)
+            << name << " must set LexicographicElitismBand = " << (isM2Ini ? 0.02 : 0.005);
+        EXPECT_EQ(reader.GetBoolean("", "LexicaseStandaloneEnergy", isM2Ini), !isM2Ini)
+            << name << " must set LexicaseStandaloneEnergy = " << (!isM2Ini ? "true" : "false");
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicaseScoreEpsScale", -1.0),
+                         isM2Ini ? 1.5 : 1.0)
+            << name << " must set LexicaseScoreEpsScale = " << (isM2Ini ? 1.5 : 1.0);
+        EXPECT_EQ(reader.GetBoolean("", "NNMultiScaleMutation", !isM2Ini), isM2Ini)
+            << name << " must set NNMultiScaleMutation = " << (isM2Ini ? "true" : "false");
         EXPECT_DOUBLE_EQ(reader.GetReal("", "NNWeightDecay", -1.0), 0.003)
             << name << " must set NNWeightDecay = 0.003";
     }

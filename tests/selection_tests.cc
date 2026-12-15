@@ -436,3 +436,75 @@ TEST(Selection045LexicographicElitism, LexicographicElitismDoesNotHijackToPassiv
         EXPECT_EQ(ranked[2], 2);
     }
 }
+
+// 046 t6: standalone_energy=false prevents passive zero-tracking gliders from
+// winning lexicase parent picks, while still preferring lower energy among
+// equal-tracking candidates; score_eps_scale widens sparse score MAD entry into
+// the conditional control_effort tie-break.
+TEST(Selection, GliderFreeConditionalEnergyAndScoreEpsScale_046) {
+    rng::seed(20261215);
+    auto makeSc = [](double score, double energy, double effort) {
+        ScenarioScore s;
+        s.score = score;
+        s.energy_score = energy;
+        s.control_effort = effort;
+        return s;
+    };
+
+    // Individual 0: passive glider (terrible tracking -5, ultra-low energy 1, tiny effort 1)
+    // Individual 1: noisy tracker (good tracking -500, high energy 60, high effort 200)
+    // Individual 2: calm efficient tracker (slightly behind -495, medium energy 40, low effort 50)
+    // Individual 3: calm less-efficient tracker (tied -495, higher energy 55, same low effort 50)
+    std::vector<std::vector<ScenarioScore>> pop = {
+        { makeSc(  -5.0,  1.0,   1.0), makeSc(  -5.0,  1.0,   1.0) },
+        { makeSc(-500.0, 60.0, 200.0), makeSc(-500.0, 60.0, 200.0) },
+        { makeSc(-495.0, 40.0,  50.0), makeSc(-495.0, 40.0,  50.0) },
+        { makeSc(-495.0, 55.0,  50.0), makeSc(-495.0, 55.0,  50.0) },
+    };
+
+    // With standalone_energy=true (legacy), the passive glider (0) wins ~50% of picks.
+    int gliderLegacy = 0;
+    for (int i = 0; i < 400; ++i) {
+        if (lexicase_select(pop, 4, /*use_mad_epsilon=*/false, 0.05,
+                            /*control_effort_tiebreak=*/true,
+                            /*standalone_energy=*/true, /*score_eps_scale=*/1.0) == 0) {
+            ++gliderLegacy;
+        }
+    }
+    EXPECT_GT(gliderLegacy, 120) << "legacy standalone_energy=true should select low-energy glider frequently";
+
+    // With standalone_energy=false, passive glider (0) NEVER wins; calm+efficient tracker (2) wins.
+    int counts[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 400; ++i) {
+        int pick = lexicase_select(pop, 4, /*use_mad_epsilon=*/false, 0.05,
+                                   /*control_effort_tiebreak=*/true,
+                                   /*standalone_energy=*/false, /*score_eps_scale=*/1.0);
+        ASSERT_GE(pick, 0);
+        ASSERT_LT(pick, 4);
+        counts[pick]++;
+    }
+    EXPECT_EQ(counts[0], 0) << "standalone_energy=false MUST never select passive zero-tracking glider";
+    EXPECT_EQ(counts[1], 0) << "high-effort noisy tracker must lose control_effort tie-break";
+    EXPECT_EQ(counts[2], 400) << "calm AND energy-efficient tracker must win secondary conditional energy tie-break";
+
+    // Verify score_eps_scale widens MAD entry: with sparse scores (-500, -470, -10, -10, -10),
+    // median=-10, MAD=0! Wait: use non-zero MAD: (-500, -460, -400, -350, -300) -> median=-400,
+    // abs devs=(100, 60, 0, 50, 100) -> MAD=60. Best=-500:
+    //   at scale=0.5 (eps=30): only ind 0 (-500) survives -> noisy ind 0 wins 100%.
+    //   at scale=1.0 (eps=60): ind 0 (-500, eff=200) and ind 1 (-460, eff=40) both survive -> calm ind 1 wins!
+    std::vector<std::vector<ScenarioScore>> sparse = {
+        { makeSc(-500.0, 50.0, 200.0) },
+        { makeSc(-460.0, 50.0,  40.0) },
+        { makeSc(-400.0, 50.0,  40.0) },
+        { makeSc(-350.0, 50.0,  40.0) },
+        { makeSc(-300.0, 50.0,  40.0) },
+    };
+    int pickTight = lexicase_select(sparse, 5, /*use_mad_epsilon=*/true, 0.05,
+                                    /*control_effort_tiebreak=*/true,
+                                    /*standalone_energy=*/false, /*score_eps_scale=*/0.5);
+    int pickWide  = lexicase_select(sparse, 5, /*use_mad_epsilon=*/true, 0.05,
+                                    /*control_effort_tiebreak=*/true,
+                                    /*standalone_energy=*/false, /*score_eps_scale=*/1.0);
+    EXPECT_EQ(pickTight, 0);
+    EXPECT_EQ(pickWide, 1) << "widened score_eps_scale must bring calm near-tie into control_effort tie-break";
+}

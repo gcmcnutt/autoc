@@ -69,31 +69,44 @@ namespace {
 
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon,
-                    bool control_effort_tiebreak) {
+                    bool control_effort_tiebreak,
+                    bool standalone_energy,
+                    double score_eps_scale) {
     if (pop_size <= 0) return 0;
     int num_scenarios = all_scores.empty() ? 0 : static_cast<int>(all_scores[0].size());
     if (num_scenarios == 0) {
         return std::uniform_int_distribution<int>(0, pop_size - 1)(rng::engine());
     }
+    const double eff_score_eps_scale = (std::isfinite(score_eps_scale) && score_eps_scale > 0.0)
+                                           ? score_eps_scale
+                                           : 1.0;
 
     // Build the combined test-case pool: (scenario_idx, field, abs_epsilon_floor,
-    // optional conditional tie-break field applied INSIDE the case).
+    // optional primary & secondary conditional tie-break fields applied INSIDE the case).
     struct TestCase {
         int scenario;
         ScoreField field;
         double epsilon_floor;
+        double eps_scale;
         ScoreField tiebreak;   // nullptr = none
+        ScoreField tiebreak2;  // nullptr = none (used when standalone_energy == false)
     };
     std::vector<TestCase> pool;
-    pool.reserve(static_cast<size_t>(num_scenarios) * 2);
+    pool.reserve(static_cast<size_t>(num_scenarios) * (standalone_energy ? 2u : 1u));
     for (int s = 0; s < num_scenarios; s++) {
-        // 045 Phase 0d: conditional composite control-effort tie-break inside
-        // every tracking score case — only candidates surviving on tracking
-        // enter the effort filter.
-        pool.push_back({s, &ScenarioScore::score, 0.5,
-                        control_effort_tiebreak ? &ScenarioScore::control_effort : nullptr});
-        // 035 FR-001 + 045 E1a: standalone crash-safe convex throttle energy axis.
-        pool.push_back({s, &ScenarioScore::energy_score, 0.5, nullptr});
+        // 045 Phase 0d + 046 M2: conditional composite control-effort tie-break inside
+        // every tracking score case — only candidates surviving on tracking enter.
+        // When standalone_energy == false, energy_score also runs conditionally after
+        // control_effort (or alone if control_effort_tiebreak is off), so zero-tracking
+        // passive gliders can never win a parent slot.
+        ScoreField tb1 = control_effort_tiebreak ? &ScenarioScore::control_effort
+                                                 : (standalone_energy ? nullptr : &ScenarioScore::energy_score);
+        ScoreField tb2 = (!standalone_energy && control_effort_tiebreak) ? &ScenarioScore::energy_score : nullptr;
+        pool.push_back({s, &ScenarioScore::score, 0.5, eff_score_eps_scale, tb1, tb2});
+        if (standalone_energy) {
+            // 035 FR-001 + 045 E1a: standalone crash-safe convex throttle energy axis.
+            pool.push_back({s, &ScenarioScore::energy_score, 0.5, 1.0, nullptr, nullptr});
+        }
     }
 
     // Start with all candidates
@@ -110,7 +123,7 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
     // call. Consumes no PRNG, so Off/Independent pools select bit-identically to
     // the pre-t5 loop (the shuffle and the final draw are the only PRNG users).
     auto filter = [&](const std::vector<int>& cands, int scenario, ScoreField field,
-                      double epsilon_floor) {
+                      double epsilon_floor, double eps_scale) {
         double best_score = 1e30;
         for (int idx : cands) {
             if (idx < static_cast<int>(all_scores.size()) &&
@@ -128,9 +141,9 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     vals.push_back(all_scores[idx][scenario].*field);
                 }
             }
-            score_epsilon = computeMAD(std::move(vals));
+            score_epsilon = computeMAD(std::move(vals)) * eps_scale;
         } else {
-            score_epsilon = std::max(epsilon_floor, std::abs(best_score) * epsilon);
+            score_epsilon = std::max(epsilon_floor, std::abs(best_score) * epsilon) * eps_scale;
         }
         std::vector<int> survivors;
         for (int idx : cands) {
@@ -149,7 +162,7 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
         if (candidates.size() <= 1) break;
         gLexStats.cases_applied++;
 
-        std::vector<int> survivors = filter(candidates, tc.scenario, tc.field, tc.epsilon_floor);
+        std::vector<int> survivors = filter(candidates, tc.scenario, tc.field, tc.epsilon_floor, tc.eps_scale);
         if (!survivors.empty()) {
             candidates = survivors;
         }
@@ -159,7 +172,7 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
         // scenario equally well — a passive flyer was already removed above.
         if (tc.tiebreak != nullptr && candidates.size() > 1) {
             const size_t in = candidates.size();
-            std::vector<int> tb = filter(candidates, tc.scenario, tc.tiebreak, tc.epsilon_floor);
+            std::vector<int> tb = filter(candidates, tc.scenario, tc.tiebreak, tc.epsilon_floor, 1.0);
             if (!tb.empty()) {
                 candidates = tb;
             }
@@ -167,6 +180,13 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
             gLexStats.tiebreak_in += static_cast<long>(in);
             gLexStats.tiebreak_out += static_cast<long>(candidates.size());
             if (candidates.size() < in) gLexStats.tiebreaks_bit++;
+        }
+        // 046 M2: optional secondary conditional energy tie-break (when standalone_energy == false).
+        if (tc.tiebreak2 != nullptr && candidates.size() > 1) {
+            std::vector<int> tb2 = filter(candidates, tc.scenario, tc.tiebreak2, tc.epsilon_floor, 1.0);
+            if (!tb2.empty()) {
+                candidates = tb2;
+            }
         }
     }
 

@@ -166,6 +166,7 @@ bool phase0dConfigValid(const AutocConfig& cfg) {
            std::isfinite(cfg.controlEffortSlewTau) && cfg.controlEffortSlewTau >= 0.0 &&
            std::isfinite(cfg.inavRcExpo) && cfg.inavRcExpo >= 0.0 && cfg.inavRcExpo <= 100.0 &&
            std::isfinite(cfg.lexicographicElitismBand) && cfg.lexicographicElitismBand >= 0.0 && cfg.lexicographicElitismBand <= 1.0 &&
+           std::isfinite(cfg.lexicaseScoreEpsScale) && cfg.lexicaseScoreEpsScale > 0.0 &&
            std::isfinite(cfg.nnWeightDecay) && cfg.nnWeightDecay >= 0.0 && cfg.nnWeightDecay < 1.0;
 }
 
@@ -316,6 +317,7 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << ", ControlEffortSlewTau=" << config->controlEffortSlewTau
             << ", InavRcExpo=" << config->inavRcExpo << " (must be in [0, 100])"
             << ", LexicographicElitismBand=" << config->lexicographicElitismBand << " (must be in [0, 1])"
+            << ", LexicaseScoreEpsScale=" << config->lexicaseScoreEpsScale << " (must be > 0)"
             << ", NNWeightDecay=" << config->nnWeightDecay << " (must be in [0, 1))."
             << std::endl;
         exit(1);

@@ -294,3 +294,52 @@ TEST(NNMutation, WeightDecayNeverMutatesEliteClones_045) {
     EXPECT_EQ(pop.individuals[0].weights, eliteWeightsBefore)
         << "elite clone must be preserved bit-identically with zero weight decay";
 }
+
+// 046 t6: multi-scale mutation produces both fine local refinements and coarse jumps
+// while honoring sigma_floor and never disturbing elite clones.
+TEST(NNMutation, MultiScaleMutationProducesFineAndCoarseSteps_046) {
+    rng::seed(46202612);
+    nn_sigma_floor = 0.05f;
+
+    NNPopulation pop;
+    std::vector<int> topology = {16, 16, 3};
+    nn_init_population(pop, topology, 200);
+
+    // Zero all weights and pin uniform sigma = 0.12 so delta RMS directly measures applied sigma.
+    for (auto& ind : pop.individuals) {
+        std::fill(ind.weights.begin(), ind.weights.end(), 0.0f);
+        ind.mutation_sigma = 0.12f;
+        ind.fitness = -10.0;
+    }
+    pop.individuals[0].fitness = -100.0;
+
+    NNEvolveParams params;
+    params.tournament_size = 2;
+    params.crossover_prob = 0.0;
+    params.creation_prob = 0.0;
+    params.mutation_prob = 100.0;
+    params.crossover_alpha = 0.5f;
+    params.elitism_count = 5;
+    params.weight_decay = 0.0;
+    params.multi_scale_mutation = true;
+
+    nn_evolve_generation(pop, params);
+
+    // Top 5 elites untouched
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_DOUBLE_EQ(nn_weight_rms(pop.individuals[i]), 0.0);
+        EXPECT_FLOAT_EQ(pop.individuals[i].mutation_sigma, 0.12f);
+    }
+
+    int fineCount = 0, coarseCount = 0;
+    for (int i = 5; i < pop.population_size; ++i) {
+        EXPECT_GE(pop.individuals[i].mutation_sigma, nn_sigma_floor);
+        const double rms = nn_weight_rms(pop.individuals[i]);
+        // Fine 0.35x: stored sigma ~0.12*0.77=0.092, applied ~0.032; nominal ~0.12; jump ~0.20
+        if (rms < 0.06) ++fineCount;
+        if (rms > 0.16) ++coarseCount;
+    }
+    EXPECT_GT(fineCount, 40) << "expected ~35% fine local-refinement offspring (~68 of 195)";
+    EXPECT_GT(coarseCount, 10) << "expected ~15% coarse jump offspring (~29 of 195)";
+    nn_sigma_floor = 0.0f;
+}
