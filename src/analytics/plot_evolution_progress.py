@@ -59,6 +59,7 @@ Usage:
 """
 
 import argparse
+from datetime import datetime
 import math
 import re
 import sys
@@ -69,6 +70,7 @@ from cadence import CadenceUnknown, tick_sec_from_log   # 041 T009
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 
 NNGEN_RE = re.compile(
     r"#NNGen\s+gen=(\d+)"
@@ -123,6 +125,34 @@ NN_ELITE_BEST_RE = re.compile(
 # the cause. A key=value line should be read as key=value.
 GENCRASH_LINE = re.compile(r"#GenCrash\s+(.*)$")
 GENCRASH_KV = re.compile(r"(\w+)=(-?\d+)")
+GENCRASH_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*#GenCrash\s+gen=(\d+)\b")
+
+
+def _roll_med(y, w=11):
+    y = np.asarray(y, float)
+    if len(y) < w:
+        return y
+    pad = w // 2
+    yp = np.pad(y, pad, mode="edge")
+    return np.array([np.median(yp[i:i + w]) for i in range(len(y))])
+
+
+def _parse_runtime(text):
+    gens, times = [], []
+    for line in text.splitlines():
+        m = GENCRASH_TS_RE.match(line)
+        if not m:
+            continue
+        gens.append(int(m.group(2)))
+        times.append(datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+    rt_g, rt_s = [], []
+    for i in range(1, len(gens)):
+        if gens[i] == gens[i - 1] + 1:
+            dt = (times[i] - times[i - 1]).total_seconds()
+            if 0 < dt < 3600:
+                rt_g.append(gens[i])
+                rt_s.append(dt)
+    return rt_g, rt_s
 
 
 def _parse_float_or_nan(s):
@@ -135,11 +165,12 @@ def _parse_float_or_nan(s):
 
 def load_stc(path: Path):
     rows = dict(gens=[], best=[], avg=[], worst=[], sigma=[], w_rms=[],
-                streak=[], pct=[], stability=[], energy=[],
-                whh_xh_ratio=[], w_xh0_cv=[], w_xh1_cv=[], w_hh_cv=[], excessRot=[], rotRatio=[],
-                multi_scale=False)
-    text = path.read_text()
+                streak=[], pct=[], stability=[], energy=[], ctrlEffort=[],
+                whh_xh_ratio=[], excessRot=[], rotRatio=[],
+                rt_gens=[], rt_sec=[], multi_scale=False)
+    text = path.read_text(errors="replace")
     rows["multi_scale"] = bool(re.search(r"NNMultiScaleMutation\s*[:=]\s*(?:1|true)", text, re.I))
+    rows["rt_gens"], rows["rt_sec"] = _parse_runtime(text)
     for line in text.splitlines():
         m = NNGEN_RE.search(line)
         if not m:
@@ -154,24 +185,19 @@ def load_stc(path: Path):
         rows["pct"].append(float(m.group(7)))
         rows["stability"].append(_parse_float_or_nan(m.group(8)) if m.group(8) is not None else 0.0)
         rows["energy"].append(_parse_float_or_nan(m.group(9)) if m.group(9) is not None else 0.0)
+        rows["ctrlEffort"].append(_parse_float_or_nan(m.group("ctrlEffort")))
         rows["whh_xh_ratio"].append(_parse_float_or_nan(m.group("whh")))
-        rows["w_xh0_cv"].append(_parse_float_or_nan(m.group("cv0")))
-        rows["w_xh1_cv"].append(_parse_float_or_nan(m.group("cv1")))
-        rows["w_hh_cv"].append(_parse_float_or_nan(m.group("cvh")))
         rows["excessRot"].append(_parse_float_or_nan(m.group("excessRot")))  # 043 T102
         rows["rotRatio"].append(_parse_float_or_nan(m.group("rotRatio")))
     return rows
 
 
 def load_log(path: Path):
-    """Load comparator best-fitness trajectory. Auto-detects format in order:
-      1. `#NNGen gen=N best=...` (post-028 .stc / log) — has sigma (and post-045 w_rms).
-      2. `Gen N Best=...` (pre-028 worker logs) — has sigma.
-      3. `NN_ELITE_(SAME|DIVERGED): gen=N fitness=X` (current autoc.log) —
-         sigma absent (NaN), best-fitness still plottable.
-    Tries each in order, stops at the first one with hits."""
-    rows = dict(gens=[], best=[], sigma=[], w_rms=[])
-    text = path.read_text()
+    """Load comparator trajectories (best, sigma/w_rms, ctrlEffort, rotRatio, wall-clock)."""
+    rows = dict(gens=[], best=[], sigma=[], w_rms=[], ctrlEffort=[], rotRatio=[],
+                rt_gens=[], rt_sec=[])
+    text = path.read_text(errors="replace")
+    rows["rt_gens"], rows["rt_sec"] = _parse_runtime(text)
     for line in text.splitlines():
         m = NNGEN_RE.search(line)
         if not m:
@@ -180,6 +206,8 @@ def load_log(path: Path):
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float(m.group(5)))
         rows["w_rms"].append(_parse_float_or_nan(m.group("wrms")))
+        rows["ctrlEffort"].append(_parse_float_or_nan(m.group("ctrlEffort")))
+        rows["rotRatio"].append(_parse_float_or_nan(m.group("rotRatio")))
     if rows["gens"]:
         return rows
     for line in text.splitlines():
@@ -190,6 +218,8 @@ def load_log(path: Path):
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float(m.group(5)))
         rows["w_rms"].append(float("nan"))
+        rows["ctrlEffort"].append(float("nan"))
+        rows["rotRatio"].append(float("nan"))
     if rows["gens"]:
         return rows
     for line in text.splitlines():
@@ -200,6 +230,8 @@ def load_log(path: Path):
         rows["best"].append(float(m.group(2)))
         rows["sigma"].append(float("nan"))
         rows["w_rms"].append(float("nan"))
+        rows["ctrlEffort"].append(float("nan"))
+        rows["rotRatio"].append(float("nan"))
     return rows
 
 
@@ -321,28 +353,21 @@ def main():
     status = "live" if f["gens"][-1] < args.total_gens else "final"
     print(f"loaded {n} gens from {focus_path} ({status})")
 
-    fig = plt.figure(figsize=(20, 14))
-    if crash_data is not None:
-        left_rows = 5
-        left_heights = [3, 2, 2, 2, 1.2]
-    else:
-        left_rows = 4
-        left_heights = [3, 2, 2, 2]
+    fig = plt.figure(figsize=(20, 13))
     gs_left = fig.add_gridspec(
-        left_rows, 1, left=0.05, right=0.48, top=0.95, bottom=0.05,
-        hspace=0.30, height_ratios=left_heights)
+        4, 1, left=0.055, right=0.48, top=0.95, bottom=0.055,
+        hspace=0.28, height_ratios=[3, 2, 2, 1.5])
     gs_right = fig.add_gridspec(
-        4, 1, left=0.55, right=0.98, top=0.95, bottom=0.05,
-        hspace=0.30, height_ratios=[3, 2, 2, 2])
-    ax_fit       = fig.add_subplot(gs_left[0])
-    ax_streak    = fig.add_subplot(gs_left[1], sharex=ax_fit)
-    ax_stability = fig.add_subplot(gs_left[2], sharex=ax_fit)
-    ax_energy    = fig.add_subplot(gs_left[3], sharex=ax_fit)
-    ax_crash     = fig.add_subplot(gs_left[4], sharex=ax_fit) if crash_data else None
-    ax_sigma     = fig.add_subplot(gs_right[0])
-    ax_ratio     = fig.add_subplot(gs_right[1], sharex=ax_sigma)
-    ax_cv        = fig.add_subplot(gs_right[2], sharex=ax_sigma)
-    ax_rot       = fig.add_subplot(gs_right[3], sharex=ax_sigma)   # 043 T102
+        4, 1, left=0.555, right=0.98, top=0.95, bottom=0.055,
+        hspace=0.28, height_ratios=[3, 2, 2, 1.5])
+    ax_fit    = fig.add_subplot(gs_left[0])
+    ax_streak = fig.add_subplot(gs_left[1], sharex=ax_fit)
+    ax_effort = fig.add_subplot(gs_left[2], sharex=ax_fit)
+    ax_crash  = fig.add_subplot(gs_left[3], sharex=ax_fit)
+    ax_sigma  = fig.add_subplot(gs_right[0])
+    ax_rt     = fig.add_subplot(gs_right[1], sharex=ax_sigma)
+    ax_rot    = fig.add_subplot(gs_right[2], sharex=ax_sigma)
+    ax_ratio  = fig.add_subplot(gs_right[3], sharex=ax_sigma)
 
     compare_colors = ["tab:blue", "tab:green", "tab:purple", "tab:orange"]
 
@@ -393,50 +418,30 @@ def main():
     l2, lab2 = axr.get_legend_handles_labels()
     ax_streak.legend(l1 + l2, lab1 + lab2, loc="upper left", framealpha=0.9, fontsize=9)
 
-    # --- Panel 3: stability ---
-    ax_stability.plot(f["gens"], f["stability"], "tab:olive", linewidth=1.6,
-                      label=f"stability (final {f['stability'][-1]:.1f})")
-    ax_stability.axhline(y=0, color="gray", linestyle="--", linewidth=0.7, alpha=0.6)
-    ax_stability.set_ylabel("Σ stability_score")
-    ax_stability.grid(True, linewidth=0.4, alpha=0.4)
-    ax_stability.legend(loc="upper right", framealpha=0.9, fontsize=9)
-
-    # --- Panel 4: energy ---
-    ax_energy.plot(f["gens"], f["energy"], "tab:cyan", linewidth=1.6,
-                   label=f"energy (final {f['energy'][-1]:.1f})")
-    ax_energy.axhline(y=0, color="gray", linestyle="--", linewidth=0.7, alpha=0.6)
-    ax_energy.set_ylabel("Σ energy_score")
-    ax_energy.grid(True, linewidth=0.4, alpha=0.4)
-    ax_energy.legend(loc="upper right", framealpha=0.9, fontsize=9)
-
-    # --- Panel 9 (043 T102): elite rotation over the path's demand ---
-    # rotRatio = Σ craft rotation / Σ path direction change over the elite's 294
-    # scenarios. 1.0 would be "rotate exactly as much as the path turns" (a
-    # perfect pilot sits above 1 — roll-in/out is real). No fixed reference line:
-    # a flat number reads as a target and none exists — the comparison is a
-    # reference run's own trajectory at matched gens (tracking_by_path --ref; t3
-    # fell 11.8x → 4.55x with no rotation axis). Pre-T102 logs carry no field →
-    # NaN → the compare overlay is simply absent.
-    rr = f.get("rotRatio", [])
-    if rr and any(not math.isnan(v) for v in rr):
-        ax_rot.plot(f["gens"], rr, "tab:brown", linewidth=1.6,
-                    label=f"{focus_name} rotRatio (final {rr[-1]:.2f}x)")
-        ax_rot.axhline(y=1.0, color="gray", linestyle=":", linewidth=0.7, alpha=0.6,
-                       label="1.0x = path demand")
-        ax_rot.set_ylabel("craft / path rotation")
-        ax_rot.set_ylim(bottom=0)
-        ax_rot.legend(loc="upper right", framealpha=0.9, fontsize=9)
+    # --- Panel 3 (left): control effort (or legacy energy fallback) ---
+    ce = f.get("ctrlEffort", [])
+    if ce and not _all_nan(ce):
+        for i, (name, cd) in enumerate(compares):
+            c_ce = cd.get("ctrlEffort", [])
+            if cd["gens"] and c_ce and not _all_nan(c_ce):
+                ax_effort.plot(cd["gens"], c_ce, linewidth=1.0, alpha=0.45,
+                               color=compare_colors[i % len(compare_colors)],
+                               label=f"{name} (final {c_ce[-1]:.0f})")
+        ax_effort.plot(f["gens"], ce, "tab:cyan", linewidth=1.7,
+                       label=f"ctrlEffort (final {ce[-1]:.0f})")
+        ax_effort.set_ylabel("ctrlEffort (lower = calmer)")
     else:
-        ax_rot.text(0.5, 0.5, "no rotRatio in log (pre-043-T102 run)",
-                    transform=ax_rot.transAxes, ha="center", va="center", color="gray")
-        ax_rot.set_yticks([])
-    ax_rot.grid(True, linewidth=0.4, alpha=0.4)
-    ax_rot.set_xlabel("Generation")
+        ax_effort.plot(f["gens"], f["energy"], "tab:cyan", linewidth=1.6,
+                       label=f"energy (final {f['energy'][-1]:.1f})")
+        ax_effort.set_ylabel("Σ energy_score")
+    ax_effort.set_ylim(bottom=0)
+    ax_effort.grid(True, linewidth=0.4, alpha=0.4)
+    ax_effort.legend(loc="upper right", framealpha=0.9, fontsize=9)
 
-    # --- Panel 5 (left col, optional): crash rate from .log file ---
-    if ax_crash is not None and crash_data is not None and crash_data["gens"]:
+    # --- Panel 4 (left): crash rate from .log file ---
+    if crash_data is not None and crash_data["gens"]:
         ax_crash.plot(crash_data["gens"], crash_data["rate"], color="tab:red",
-                      linewidth=1.4,
+                      linewidth=1.5,
                       label=f"crash rate (final {crash_data['rate'][-1]:.1f}% — "
                             f"{crash_data['crashes'][-1]}/{crash_data['total'][-1]})")
         ax_crash.set_yscale("symlog", linthresh=0.41)
@@ -448,6 +453,56 @@ def main():
         ax_crash.set_ylabel("Crash % (symlog)")
         ax_crash.grid(True, linewidth=0.4, alpha=0.4, which="both")
         ax_crash.legend(loc="upper right", framealpha=0.9, fontsize=9)
+    else:
+        ax_crash.text(0.5, 0.5, "no #GenCrash lines in log",
+                      transform=ax_crash.transAxes, ha="center", va="center", color="gray")
+        ax_crash.set_yticks([])
+    ax_crash.set_xlabel("Generation")
+
+    # --- Panel 6 (right): per-gen wall-clock (population survival / collapse proxy) ---
+    has_rt = False
+    for i, (name, cd) in enumerate(compares):
+        if cd.get("rt_gens"):
+            has_rt = True
+            c = compare_colors[i % len(compare_colors)]
+            ax_rt.plot(cd["rt_gens"], _roll_med(cd["rt_sec"]), linewidth=1.1, alpha=0.50, color=c,
+                       label=f"{name} (med {np.median(cd['rt_sec']):.0f}s)")
+    if f.get("rt_gens"):
+        has_rt = True
+        ax_rt.plot(f["rt_gens"], f["rt_sec"], ".", color="tab:blue", alpha=0.18, ms=3)
+        ax_rt.plot(f["rt_gens"], _roll_med(f["rt_sec"]), color="tab:blue", linewidth=1.7,
+                   label=f"{focus_name} (med {np.median(f['rt_sec']):.0f}s/gen)")
+    if has_rt:
+        ax_rt.set_ylabel("Wall-clock (s/gen)")
+        ax_rt.set_ylim(bottom=0)
+        ax_rt.legend(loc="lower right", framealpha=0.9, fontsize=8.5)
+    else:
+        ax_rt.text(0.5, 0.5, "no #GenCrash timestamps in log",
+                   transform=ax_rt.transAxes, ha="center", va="center", color="gray")
+        ax_rt.set_yticks([])
+    ax_rt.grid(True, linewidth=0.4, alpha=0.4)
+
+    # --- Panel 7 (right): elite rotation over path demand ---
+    rr = f.get("rotRatio", [])
+    if rr and any(not math.isnan(v) for v in rr):
+        for i, (name, cd) in enumerate(compares):
+            c_rr = cd.get("rotRatio", [])
+            if cd["gens"] and c_rr and any(not math.isnan(v) for v in c_rr):
+                ax_rot.plot(cd["gens"], c_rr, linewidth=1.0, alpha=0.45,
+                            color=compare_colors[i % len(compare_colors)],
+                            label=f"{name} (final {c_rr[-1]:.2f}x)")
+        ax_rot.plot(f["gens"], rr, "tab:brown", linewidth=1.6,
+                    label=f"{focus_name} rotRatio (final {rr[-1]:.2f}x)")
+        ax_rot.axhline(y=1.0, color="gray", linestyle=":", linewidth=0.7, alpha=0.6,
+                       label="1.0x = path demand")
+        ax_rot.set_ylabel("craft / path rotation")
+        ax_rot.set_ylim(bottom=0)
+        ax_rot.legend(loc="upper right", framealpha=0.9, fontsize=8.5)
+    else:
+        ax_rot.text(0.5, 0.5, "no rotRatio in log (pre-043-T102 run)",
+                    transform=ax_rot.transAxes, ha="center", va="center", color="gray")
+        ax_rot.set_yticks([])
+    ax_rot.grid(True, linewidth=0.4, alpha=0.4)
 
     # --- Panel 5 (right col): relative mutation scale (sigma / w_rms) + w_rms ---
     # Raw bestSigma is misleading when two runs have very different weight norms
@@ -511,7 +566,7 @@ def main():
         ax_sigma.set_ylim(bottom=0)
         ax_sigma.set_xlim(0, args.total_gens)
 
-    # --- Panel 6 top: whh_xh_ratio (signal 1) ---
+    # --- Panel 8 (right): whh_xh_ratio (RNN engagement) ---
     if _all_zeros_or_nan(f["whh_xh_ratio"]):
         ax_ratio.text(0.5, 0.5, "no recurrent layer (whh_xh_ratio == 0)",
                       transform=ax_ratio.transAxes, ha="center", va="center",
@@ -521,26 +576,12 @@ def main():
         ax_ratio.plot(f["gens"], f["whh_xh_ratio"], "tab:red", linewidth=1.4,
                       label=f"whh_xh_ratio (final {f['whh_xh_ratio'][-1]:.3f})")
         ax_ratio.axhline(y=0.10, color="gray", linestyle="--", linewidth=0.7, alpha=0.6,
-                         label="threshold 0.10 (block-engaged calibration)")
+                         label="threshold 0.10 (block-engaged)")
         ax_ratio.legend(loc="upper right", framealpha=0.9, fontsize=9)
     ax_ratio.set_ylabel("whh_xh_ratio")
+    ax_ratio.set_xlabel("Generation")
     ax_ratio.grid(True, linewidth=0.4, alpha=0.4)
     ax_ratio.set_ylim(bottom=0)
-
-    # --- Panel 6 bottom: w_*_cv (signal 2) ---
-    ax_cv.plot(f["gens"], f["w_xh0_cv"], "tab:orange", linewidth=1.2,
-               label=f"w_xh0_cv (final {f['w_xh0_cv'][-1]:.3f})")
-    ax_cv.plot(f["gens"], f["w_xh1_cv"], "tab:blue", linewidth=1.2,
-               label=f"w_xh1_cv (final {f['w_xh1_cv'][-1]:.3f})")
-    if not _all_nan(f["w_hh_cv"]):
-        ax_cv.plot(f["gens"], f["w_hh_cv"], "tab:red", linewidth=1.4,
-                   label=f"w_hh_cv (final {f['w_hh_cv'][-1]:.3f})")
-    ax_cv.set_xlabel("Generation")
-    (ax_crash or ax_energy).set_xlabel("Generation")
-    ax_cv.set_ylabel("Block CV")
-    ax_cv.grid(True, linewidth=0.4, alpha=0.4)
-    ax_cv.legend(loc="upper right", framealpha=0.9, fontsize=9)
-    ax_cv.set_ylim(bottom=0)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.out, dpi=110)

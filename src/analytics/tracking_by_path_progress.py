@@ -40,6 +40,7 @@ Usage:
       -i autoc.ini --label NAME --total-gens 800 [--cache FILE] [--path3 randomA] -o out.png
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import os
 import re
@@ -156,8 +157,8 @@ def main():
     p.add_argument("--cache", default=None)
     p.add_argument("--path3", default="slot3", help="name for slot 3 (randomA | FortyFive)")
     p.add_argument("--ref", default=None,
-                   help="LABEL:CACHE.csv — overlay a reference run's regiment line (dashed) on every panel, "
-                        "e.g. t3's post-hoc rotRatio trajectory (built once with this script against the pinned run)")
+                   help="LABEL:CACHE.csv — overlay a reference run's regiment line (dashed) on every panel")
+    p.add_argument("--workers", type=int, default=4)
     p.add_argument("-o", "--out", required=True)
     a = p.parse_args()
     ref_label, ref = None, {}
@@ -173,62 +174,64 @@ def main():
     data = load_cache(a.cache)
     todo = [g for g in wanted if g not in data]
     print(f"{len(wanted)} gens requested, {len(todo)} to fetch ({len(wanted)-len(todo)} cached)")
-    for n, gen in enumerate(todo, 1):
-        try:
-            rows = parse_meta(fetch_meta(a.run, gen, a.config))
-        except RuntimeError as e:
-            print(f"  [{n}/{len(todo)}] gen {gen}: SKIP {e}", file=sys.stderr); continue
-        if len(rows) < NPATH:
-            print(f"  [{n}/{len(todo)}] gen {gen}: only {len(rows)} scenarios parsed, skip", file=sys.stderr); continue
-        data[gen] = summarize(rows)
-        al = data[gen]["all"]
-        print(f"  [{n}/{len(todo)}] gen {gen}: score/step {al['mean_score']:.3f} crashes {al['crashes']} rotRatio {al['rot_ratio']:.2f} pctInStreak {al['med_streak']:.1f}%")
-        if n % 10 == 0: save_cache(a.cache, data)
-    save_cache(a.cache, data)
+    if todo:
+        def _do(gen):
+            try:
+                rows = parse_meta(fetch_meta(a.run, gen, a.config))
+            except RuntimeError as e:
+                return gen, None, str(e)
+            if len(rows) < NPATH:
+                return gen, None, f"only {len(rows)} scenarios parsed"
+            return gen, summarize(rows), None
 
-    gens = sorted(g for g in data if g in set(wanted) or True)
+        done = 0
+        with ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex:
+            futs = [ex.submit(_do, g) for g in todo]
+            for fut in as_completed(futs):
+                gen, res, err = fut.result()
+                done += 1
+                if res is None:
+                    print(f"  [{done}/{len(todo)}] gen {gen}: SKIP {err}", file=sys.stderr)
+                    continue
+                data[gen] = res
+                if done == len(todo) or done % 10 == 0:
+                    al = res["all"]
+                    print(f"  [{done}/{len(todo)}] gen {gen}: score/step {al['mean_score']:.3f} "
+                          f"crashes {al['crashes']} pctInStreak {al['med_streak']:.1f}%")
+                    save_cache(a.cache, data)
+        save_cache(a.cache, data)
+
+    gens = sorted(data)
     if not gens:
         print("nothing to plot", file=sys.stderr); return 1
     names = list(PATH_NAMES); names[3] = a.path3
     colors = plt.cm.tab10(np.linspace(0, 1, 10))
-    fig, axes = plt.subplots(4, 1, figsize=(14, 15), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(14, 11.5), sharex=True)
     panels = [("mean_score", "tracking score per step (↑ better)"),
-              ("crashes", "crashes per path (of 49)"),
-              ("rot_ratio", "rotRatio = craft rotation / path demand"),
-              ("med_streak", "pctInStreak (%)  Σ streak_steps / Σ steps")]
+              ("med_streak", "pctInStreak (%)  Σ streak_steps / Σ steps"),
+              ("crashes", "crashes per path (of 49)")]
     for ax, (key, title) in zip(axes, panels):
         for pth in range(NPATH):
             ys = [data[g][pth][key] if pth in data[g] else float("nan") for g in gens]
             ax.plot(gens, ys, color=colors[pth], linewidth=1.2, alpha=0.9, label=f"p{pth} {names[pth]}")
-        # crashes: the regiment total (of 294) would leave the 0–49 per-path axis; show its mean per path
         ys = [data[g]["all"][key] / (NPATH if key == "crashes" else 1) for g in gens]
         ax.plot(gens, ys, color="black", linewidth=2.4, alpha=0.85,
                 label="regiment (mean per path)" if key == "crashes" else "regiment")
         if ref:
-            # The comparison that matters is the SLOPE at matched gens: t3's rotRatio fell
-            # 10.2 → 5.85 over gens 50–396 with no rotation axis at all (natural decline), so
-            # a run with the axis must fall FASTER than this, not merely below the 5.10x line.
             rg = sorted(ref)
             rys = [ref[g]["all"][key] / (NPATH if key == "crashes" else 1) for g in rg]
             ax.plot(rg, rys, color="tab:red", linestyle="--", linewidth=1.6, alpha=0.8,
-                    label=f"{ref_label} regiment (reference run)")
+                    label=f"{ref_label} regiment (ref)")
         ax.set_ylabel(title); ax.grid(True, linewidth=0.4, alpha=0.4)
         ax.set_xlim(0, a.total_gens)
-        if key == "rot_ratio":
-            # No fixed reference line: a flat number reads as a target, and none exists —
-            # the comparison is the --ref run's own trajectory at matched gens (t3 fell
-            # 11.8x → 4.55x with no rotation axis). 1.0x = the path's own demand.
-            ax.axhline(1.0, color="gray", linestyle=":", linewidth=0.7, label="1.0x = path demand")
-            ax.set_ylim(bottom=0)
         if key == "crashes":
             ax.set_ylim(0, 49)
     axes[0].legend(loc="upper left", ncol=4, fontsize=8, framealpha=0.9)
-    axes[1].legend(loc="upper right", ncol=4, fontsize=8, framealpha=0.9)
-    axes[2].legend(loc="upper right", fontsize=8, framealpha=0.9)
+    axes[2].legend(loc="upper right", ncol=4, fontsize=8, framealpha=0.9)
     axes[-1].set_xlabel("generation")
     last = data[gens[-1]]["all"]
     fig.suptitle(f"{a.label} — tracking by path over generations  (gen {gens[-1]}: score/step {last['mean_score']:.3f}, "
-                 f"crashes {last['crashes']}/294, rotRatio {last['rot_ratio']:.2f}x, pctInStreak {last['med_streak']:.1f}%)", fontsize=12)
+                 f"pctInStreak {last['med_streak']:.1f}%, crashes {last['crashes']}/294)", fontsize=12)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(a.out, dpi=110)
     print(f"wrote {a.out}")
