@@ -1,6 +1,8 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-12-09
+**Last Updated**: 2026-12-16
+
+> ✅ **046 CLOSED 2026-12-16** — [outcome](046-m2-tracking/outcome.md). Solved Article 1 pitch-PIO across ACRO, LOITER, and AUTOC (`flight-20261216`, `046-m1-v2 g800`, `be9506893b7775cc` pinned `retain=keep`: AUTOC `p23 = 16.5 °/s` [−5.8× vs 12-12, matching sim `16.9 °/s`], `pitch cap = 0.0%`, `r35 = 28.2 °/s`, calmed LOITER `14.1 °/s`, `LOITER→AUTOC` wind latch `339°/344° @ 8.8–9.0 kt` vs observed `340° @ 5g9 kt`), cut over to Layout v6 (`49` M1 / `70` M2 / `3` outputs, `1.26 mm` circular `73.5°` optic, `log(span)`), solved M2 population collapse via 4 generic selection/mutation levers (`1fda02e5`), validated `autoc-046-t6b-m2-perfect g419` (pinned `retain=keep` in `autoc-m2`: `-24,784`, `293/294`, `0` hull strikes, `ctrlEffort = 35.1k`, `rngMed = 11.3 m`, `worstBlind = 5.2 s`, and **`48/49` clean / `99.3%` zero-shot retention** on 7×7 unseen random targets), and simplified the PNG suite to 6 M1 / 8 M2 views (`b4a1fd7b`). **Routing: `047`** — real-cruise `hb1_streamer.xml` + M1 rabbit alignment, Article 2 cal/flight & multi-article centering, sim physics/performance polish, fresh M1→M2 bake, and real-air virtual-target M2 flight (`xiaoblesense_m2_sim`).
 
 > ✅ **045 CLOSED 2026-12-06** — [outcome](045-m2-tracking/outcome.md). Platform cleanup, M1 sim-to-real parity, safety hardening, hardware calibration, and fresh 800-gen M1 baseline (`045-t3 g800`, `f9e3217988972c2e`, `0/294` crashes, pinned **`retain=keep`** in `autoc-m1`) all verified in flight on Article 1 (`2026-12-06`: `4` spans / `2,119` ticks, `0` failsafes/drops/overruns/nav-jumps; `GPS_ONLY` halved vertical error `7.58 → 3.77 m`; `AIR_4G` eliminated high-G GPS clamping; external mag `+0.66°` bias / `0` motor EMI; v7 airborne latency **`26.6 ms`**, true `σ ≈ 0.6–2.0 ms`; `roll35 = 34.2 °/s` **SC-001 PASS**, `dist = 9.5 m` / `8.05 m` goal **SC-003 PASS**, `13.1%` streak). `pitch 2–3 Hz` (`79.0 °/s`, SC-002 low) & load (`2.21 g`, SC-005) traced cleanly to Article 1's stiffer fresh-band `3.22 Hz` airframe + untuned INAV `fw_ff_pitch = 70` (`1.8–2.4×` pilot ACRO overshoot); 294-scenario sim A/B confirms `fw_ff_pitch = 50` cuts `p23 −32%` / `p35 −54%` with `0/294` crashes. **Routing: [`046-m2-tracking`](046-m2-tracking/README.md)** — Article 1 tuned-INAV & trim re-fly + Article 2 cal/initial flight + subtle `hb1_streamer.xml` stiffness tweak + M2 vision-limited training on the pinned `045-t3` M1 source.
 
@@ -44,28 +46,33 @@
 
 ---
 
-## 046 post-M2 backlog (filed 2026-12-09)
+## 047 / post-046 backlog (updated 2026-12-16)
 
-> **Scheduling (operator 2026-12-09):** Queued for **after** `046` completes M2 vision-limited training and (optionally) M2 virtual-path flight validation on a real craft.
+> **Scheduling (operator 2026-12-15 / 2026-12-16):** Queued for **`047`** after `046` wraps its M2 virtual bake series (`autoc-046-t6b-m2-perfect` + optional `REALISTIC` bake). All `046` M1 flight gates passed on Article 1 Flight 4 (`flight-results/flight-20261216/`: `p23 = 16.5 °/s` vs sim `16.9 °/s`, calmed LOITER `14.1 °/s`, wind latch `339°/344° @ 8.8–9.0 kt` vs `340° @ 5g9 kt`).
 
-### [046 M1 airspeed study, filed 2026-12-09 · M1 physics / pathgen · post-M2] Airspeed-Feasible, Arena-Aware M1 Rabbit Speed & Paths
+### [046 M1 airspeed + Flight 4, updated 2026-12-16 · M1 physics / pathgen · `047`] Airspeed-Feasible M1 Rabbit & Real Cruise-Speed Alignment (`hb1_streamer.xml` + `autoc.ini`)
 
-**Evidence (`046-m1-airspeed` Gen 196 vs `045-t3` Gen 196 & Gen 800, 2026-12-09):**
-- `autoc.ini` currently drives the M1 rabbit in **absolute groundspeed** regardless of wind (`RabbitSpeedNominal = 12.0`, `Sigma = 2.0`, `Min = 9.0`, `Max = 18.0 m/s` — comments assumed zero wind).
-- Against Baylands `0–8 m/s` wind, this breaks **both** ends of the HB1 flight envelope:
-  - **Downwind legs:** `9–12 m/s` groundspeed in a `5–8 m/s` tailwind demands **`1–7 m/s` airspeed** (below HB1 stall `~8–9 m/s`). Even converged `045-t3 g800` spends `14.9%` of downwind ticks in corrective 360° spirals (`63` downwind vs `6` upwind) while dipping `vAir p05 = 7.79 m/s`; `046-air g196`'s airspeed-protection loop keeps safer stall margin (`vAir p05 = 9.35 m/s`) at `vAir = 14.1 m/s` → `vGnd = 15.8 m/s` (`22.0%` downwind spirals).
-  - **Upwind legs:** `14–18 m/s` groundspeed in a `5–8 m/s` headwind demands **`19–26 m/s` airspeed** (above HB1 `Vmax ~17–18 m/s`, physically uncatchable).
-- **Why M2 is unaffected:** in M2, chase pursues a real aircraft flying in the **same wind mass** (`v_gnd = v_air + w`), so this mismatch disappears naturally in M2.
+**Evidence (`046-m1-airspeed` sim study 2026-12-09 + Article 1 Flight 4 `flight-20261216`):**
+- **Wind-envelope feasibility (`autoc.ini`):** Driving the M1 rabbit in absolute groundspeed (`RabbitSpeedNominal = 12.0`, `Sigma = 2.0`, `Min = 9.0`, `Max = 18.0 m/s`) against `0–8 m/s` Baylands wind breaks both ends of HB1's envelope — downwind `9–12 m/s` groundspeed demands `1–7 m/s` airspeed (below `~8–9 m/s` stall), while upwind `14–18 m/s` demands `19–26 m/s` airspeed (above HB1 `Vmax`).
+- **Real cruise-speed mismatch (Flight 4, 2026-12-16):** Measured directly from `blackbox_log_2026-12-16.01.csv` (ACRO + LOITER), real Article 1's `motor[0] → vAir` curve is `1060 (6% idle glide) → 12.2 m/s`, `1272 (27%) → 15.9 m/s`, `1498–1550 (50–55% LOITER) → 18.5–18.6 m/s`, and `1902 (90% AUTOC med) → 17.2–18.3 m/s` in 2.5–3.8 g turns — whereas `hb1_streamer.xml` (`CD_prof = 0.15, F = 7.5`) cruises ~12.4 m/s at 65% throttle, and both `autoc.ini` (`RabbitSpeedNominal = 12.0`) and `xiao/src/msplink.cpp` (`XIAO_RABBIT_SPEED_MPS = 12.0f`) drive a `12.0 m/s` rabbit (`+46%` real airspeed surplus!). As a result, `046-m1-v2 g800` repeatedly closes to `0.3–4 m`, chops throttle (`< -0.5` on `10–19%` of ticks), still glides past at `12–17.5 m/s`, swings an S-turn (`patrol 38–40%`), and re-intercepts (`intercept 53–58%`, `track 3–8.5%`).
+- **Why M2 is unaffected:** In M2, chase pursues a target aircraft flying in the **same wind mass** with the same airframe speed envelope (`v_gnd = v_air + w`).
 
-**Planned work (for next M1 refresh after M2 / M2 virtual-path flight):**
-1. **Keep it simple — constrain M1 rabbit speed variations (keep path origin at origin):**
-   - M1 is now a **priming engine for M2** (M2 naturally gets real sim-physics paths in the same wind mass). Do **not** shift path origin off `(0, 0, 0)` or over-engineer pathgen.
-   - Simply tighten `RabbitSpeedSigma` / min–max bounds (e.g., `~11.5–15.0 m/s`, `Sigma ≈ 1.0 m/s`, or modest airmass-aware speed clamping) so the M1 rabbit stays roughly flyable across wind without extreme stall/overspeed forcing, while staying arena-aware inside the fixed Earth cylinder.
-   - Keep the sensor separation clean: **`AIRSPEED`** remains airmass-referenced (`|v_gnd - w_snap| / 13`), while **`DIST_TO_BOUNDARY`**, **`BOUNDARY_CLOSURE_RATE`**, and **`INWARD_BODY_X/Y/Z`** remain strictly Earth/arena-referenced.
+**Planned `047` M1 sim & rabbit updates:**
+1. **Align `hb1_streamer.xml` cruise thrust/drag & M1 rabbit speed with real flight (~16–18 m/s):**
+   - Calibrate sim cruise speed (`hb1_streamer.xml` prop/thrust/drag) against Article 1 + Article 2 flight logs (including streamer vs partial/no-streamer configurations).
+   - Tune M1 `RabbitSpeedNominal` upward toward real cruise and narrow `RabbitSpeedSigma` / min–max bounds (keeping path origin at `(0, 0, 0)`, M1 as a realistic priming engine for M2) so the rabbit stays flyable across wind without forcing stall spirals or chronic `+46%` overshoots.
+   - Keep sensor separation clean: **`AIRSPEED`** remains airmass-referenced (`|v_gnd - w_snap| / kCruiseSpeed`), while **`DIST_TO_BOUNDARY`**, **`BOUNDARY_CLOSURE_RATE`**, and **`INWARD_BODY_X/Y/Z`** remain strictly Earth/arena-referenced.
+2. **Article 2 (`HGLRCF722LITE`) calibration, initial flight & multi-article craft centering:**
+   - Complete `T018` on Article 2, extract its pitch/roll Bode + cruise speed, and center `hb1_streamer.xml` and craft variation sigmas across both airframes.
+3. **LaRCSim post-stall quadratic yaw damping (`Cn_r · r|r|`):**
+   - Fix the OOD deep-stall flat-spin artifact (`3,700–3,970 °/s`, >10 rev/s) caused by linear `Cn_r = -0.04` with no quadratic drag term, so sim stall entry and recovery behave physically.
+4. **Training infrastructure & ES polish:**
+   - **Long-run checkpoint / resume (`autoc`):** Periodically persist population + RNG + generation state so a host power loss (like `046-t6` at gen 119) resumes cleanly instead of restarting from gen 1.
+   - **Relative `NNSigmaFloor`:** Consider coupling the sigma floor to `w_rms` (matching the `σ / w_rms` metric in `evolution_progress.png`) if multi-scale mutation is extended across runs with different weight norms.
 
-### [046 Phase 5B wrap-up, filed 2026-12-09 · candidate `047` feature · flight / M2 bridge] Feature `047`: M2 Virtual-Target Flight, Wind-Latch Verification & Docs Sync
-- **M2 virtual-target flight on real craft (Article 1 / Article 2):** Before flying live IR beacons, run the trained 046 M2 policy on Xiao against a virtual rabbit projected through the exact simulated camera model (`beacon_projection`), verifying M2 tracker inputs, blind-gap behavior, and the `LOITER → AUTOC=Y` wind-snapshot latch (`v8` flight log) in real air.
-- **Wind-estimator flight validation (`v8` log + INAV blackbox):** Verify on real flights how tightly `LOITER → AUTOC=Y` (`60°` bank, `30 m` CCW loiter) converges INAV's horizontal `wind[0..1]`, replay offline against re-derived wind / optional diagnostic pitot cross-check, and revisit `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance` once longer-range M2 flights begin.
+### [046 Phase 5B wrap-up, updated 2026-12-16 · `047` feature · flight / M2 bridge] Feature `047`: M2 Virtual-Target Flight, Failsafe Review & Docs Sync
+- **M2 virtual-target flight on real craft (Article 1 / Article 2):** Before flying live IR beacons, run the trained 046 M2 policy on Xiao (`xiaoblesense_m2_sim`) against a virtual target projected through the exact simulated camera model (`beacon_projection`), verifying M2 tracker inputs, blind-gap reacquisition, and `LOITER → AUTOC=Y` wind latch in real air.
+- **Wind-estimator & failsafe follow-up:** `LOITER → AUTOC=Y` wind-snapshot latch (`v8` log + INAV `wind[0..1]`) is now **flight-verified** on 2026-12-16 (`339°/344° @ 8.8–9.0 kt` vs observed `340° @ 5g9 kt` and offline GPS-circle fit `9.5–10.2 kt`). Remaining `047` items: optional diagnostic pitot cross-check, and revisiting `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance` once longer-range M2 flights begin.
 - **Housekeeping — `docs/COORDINATE_CONVENTIONS.md` Layout v6 sync:** Update §input table entries from v4/v5 to Layout v6 (`AIRSPEED` = frozen-wind estimated airspeed, `acX ÷ 2 g`, `acY ÷ 1 g`, `bClR ÷ 26 m/s`, `dBnd = exp(-d/25)`, `msp_override_channels = 175`).
 
 ---
