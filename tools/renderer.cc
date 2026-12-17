@@ -2978,10 +2978,22 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           currentSpanData.origin = currentOrigin;
           currentSpanData.startStateIdx = currentStateIdx;
           currentSpanData.pathIndex = eh7->path_index;
+        } else if (header && header->format_version == 8) {
+          const EngageHeaderV8* eh8 = v.as<EngageHeaderV8>();
+          if (!eh8) {
+            std::cerr << "flight log: v8 EngageHeader size mismatch" << std::endl;
+            return false;
+          }
+          currentOrigin = vec3(eh8->origin_ned[0], eh8->origin_ned[1], eh8->origin_ned[2]);
+          spanStartTimeMs = eh8->engage_timestamp_ms;
+          currentSpanData = SpanData();
+          currentSpanData.origin = currentOrigin;
+          currentSpanData.startStateIdx = currentStateIdx;
+          currentSpanData.pathIndex = eh8->path_index;
         } else {
           const EngageHeader* eh = v.as<EngageHeader>();
           if (!eh) {
-            std::cerr << "flight log: v8 EngageHeader size mismatch" << std::endl;
+            std::cerr << "flight log: v9 EngageHeader size mismatch" << std::endl;
             return false;
           }
           currentOrigin = vec3(eh->origin_ned[0], eh->origin_ned[1], eh->origin_ned[2]);
@@ -3016,10 +3028,21 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           rcSent[0] = tr6->rc_sent[0];
           rcSent[1] = tr6->rc_sent[1];
           rcSent[2] = tr6->rc_sent[2];
+        } else if (header->format_version <= 8) {
+          const TickRecordV7* tr7 = v.as<TickRecordV7>();
+          if (!tr7) {
+            std::cerr << "flight log: v7/v8 TickRecord size mismatch" << std::endl;
+            return false;
+          }
+          decodeTick(*tr7, header->scales, in, out, posv, velv, rabbitv);
+          tickTimestampMs = tr7->timestamp_ms;
+          rcSent[0] = tr7->rc_sent[0];
+          rcSent[1] = tr7->rc_sent[1];
+          rcSent[2] = tr7->rc_sent[2];
         } else {
           const TickRecord* tr = v.as<TickRecord>();
           if (!tr) {
-            std::cerr << "flight log: v7 TickRecord size mismatch" << std::endl;
+            std::cerr << "flight log: v9 TickRecord size mismatch" << std::endl;
             return false;
           }
           decodeTick(*tr, header->scales, in, out, posv, velv, rabbitv);

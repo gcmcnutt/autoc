@@ -26,11 +26,14 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "autoc/eval/pathgen_core.h"
 
 namespace {
 
@@ -101,11 +104,14 @@ const std::vector<std::string> kInputAndObjectiveKeys = {
     "WindGustLengthScaleMin", "WindGustLengthScaleMax",
     "ThermalStrengthScaleMin", "ThermalStrengthScaleMax", "ThermalCountMax",
     "EntryPositionRadiusSigma", "EntryPositionAltSigma",
-    // 043 US5 / 044 / 045 craft IMU, gyro-bias, compass-yaw & damping variation axes.
+    // 043 US5 / 044 / 045 / 047 craft IMU, gyro-bias, compass-yaw, drag & damping variation axes.
+    "CraftDragSigma",
     "CraftImuMisalignSigma", "CraftGyroScaleSigma",
     "CraftAccelScaleSigma", "CraftAccelBiasSigma",
     "CraftCmQSigma", "CraftClPSigma",
     "CraftGyroBiasSigmaDps", "CraftCompassYawSigmaDeg",
+    // 047 US2 achievable M1 target speed envelope parity.
+    "RabbitSpeedNominal", "RabbitSpeedSigma", "RabbitSpeedMin", "RabbitSpeedMax",
     // 043 T100 M1 path-3 switch (present in M1 full pairs, absent in basic/tracker).
     "AeroStandardPath3",
     // 046 Layout v5: EnablePredictorHead retired; TrailDistance present in tracker pairs.
@@ -211,4 +217,30 @@ TEST(IniPairConsistency, M2EstimatorThresholdsAgreeAcrossTrackerInis) {
         "so a mismatch changes an input the policy reads.";
     expectAgreement("autoc-tracker.ini", "autoc-eval-tracker.ini", kEstimator, why);
     expectAgreement("autoc-tracker.ini", "autoc-eval-tracker-visual.ini", kEstimator, why);
+}
+
+// ---------------------------------------------------------------------------
+// 047 US2 (FR-008, FR-009): autoc.ini RabbitSpeedNominal MUST match the
+// single shared kDefaultRabbitSpeedMps constant consumed by Xiao flight code.
+// ---------------------------------------------------------------------------
+
+TEST(IniPairConsistency, M1RabbitSpeedNominalMatchesSharedCodeConstant_047) {
+    const auto keys = readKeys("autoc.ini");
+    ASSERT_TRUE(keys.count("RabbitSpeedNominal"));
+    ASSERT_TRUE(keys.count("RabbitSpeedSigma"));
+    ASSERT_TRUE(keys.count("RabbitSpeedMin"));
+    ASSERT_TRUE(keys.count("RabbitSpeedMax"));
+
+    const double nom   = std::stod(keys.at("RabbitSpeedNominal"));
+    const double sigma = std::stod(keys.at("RabbitSpeedSigma"));
+    const double lo    = std::stod(keys.at("RabbitSpeedMin"));
+    const double hi    = std::stod(keys.at("RabbitSpeedMax"));
+
+    EXPECT_NEAR(nom, static_cast<double>(kDefaultRabbitSpeedMps), 1e-6)
+        << "autoc.ini RabbitSpeedNominal must equal shared kDefaultRabbitSpeedMps (FR-009)";
+    EXPECT_GT(sigma, 0.0);
+    EXPECT_LT(lo, nom);
+    EXPECT_GT(hi, nom);
+    EXPECT_GE(lo, 9.0);
+    EXPECT_LE(hi, 19.0);
 }

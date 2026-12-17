@@ -25,7 +25,8 @@
 // trained against raw airspeed/dist are NOT portable across this normalization
 // (greenfield, no backward compat per project policy). data.dat byte format
 // unchanged.
-constexpr float kCruiseSpeed_mps = 13.0f;
+// 047 FR-004: Multi-flight calibrated HB1 cruise speed scale (Flights 1/2/4 center ~15.5 m/s).
+constexpr float kCruiseSpeed_mps = 15.5f;
 // 046 Phase 5B: zero-when-safe exponential boundary proximity warning
 // exp(-d / kDistToBoundaryScale_m) ∈ (0, 1] (0 = safe/far, 0.37 @ 25 m,
 // 0.67 @ 10 m, 0.82 @ 5 m, 1.0 @ wall), replacing tanh(d/20) which sat pinned
@@ -67,7 +68,7 @@ constexpr float kBoundaryClosureRateScale_mps = 26.0f;
 //     DIST         p95 25.87 →  26.0 m
 //     CLOSING_RATE p95 15.93 →  16.0 m/s
 //     GYRO         p95  6.17 →   6.0 rad/s
-//     AIRSPEED     ÷ kCruiseSpeed_mps (13.0) — chase at cruise ⇒ 1.0
+//     AIRSPEED     ÷ kCruiseSpeed_mps (15.5 in Layout v7; was 13.0) — chase at cruise ⇒ 1.0
 //
 // ⛔ BREAKING for trained weights, deliberately. Genomes trained against raw
 // dist/airspeed/gyro are NOT portable across this change (greenfield, no
@@ -141,7 +142,9 @@ constexpr float kNNHistoryRecentGapSec =
 //   v6 = 046 Phase 5B: slot #50 AIRSPEED = frozen-wind-snapshot estimated
 //        airspeed (not groundspeed), acX ÷ 2.0 g, acY ÷ 1.0 g,
 //        bClR ÷ 26.0 m/s, dBnd = exp(-d / 25 m) zero-when-safe proximity
-constexpr uint32_t kNNHistoryLayoutVersion = 6;
+//   v7 = 047 US1: kCruiseSpeed_mps updated 13.0 -> 15.5 m/s (multi-flight
+//        HB1 cruise alignment; slot counts unchanged at 49 M1 / 70 M2)
+constexpr uint32_t kNNHistoryLayoutVersion = 7;
 
 // 044 FR-001 — craft-sensor HISTORY lags, oldest first, ending at now. ONE
 // definition: the ring depth (aircraft_state.h), the gather and the slot names

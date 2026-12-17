@@ -18,6 +18,12 @@ Every technical unknown and design choice from the `047` specification is resolv
 - **Alternatives considered:**
   - *Fit solely to Flight 4 (`18.5 m/s` cruise):* Rejected — would make the sim too fast for fresh-streamer flights like Flight 2 (`13.5–14.5 m/s`) and mask real full-throttle limits.
   - *Keep `hb1_streamer.xml` unchanged and widen `CraftDragSigma` only:* Rejected — nominal center at `12.4 m/s` is outside the real multi-flight center (`~15.5 m/s`), biasing both M1 and M2 trajectories too slow.
+- **Locked `T012` Calibration Values (2026-12-16, verified by `plant_cruise_and_stall_tests`):**
+  - `crrcsim/models/hb1_streamer.xml`: `ref speed="15.5"`, `CD_prof="0.095"`, `Uexp_CD="0.5"` (turbulent streamer flutter scaling + fast-path `sqrt()` in `fdm_larcsim.cpp`), `<automagic F="3.2" V="15.5">` with `eta="0.35"` (3S full-throttle sag), `Cm_de="-0.63"` (preserving Flight 2+3 Bode at higher cruise `q̄`), `Cn_r2="-0.5"` (deep-stall flat spin `453.4 °/s` vs `2,147.4 °/s` un-damped; `< 0.02 rad/s` normal-turn delta).
+  - Measured steady-flight curve: idle (`0.00`) `12.59 m/s` (`vz = -3.25 m/s`, `L/D = 3.87`), low (`0.35`) `10.74 m/s` level, mid (`0.55`) `15.22 m/s`, hi (`0.75`) `18.42 m/s`, full (`1.00`) `21.68 m/s`.
+  - Closed-loop Bode (`Cm_q = -1.0`, `40 ms` latency): Pitch `0.85 Hz` `1.13`, `1.70 Hz` `1.53` (`-4.4%` vs old `1.60`), `2.70 Hz` `1.77` (`+8.6%` vs old `1.63`, dead-center of Flight 2 `1.70` / Flight 3 `1.90`), Roll `1.70 Hz` `1.29` (dead-center of Flight 2+3 `1.17–1.52`).
+  - `CraftDragSigma = 0.15` (`±37.5%` @ 2.5σ) across all `autoc*.ini` files.
+  - **Locked normalization & target constants:** `kCruiseSpeed_mps = 15.5f` (Layout v7), `kDefaultRabbitSpeedMps = 14.0f` (`RabbitSpeedNominal = 14.0`, `RabbitSpeedSigma = 1.5`, `RabbitSpeedMin = 10.0`, `RabbitSpeedMax = 18.0`).
 
 ---
 
@@ -84,6 +90,9 @@ Every technical unknown and design choice from the `047` specification is resolv
 ## R6. Advisory Sim Throughput Profiling (`FR-005`)
 
 - **Decision:** Run one time-boxed (`≤ 2 h`) `perf record` / per-phase timing breakdown on `build/autoc` + `crrcsim` worker during M1 & M2 smoke runs before launching the 800-gen bakes. Only land changes that (a) yield ≥ 10% measurable wall-clock speedup, (b) keep code simple, and (c) pass strict bitwise determinism (`tier0-repro Δ = 0.000000`). If no clean win appears within the time-box, log the profiling findings and proceed directly to the M1 bake.
+- **Finding (`T014`, 2026-12-16):**
+  - Landed one simple, bit-exact (`0` approximation) fast-path in `crrcsim/src/mod_fdm/fdm_larcsim/fdm_larcsim.cpp` alongside `Uexp_CD = +0.5`: special-cased `Uexp_CD == 0.0`, `+0.5`, and `-0.5` to avoid calling `pow(V / U_ref, Uexp_CD)` at 360 Hz per substep (replacing `pow(x, 0.5)` with `sqrt(x)`).
+  - Measured on the 50-gen M1 smoke (`logs/autoc-047-m1-smoke.log`, 20 workers, clean `PERFORMANCE_BUILD=ON`): `evalUsPerTick = 8.3–8.6 µs/tick`, `evalSec ≈ 1.35 s` for `3.2M` ticks (`~2.4M ticks/s` across 20 cores). In a small 200-pop smoke, S3 upload wait dominates total gen wall-clock, which amortizes away on full 5000-pop bakes (`evalSec ≈ 35 s/gen`). No further high-leverage simple wins needed before launching the 800-gen M1 bake.
 - **Rationale:** Honors `FR-005` (advisory, non-blocking) and Constitution IX (determinism gate).
 - **Alternatives considered:**
   - *Major IPC/architecture rewrite or GPU port:* Out of scope for `047`.

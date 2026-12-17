@@ -70,6 +70,11 @@
    - **Long-run checkpoint / resume (`autoc`):** Periodically persist population + RNG + generation state so a host power loss (like `046-t6` at gen 119) resumes cleanly instead of restarting from gen 1.
    - **Relative `NNSigmaFloor`:** Consider coupling the sigma floor to `w_rms` (matching the `σ / w_rms` metric in `evolution_progress.png`) if multi-scale mutation is extended across runs with different weight norms.
 
+### [047 Gen-248 check-in, filed 2026-12-17 · sim throughput · deferred past 047] Native Batched GPU Simulation on Host Blackwell (GB10)
+- **Status:** Further CPU micro-optimizations deferred past `047` (beyond `047`'s bit-exact `Uexp_CD ∈ {0, ±0.5}` `sqrt()` fast-path in `fdm_larcsim.cpp`).
+- **Baseline (`autoc-047-m1` Gen 247):** `212.5 s/gen` (`~47 h` per 800-gen bake), with **`98%` of wall-clock (`208.2 s`)** spent inside the 20 CPU CRRCSim workers (`663M` ticks/gen at `6.28 µs/tick`; `reevalSec = 1.04 s`, `uploadWaitSec = 0.00 s`).
+- **Direction:** The host has a mostly idle Blackwell GPU (GB10). Rather than chasing small single-digit CPU gains, the real order-of-magnitude speedup (10–100×) is a native GPU-parallel batched evaluator (running `N` sims in parallel — LaRCSim FDM + wind/turbulence + ACRO rate loop + NN forward pass + M2 analytic projection in CUDA), building on earlier scale-up research in [`specs/archive/ZZZ-SCALEUP.md`](archive/ZZZ-SCALEUP.md) and the `GPU-Native Evaluation` entry below (validating exact/tight FDM parity against CRRCSim reference replays).
+
 ### [047 kickoff, filed 2026-12-16 · M2 virtual flight · post-047] Replay Actual Recorded Real-Flight Trajectories as Onboard M2 Virtual Targets
 - **Context:** In `047`, `xiaoblesense_m2_sim`'s 6 embedded virtual-target trajectories are selected from the 294-scenario M1 **training** library (`.srctraj.zst`), not from actual recorded real-aircraft flights yet.
 - **Candidate follow-on:** Add an ingest path that converts real recorded flight trajectories (Xiao v8 flight log / INAV blackbox NED position + quaternion attitude) into the same embedded virtual-target table format, letting M2 fly in real air against genuine human-flown or M1-flown real-aircraft sorties (with real wind, gusts, and dissimilar maneuvers).

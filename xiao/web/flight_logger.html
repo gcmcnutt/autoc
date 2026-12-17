@@ -567,7 +567,7 @@
     // inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord.
     // Columns are the lowercased slot (enum) names, identical to
     // src/analytics/flightlog_decode.py.
-    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7, 8], FL_SLOT_NAME_LEN = 24;
+    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7, 8, 9], FL_SLOT_NAME_LEN = 24;
     const FL_EVENTS = { 1: 'ARM', 2: 'DISARM', 3: 'ENGAGE', 4: 'DISENGAGE',
                         5: 'FETCH_TIMEOUT', 6: 'LOG_DROP', 7: 'FLASH_FULL',
                         8: 'DISENGAGE_REASON', 9: 'FAILSAFE', 10: 'SERVO_SWITCH',
@@ -606,12 +606,14 @@
       L.tickStep = L.tickTail + 9;           // v5: step_score
       L.tickInavTs = L.tickStep + 2;         // v7: inav_timestamp_us (u32)
       L.tickStatusFlags = L.tickStep + 6;    // v7: semantic status_flags (u32)
-      L.tickSize = L.tickTail + 1 + 1 + 6 + 1 + 2 + (version >= 7 ? 8 : 0);
+      L.tickTargetQuat = L.tickStep + 10;    // v9: target_quat[4] (4x i16)
+      L.tickSize = L.tickTail + 1 + 1 + 6 + 1 + 2 + (version >= 7 ? 8 : 0) + (version >= 9 ? 8 : 0);
       L.hdrFw = prefix; L.hdrWt = prefix + 8; L.hdrProg = prefix + 16;
       L.hdrTick = prefix + 112; L.hdrCone = prefix + 114; L.hdrScales = prefix + 138;
       L.hdrSize = L.hdrScales + 4 * nScaled + 4;
       L.scaleTelem = nIn + nOut; L.scaleStep = L.scaleTelem + 9;
-      L.sizes = { 1: L.hdrSize, 2: version >= 8 ? 38 : 29, 3: L.tickSize, 4: 10, 5: 103, 6: 25 };
+      const engSize = version >= 9 ? 50 : (version >= 8 ? 38 : 29);
+      L.sizes = { 1: L.hdrSize, 2: engSize, 3: L.tickSize, 4: 10, 5: 103, 6: 25 };
       return L;
     }
 
@@ -704,6 +706,11 @@
             eng.wind_snap = [dv.getFloat32(pos + 29, true), dv.getFloat32(pos + 33, true)];
             eng.wind_snap_flags = dv.getUint8(pos + 37);
           }
+          if (L.version >= 9) {
+            eng.source_scenario_index = dv.getInt32(pos + 38, true);
+            eng.source_library_id = Array.from(bytes.subarray(pos + 42, pos + 50))
+              .map(b => b.toString(16).padStart(2, '0')).join('');
+          }
           cur = { engage: eng, ticks: [], summary: null };
           spans.push(cur);
         } else if (t === 3) {                            // TickRecord
@@ -730,6 +737,13 @@
           if (L.version >= 7) {
             row.inav_timestamp_us = dv.getUint32(pos + L.tickInavTs, true);
             row.status_flags = dv.getUint32(pos + L.tickStatusFlags, true);
+          }
+          if (L.version >= 9) {
+            row.target_qw = dv.getInt16(pos + L.tickTargetQuat + 0, true) / 32767.0;
+            row.target_qx = dv.getInt16(pos + L.tickTargetQuat + 2, true) / 32767.0;
+            row.target_qy = dv.getInt16(pos + L.tickTargetQuat + 4, true) / 32767.0;
+            row.target_qz = dv.getInt16(pos + L.tickTargetQuat + 6, true) / 32767.0;
+            row.virtual_hull_contact = (row.status_flags >>> 25) & 1;
           }
           if (cur) cur.ticks.push(row);
         } else if (t === 4) {                            // EventRecord
@@ -797,7 +811,8 @@
         .concat(d.columns, FL_OUTPUT_NAMES, FL_TELEM_NAMES,
                 ['recurrent_reset', 'path_index', 'rc_roll', 'rc_pitch', 'rc_throttle',
                  'state_valid', 'step_score'],
-                d.header.version >= 7 ? ['inav_timestamp_us', 'status_flags'] : []);
+                d.header.version >= 7 ? ['inav_timestamp_us', 'status_flags'] : [],
+                d.header.version >= 9 ? ['target_qw', 'target_qx', 'target_qy', 'target_qz', 'virtual_hull_contact'] : []);
       const lines = [cols.join(',')];
       for (const s of d.spans)
         for (const row of s.ticks)

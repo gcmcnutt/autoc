@@ -197,6 +197,13 @@ target_link_libraries(source_dmp_inspect autoc_common)
 target_link_libraries(tracker_dmp_inspect autoc_common)
 target_link_libraries(extract-source-traj autoc_common)
 
+# CRRCSim flight dynamics model (optional, needs SDL/OpenGL/etc.)
+# Placed before ENABLE_AUTOC_TESTS so FDM unit tests (plant_cruise_and_stall_tests)
+# can link mod_fdm/mod_cntrl/mod_math/mod_misc directly.
+if(BUILD_CRRCSIM)
+  add_subdirectory(crrcsim)
+endif()
+
 if(ENABLE_AUTOC_TESTS)
   add_executable(nn_evaluator_tests tests/nn_evaluator_tests.cc)
   target_link_libraries(nn_evaluator_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -368,7 +375,7 @@ if(ENABLE_AUTOC_TESTS)
   # 041 — training/eval ini agreement. Reads the production inis, so it runs
   # from the repo root (WORKING_DIRECTORY below), not the build dir.
   add_executable(ini_pair_consistency_tests tests/ini_pair_consistency_tests.cc)
-  target_link_libraries(ini_pair_consistency_tests GTest::gtest GTest::gtest_main)
+  target_link_libraries(ini_pair_consistency_tests GTest::gtest GTest::gtest_main autoc_common)
   # Reads the production inis, so it needs the repo root as an ABSOLUTE path.
   # A WORKING_DIRECTORY on add_test alone would not do: the run_autoc_tests ALL
   # target runs from the build dir and shares one working directory across every
@@ -393,6 +400,14 @@ if(ENABLE_AUTOC_TESTS)
   # 044 FR-016 (b) — the round trip also writes a v6 fixture that the Python
   # decoder's ctest (flightlog_decode_py, below) must read by its header alone.
   target_compile_definitions(flightlog_roundtrip_tests PRIVATE
+    FLIGHTLOG_FIXTURE_DIR="${CMAKE_BINARY_DIR}/fixtures")
+
+  # 047 T003 — M2 (70-input) Flight Log v9 round-trip target (-DAUTOC_MODE_TRACKER)
+  add_executable(flightlog_roundtrip_m2_tests tests/flightlog_roundtrip_tests.cc)
+  target_link_libraries(flightlog_roundtrip_m2_tests GTest::gtest GTest::gtest_main)
+  target_include_directories(flightlog_roundtrip_m2_tests PRIVATE xiao/include)
+  target_compile_definitions(flightlog_roundtrip_m2_tests PRIVATE
+    AUTOC_MODE_TRACKER=1
     FLIGHTLOG_FIXTURE_DIR="${CMAKE_BINARY_DIR}/fixtures")
 
   # 045 F2 T018 -- BLE download protocol v2 send window (xiao/include/ble_dl2.h, pure logic) against a simulated
@@ -466,6 +481,7 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME nn2cpp_unroll_tests COMMAND nn2cpp_unroll_tests)
   add_test(NAME arena_recenter_tests COMMAND arena_recenter_tests)
   add_test(NAME flightlog_roundtrip_tests COMMAND flightlog_roundtrip_tests)
+  add_test(NAME flightlog_roundtrip_m2_tests COMMAND flightlog_roundtrip_m2_tests)
   add_test(NAME ble_dl2_tests COMMAND ble_dl2_tests)
 
   # 044 FR-016 — the index-free layout gate. (a) No literal input index or count
@@ -481,9 +497,41 @@ if(ENABLE_AUTOC_TESTS)
            COMMAND ${AUTOC_PYTHON3} ${CMAKE_SOURCE_DIR}/src/analytics/flightlog_decode.py --check
                    ${CMAKE_BINARY_DIR}/fixtures/flightlog_v6.bin
                    ${CMAKE_BINARY_DIR}/fixtures/flightlog_v7.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v9.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v9_m2.bin
                    ${CMAKE_SOURCE_DIR}/flight-results/flight-20261018/flight_log_2026-10-18T19-56-02_flight_001.bin)
   set_tests_properties(flightlog_roundtrip_tests PROPERTIES FIXTURES_SETUP flightlog_v6)
-  set_tests_properties(flightlog_decode_py PROPERTIES FIXTURES_REQUIRED flightlog_v6)
+  set_tests_properties(flightlog_roundtrip_m2_tests PROPERTIES FIXTURES_SETUP flightlog_v9_m2)
+  set_tests_properties(flightlog_decode_py PROPERTIES FIXTURES_REQUIRED "flightlog_v6;flightlog_v9_m2")
+
+  # 047 US2 — desktop vs. embedded unified AeroStandard pathgen parity test
+  add_executable(pathgen_unified_parity_tests tests/pathgen_unified_parity_tests.cc)
+  target_include_directories(pathgen_unified_parity_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/xiao/include)
+  target_link_libraries(pathgen_unified_parity_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_test(NAME pathgen_unified_parity_tests COMMAND pathgen_unified_parity_tests)
+
+  # 047 US1 — direct LaRCSim throttle-sweep, Cn_r2 deep-stall, and Bode tests
+  set(_CRRCSIM_TEST_DEPS "")
+  set(_CRRCSIM_TEST_CMD "")
+  if(BUILD_CRRCSIM)
+    find_package(SDL REQUIRED)
+    add_executable(plant_cruise_and_stall_tests
+      tests/plant_cruise_and_stall_tests.cc
+      crrcsim/src/global.cpp)
+    target_include_directories(plant_cruise_and_stall_tests PRIVATE
+      ${CMAKE_SOURCE_DIR}/crrcsim/src
+      ${SDL_INCLUDE_DIR}
+      ${CMAKE_BINARY_DIR})
+    target_link_libraries(plant_cruise_and_stall_tests
+      GTest::gtest GTest::gtest_main
+      autoc_common mod_fdm mod_cntrl mod_main mod_chardevice mod_math mod_misc ${SDL_LIBRARY})
+    target_compile_definitions(plant_cruise_and_stall_tests PRIVATE
+      AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_test(NAME plant_cruise_and_stall_tests COMMAND plant_cruise_and_stall_tests)
+    set(_CRRCSIM_TEST_DEPS plant_cruise_and_stall_tests)
+    set(_CRRCSIM_TEST_CMD COMMAND plant_cruise_and_stall_tests --gtest_brief=1)
+  endif()
 
   # Run all tests after build
   add_custom_target(run_autoc_tests ALL
@@ -530,6 +578,7 @@ if(ENABLE_AUTOC_TESTS)
             arena_recenter_tests
             nn2cpp_unroll_tests
             flightlog_roundtrip_tests
+            flightlog_roundtrip_m2_tests
             ble_dl2_tests
             # 043 T021a — these two were registered via add_executable + add_test
             # (so ctest ran them) but were in NEITHER this DEPENDS list NOR the
@@ -541,6 +590,8 @@ if(ENABLE_AUTOC_TESTS)
             # tail the new axes extend.
             shared_input_block_tests
             nn_input_scaling_tests
+            pathgen_unified_parity_tests
+            ${_CRRCSIM_TEST_DEPS}
     COMMAND nn_evaluator_tests --gtest_brief=1
     COMMAND nn_serialization_tests --gtest_brief=1
     COMMAND nn_population_tests --gtest_brief=1
@@ -556,6 +607,7 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND arena_recenter_tests --gtest_brief=1
     COMMAND nn2cpp_unroll_tests --gtest_brief=1
     COMMAND flightlog_roundtrip_tests --gtest_brief=1
+    COMMAND flightlog_roundtrip_m2_tests --gtest_brief=1
     COMMAND ble_dl2_tests --gtest_brief=1
     COMMAND selection_tests --gtest_brief=1
     COMMAND contract_evaluator_tests --gtest_brief=1
@@ -599,12 +651,9 @@ if(ENABLE_AUTOC_TESTS)
     # 043 T021a — run the two suites that `make` previously built-but-skipped.
     COMMAND shared_input_block_tests --gtest_brief=1
     COMMAND nn_input_scaling_tests --gtest_brief=1
+    COMMAND pathgen_unified_parity_tests --gtest_brief=1
+    ${_CRRCSIM_TEST_CMD}
   )
-endif()
-
-# CRRCSim flight dynamics model (optional, needs SDL/OpenGL/etc.)
-if(BUILD_CRRCSIM)
-  add_subdirectory(crrcsim)
 endif()
 
 # ---- T002b: wire every remaining target into `all-targets` -------------------------------------------

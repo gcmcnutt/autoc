@@ -276,7 +276,7 @@ TEST(XiaoPlaybackDecode, NNUnitUnscalingMatchesPhysicalScaleConstants) {
   // 16 m/s closing rate is stored as 1.0 NN unit -> must unscale to 16.0 m/s (sign preserved).
   EXPECT_NEAR(xiaoClosingRateToMps(+1.0f), +16.0f, 1e-5f);
   EXPECT_NEAR(xiaoClosingRateToMps(-0.5f),  -8.0f, 1e-5f);
-  // 13 m/s cruise speed is stored as 1.0 NN unit -> must unscale to 13.0 m/s.
-  EXPECT_NEAR(xiaoAirspeedToMps(1.0f), 13.0f, 1e-5f);
-  EXPECT_NEAR(xiaoAirspeedToMps(1.5f), 19.5f, 1e-5f);
+  // Cruise speed (Layout v7: kCruiseSpeed_mps = 15.5 m/s) is stored as 1.0 NN unit.
+  EXPECT_NEAR(xiaoAirspeedToMps(1.0f), kCruiseSpeed_mps, 1e-5f);
+  EXPECT_NEAR(xiaoAirspeedToMps(1.5f), 1.5f * kCruiseSpeed_mps, 1e-5f);
 }

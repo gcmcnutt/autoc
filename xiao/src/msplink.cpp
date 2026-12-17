@@ -4,13 +4,10 @@
 #include <embedded_pathgen_selector.h>
 #include <autoc/eval/sensor_math.h>
 #include <autoc/nn/nn_input_computation.h>
-// 041 P5-3 — the three channels the xiao used to zero. All three are computed
-// from the SAME shared code the sim producer uses, never re-derived here:
-// craft_observations.h writes Es + boundary closure, FitnessComputer owns the
-// score-gradient closed form, envelope_state.h owns the streak accumulator.
+// 047 T005: retired FitnessComputer / EnvelopeState removed from Xiao;
+// craft_observations.h writes boundary closure, ConeConstants stays header-only
+// for M1 FileHeader provenance (FR-017, FR-021).
 #include <autoc/eval/craft_observations.h>
-#include <autoc/eval/envelope_state.h>
-#include <autoc/eval/fitness_computer.h>
 #include <autoc/imu/inav_quat_convention.h>
 #include <nn_program.h>
 #include <flight_log.h>
@@ -31,10 +28,7 @@ static std::vector<Path> flight_path;
 static AircraftState aircraft_state;
 static Path gp_path_segment; // Current path segment for NN evaluator
 
-// 043 v5 log — step score for the tick currently being evaluated. Written in
-// the observation block, read by the flightLogTick call at the end of the same
-// tick; not state that survives a tick.
-static float g_tickStepScore = 0.0f;
+// 047 T005: retired onboard FitnessComputer (step_score logged as 0.0f in v9).
 
 // Test origin anchoring (captured at autoc enable; aircraft_state is expressed relative to this origin)
 static gp_vec3 test_origin_offset(0.0f, 0.0f, 0.0f);
@@ -63,19 +57,13 @@ static int current_path_index = 0;
 // 039 US3 — binary flight-log span bookkeeping (flight_log_format.h).
 static uint16_t span_id_counter = 0;     // flight-unique, reset at arm
 static bool nn_warmup_tick = false;      // true for the first tick after engage (recurrent_reset marker)
-// 041 P5-3 — span-scoped streak accumulator feeding the SCORE_GRAD_* weight.
-// Same mechanics as the sim producer (autoc/eval/envelope_state.h): ms-based,
-// resets on envelope EXIT only.
-static autoc::eval::EnvelopeState score_envelope;
-// Carried tangent, mirroring the sim's stepScorePrevTangent_: on the last
-// segment (no i+1) the previous tangent is the honest answer, not zero.
-static gp_vec3 score_tangent_prev = gp_vec3::UnitX();
+// 047 T005: EnvelopeState / score_tangent_prev removed with FitnessComputer.
 
 // 039 T019 — DWT cycle count of one unrolled NN eval; measured once per boot
 // at the first eval (one number per firmware image), carried in every
 // SpanSummary + reported on the console.
 static uint32_t dwt_eval_cycles = 0;
-constexpr gp_scalar XIAO_RABBIT_SPEED_MPS = 12.0f;  // Rabbit speed for xiao (m/s) — matches autoc.ini RabbitSpeedNominal
+constexpr gp_scalar XIAO_RABBIT_SPEED_MPS = kDefaultRabbitSpeedMps;  // 047 FR-009: shared nominal M1 speed (matches autoc.ini RabbitSpeedNominal)
 static gp_scalar rabbit_odometer = 0.0f;             // Distance along path (meters)
 static int selected_path_index = 0;  // Path selected from RC channel (0-5)
 static bool servo_reset_required = false;
@@ -512,57 +500,8 @@ static void mspUpdateNavControl()
     gp_vec3 target_local = aircraft_state.getOrientation().inverse() * craftToTarget;
     float dist_now = static_cast<float>(target_local.norm());
 
-    // ------------------------------------------------------------------
-    // 041 P5-3 — the three channels the xiao used to feed the NN as ZEROS.
-    //
-    // ⚠️ MIRRORS THE SIM PRODUCER, it does not re-derive it. The geometry here
-    // is the SEGMENT geometry (flight_path[i].start and the next segment),
-    // matching inputdev_autoc.cpp's score path — NOT the interpolated targetPos
-    // the direction-cosine inputs use. The two differ by less than one 0.4 m
-    // segment, but the gradient must describe the same rabbit the OBJECTIVE
-    // scored, or the policy is handed an uphill direction for a target the
-    // reward never used.
-    //
-    // Es and the boundary closure rate come from the shared writer so the
-    // energy datum and the containment floor are one number, not two.
-    {
-      autoc::eval::writeCraftObservations(aircraft_state, nnActiveArena());
-
-      const autoc::eval::ConeConstants& cone = generatedNNProgramConeConstants();
-      const FitnessComputer scorer(
-          cone.distScaleBehind, cone.distScaleAhead, cone.coneAngleDeg,
-          cone.streakThreshold,
-          std::max(1, static_cast<int>(cone.streakRampSec /
-                                       (MSP_LOOP_INTERVAL_MSEC / 1000.0))),
-          1.0 /* multiplier unused: raw step score only, as in the sim */,
-          cone.coreRadius, cone.apexOffset, cone.goalAlong, cone.coreAngleDeg,
-          cone.streakDecayRatio);
-
-      // 043 v5 log — step_score logged for flight replay (046 Layout v5 retired
-      // SCORE_GRAD_* so FitnessComputer only computes g_tickStepScore here).
-      g_tickStepScore = 0.0f;
-      const int segIdx = current_path_index;
-      if (segIdx >= 0 && segIdx < (int)flight_path.size()) {
-        gp_vec3 rabbitSeg = flight_path[segIdx].start;
-        gp_vec3 segTangent = score_tangent_prev;
-        if (segIdx + 1 < (int)flight_path.size()) {
-          gp_vec3 t = flight_path[segIdx + 1].start - rabbitSeg;
-          const double tnorm = t.norm();
-          if (tnorm > 0.01) { segTangent = t / tnorm; score_tangent_prev = segTangent; }
-        }
-        const gp_vec3 offset = aircraft_state.getPosition() - rabbitSeg;
-        const double along = offset.dot(segTangent);
-        const double lateralDist = (offset - along * segTangent).norm();
-        const double stepScore = scorer.decomposeStepScore(along, lateralDist).score;
-        g_tickStepScore = static_cast<float>(stepScore);
-
-        score_envelope.advance(stepScore >= cone.streakThreshold,
-                               static_cast<double>(MSP_LOOP_INTERVAL_MSEC),
-                               cone.streakRampSec,
-                               cone.streakDecayRatio);
-      }
-    }
-    // ------------------------------------------------------------------
+    // Shared craft observations (boundary closure, dist-to-boundary).
+    autoc::eval::writeCraftObservations(aircraft_state, nnActiveArena());
 
     // Path tangent for singularity fallback (dist < 1e-4m)
     gp_vec3 posAhead = getInterpolatedTargetPosition(pathProvider, rabbit_odometer, 0.5f);
@@ -632,7 +571,7 @@ static void mspUpdateNavControl()
     const float rabbit_t[3] = {(float)targetPos.x(), (float)targetPos.y(), (float)targetPos.z()};
     flightLogTick(current_time, in, out, pos_t, vel_t, rabbit_t, nn_warmup_tick,
                   (int8_t)selected_path_index, rc_sent,
-                  state.autoc_state_valid, g_tickStepScore,
+                  state.autoc_state_valid, /*step_score=*/0.0f,
                   state.autoc_state.timestamp_us, state.statusFlags());
     nn_warmup_tick = false;
     stall_watchdog.markTick(millis());
@@ -960,8 +899,7 @@ void mspUpdateState()
       // 041 P5-3 — the streak accumulator is span-scoped, exactly like the
       // recurrent state: a new engage starts cold, or the first ticks would
       // inherit a multiplier earned before the span existed.
-      score_envelope.reset();
-      score_tangent_prev = gp_vec3::UnitX();
+      // 047 T005: retired FitnessComputer state removed.
       logPrint(INFO,
                "Engage: arena origin NED=[%.2f,%.2f,%.2f] floorZ=%.1f ceilZ=%.1f up=%.1f down=%.1f - NN state reset",
                engage_arena.origin_ned.x(), engage_arena.origin_ned.y(),

@@ -33,12 +33,15 @@ void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
                      const float origin_ned[3], float floor_z_ned,
                      float ceiling_z_ned, int16_t path_index,
                      const float wind_snapshot_ned[2],
-                     uint8_t wind_snapshot_flags);
+                     uint8_t wind_snapshot_flags,
+                     int32_t source_scenario_index = -1,
+                     const uint8_t source_library_id[8] = nullptr);
 
-// One control tick while engaged. inputs = the 37 post-gather values ACTUALLY
+// One control tick while engaged. inputs = post-gather values ACTUALLY
 // fed to the NN this tick (honest recording); outputs = the 3 NN outputs.
-// v2 telemetry: pos/vel = craft state (virtual NED / NED m/s), rabbit =
-// ground-truth target position (virtual NED) this tick.
+// pos/vel = craft state (virtual NED / NED m/s), rabbit = virtual target
+// position (virtual NED) this tick, target_quat = virtual target attitude
+// (Hamilton w,x,y,z; nullptr defaults to identity {1,0,0,0} in M1).
 // Returns the per-span tick counter used (for callers that want it).
 uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[flightlog::kNumInputs],
                        const float outputs[flightlog::kNumOutputs],
@@ -46,7 +49,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[flightlog::kNum
                        bool recurrent_reset, int8_t path_index,
                        const uint16_t rc_sent[3], bool state_valid,
                        float step_score, uint32_t inav_timestamp_us,
-                       uint32_t status_flags);
+                       uint32_t status_flags,
+                       const float target_quat[4] = nullptr);
 
 // Span end: caller fills the loopStats/pipeline fields; this layer stamps
 // type/span bookkeeping + the ticks_logged/ticks_dropped counters and writes.

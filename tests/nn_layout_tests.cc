@@ -157,7 +157,7 @@ TEST(NNLayoutSignature, BuildSignaturesComeFromTheMetadataTables_044) {
 // M1 and M2 share. 25 + 28 = 53 (M1), 46 + 28 = 74 (M2).
 // ============================================================================
 
-TEST(NNLayoutV5, CountsAndWeights_046) {
+TEST(NNLayoutV7, CountsWeightsAndFailLoudV6Rejection_047) {
     EXPECT_EQ(NN_COMMON_INPUT_COUNT, 24);
     EXPECT_EQ(NN_INPUT_COUNT, 49);
     EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 49);
@@ -166,7 +166,17 @@ TEST(NNLayoutV5, CountsAndWeights_046) {
     EXPECT_EQ(TRACKER_NN_OUTPUT_COUNT, 3);
     EXPECT_EQ(NN_WEIGHT_COUNT, 2435);
     EXPECT_EQ(TRACKER_NN_WEIGHT_COUNT, 3107);
-    EXPECT_EQ(kNNHistoryLayoutVersion, 6u);
+    EXPECT_EQ(kNNHistoryLayoutVersion, 7u);
+    EXPECT_FLOAT_EQ(kCruiseSpeed_mps, 15.5f);
+
+    // Fail-loud Layout v6 -> v7 signature break (FR-004, Constitution V):
+    // v6 M1 and M2 signatures must NOT match active v7 signatures.
+    constexpr uint64_t kV6PathgenSig = nnLayoutSignature(
+        kPathgenInputMeta, static_cast<size_t>(PathgenInput::COUNT), 6u);
+    constexpr uint64_t kV6TrackerSig = nnLayoutSignature(
+        kTrackerInputMeta, static_cast<size_t>(TrackerInput::COUNT), 6u);
+    EXPECT_NE(kNNInputLayoutSignature, kV6PathgenSig);
+    EXPECT_NE(kTrackerInputLayoutSignature, kV6TrackerSig);
 }
 
 TEST(NNLayoutV5, CraftTailOrderAndHistoryAdjacency_046) {

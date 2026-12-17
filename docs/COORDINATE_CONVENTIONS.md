@@ -2,7 +2,7 @@
 
 This note is the canonical reference for frames, units, quaternion conventions, NN input/output layouts, control polarity, and bench verification across the AutoC training stack (`autoc`), simulator (`crrcsim`), flight companion (`xiao`), and flight controller (`INAV` fork, branch `autoc`).
 
-Last audited end-to-end against source and configs: **2026-11-30** ([`specs/045-m2-tracking/coordinate-audit.md`](../specs/045-m2-tracking/coordinate-audit.md)).
+Last audited end-to-end against source and configs: **2026-12-16** (047 Layout v7 sync; prior deep audit [`specs/045-m2-tracking/coordinate-audit.md`](../specs/045-m2-tracking/coordinate-audit.md)).
 
 ---
 
@@ -35,14 +35,14 @@ Last audited end-to-end against source and configs: **2026-11-30** ([`specs/045-
 - **INAV MSP** publishes `nav->pos` (cm NEU) and `nav->vel` (cm/s NEU); `msplink.cpp` converts to NED m and m/s via `(x, y, -z) * 0.01`.
 - Downstream autoc code (pathgen, NN evaluator, fitness, arena) operates strictly in **metres, metres/second, and radians**.
 
-### ⚠️ Semantic Note (F-12): `AIRSPEED` / `relVel` Is 3D Groundspeed on BOTH Sim & Real
+### Semantic Note (046 Phase 5B / 047 Layout v7): `AIRSPEED` Is Frozen-Wind Estimated Airspeed on BOTH Sim & Real
 
-The NN slot named `AIRSPEED` (and `AircraftState::getRelVel()`) carries **3D NED groundspeed magnitude** `‖v_ground‖` on **both** sides:
-- **CRRCSim:** `velocity_vector.norm()` (`inputdev_autoc.cpp`), **NOT** `eom01->getVRelWind()`.
-- **Real craft (INAV/Xiao):** `velocity.norm()` (`msplink.cpp`), with `pitot_hardware = NONE` (`xiao/inav-hb1.cfg`).
-- **Shared downstream:** `AIRSPEED = relVel / 13.0f` (`src/nn/evaluator.cc`) and `SPECIFIC_ENERGY` (`Es = h_hd + relVel² / (2g)`, `include/autoc/eval/craft_observations.h`).
+The NN slot named `AIRSPEED` (and `AircraftState::getRelVel()`) carries **estimated 3D airspeed magnitude** `‖v_ground − w_snap‖` using a **span-frozen horizontal wind snapshot** (`w_snap_z = 0`, `include/autoc/eval/airspeed_estimator.h`) on **both** sides:
+- **CRRCSim:** `estimatedAirspeedMps(v_ground, latched_wind_ned)` (`inputdev_autoc.cpp`), where the engage wind snapshot is drawn from the scenario wind plus realistic estimator error (`046` Phase 5B).
+- **Real craft (INAV/Xiao):** `estimatedAirspeedMps(v_ground, wind_snapshot_latch)` (`msplink.cpp`), where `wind_snapshot_latch` latches INAV's horizontal `wind[0..1]` when engaging from `LOITER → AUTOC=Y` (with `pitot_hardware = NONE`, `xiao/inav-hb1.cfg`, `wind_z` zeroed).
+- **Shared downstream (Layout v7):** `AIRSPEED = relVel / 15.5f` (`kCruiseSpeed_mps = 15.5f` in `include/autoc/nn/nn_inputs.h`, centered on Article 1's multi-flight cruise envelope). `SPECIFIC_ENERGY` and `SCORE_GRAD_*` were retired in Layout v5 (046).
 
-Sim and real are **parity-matched** on groundspeed (so wind shifts perceived speed and `Es` identically in training and flight). Do **not** feed pitot airspeed on one side while the other remains groundspeed; any future pitot introduction requires changing both sides together and retraining.
+Sim and real remain **parity-matched** on frozen-wind estimated airspeed. Do **not** feed raw groundspeed or pitot airspeed on only one side without changing both sides together and retraining.
 
 ---
 
@@ -120,14 +120,14 @@ double yaw   = std::atan2(siny_cosp, cosy_cosp);
 
 ---
 
-## 4. NN Input Layout v4 (53 M1 / 74 M2, 20 Hz / 50 ms)
+## 4. NN Input Layout v7 (49 M1 / 70 M2, 3 Outputs, 20 Hz / 50 ms)
 
-Canonical definition: [`include/autoc/nn/nn_inputs.h`](../include/autoc/nn/nn_inputs.h) (`kNNHistoryLayoutVersion = 4`), populated by one shared implementation in [`src/nn/evaluator.cc`](../src/nn/evaluator.cc) compiled into desktop `autoc`, `crrcsim`, and `xiao` (pinned by `static_assert`s on all scale constants and the 64-bit FNV-1a layout signature `nnLayoutSignature`).
+Canonical definition: [`include/autoc/nn/nn_inputs.h`](../include/autoc/nn/nn_inputs.h) (`kNNHistoryLayoutVersion = 7`, `kCruiseSpeed_mps = 15.5f`), populated by one shared implementation in [`src/nn/evaluator.cc`](../src/nn/evaluator.cc) compiled into desktop `autoc`, `crrcsim`, and `xiao` (pinned by `static_assert`s on all scale constants and the 64-bit FNV-1a layout signature `nnLayoutSignature`).
 
 - **Control cadence:** 20 Hz (**50 ms** per tick).
 - **Target/beacon history lags:** `kNNHistoryLagsMsec[6] = {800, 400, 200, 100, 50, 0}` ms (oldest = `_TM5` / index 0, newest = `_NOW` / index 5; ticks `{16, 8, 4, 2, 1, 0}`).
 - **Craft-sensor history lags (044):** `kNNCraftHistoryLagsMsec[3] = {100, 50, 0}` ms (`_TM2`, `_TM1`, now; ticks `{2, 1, 0}`).
-- **Shared tail:** Both `NNInputs` (M1, 53 floats) and `TrackerInputs` (M2, 74 floats) end with the identical 28-float `CraftCommonInputs` sub-struct written unconditionally by `writeCraftCommonInputs()`.
+- **Shared tail:** Both `NNInputs` (M1, 49 floats) and `TrackerInputs` (M2, 70 floats) end with the identical 24-float `CraftCommonInputs` sub-struct written unconditionally by `writeCraftCommonInputs()`. (`SPECIFIC_ENERGY`, `SCORE_GRAD_{X,Y,Z}`, and the M2 auxiliary predictor head `out[3..6]` were retired in Layout v5.)
 
 ### 4.1 M1 Pathgen Target Block (Slots 0–24, `NNInputs`)
 
@@ -141,43 +141,42 @@ Canonical definition: [`include/autoc/nn/nn_inputs.h`](../include/autoc/nn/nn_in
 
 ### 4.2 M2 Tracker Target Block (Slots 0–45, `TrackerInputs`)
 
-*(Desktop/CRRCSim via `#ifndef ARDUINO`; Xiao tracker-mode port deferred to 046+.)*
+*(Shared between Desktop/CRRCSim and Xiao `[env:xiaoblesense_m2_sim]` `-DAUTOC_MODE_TRACKER` in 047.)*
 
 | Slots | Field | Meaning | Units / Range | Source |
 |---|---|---|---|---|
-| 0–5 | `beacon_l_x[6]` | Port (red, target `-y`) beacon bearing `x`, lags `{-800..0}` ms | equidistant `f·θ` **rad**, `±0.849` rad (`320×200 @ 0.304°/px`), `+x` = right | `camera_projection.cc` |
-| 6–11 | `beacon_l_y[6]` | Port beacon bearing `y` | equidistant `f·θ` **rad**, `±0.531` rad, `+y` = down | `camera_projection.cc` |
+| 0–5 | `beacon_l_x[6]` | Port (red, target `-y`) beacon bearing `x`, lags `{-800..0}` ms | equidistant `f·θ` **rad**, `256×256` @ `0.548°/px`, circular `73.5°` half-angle vignette (`1.283 rad`, `1.26 mm` lens), `+x` = right | `camera_projection.cc` |
+| 6–11 | `beacon_l_y[6]` | Port beacon bearing `y` | equidistant `f·θ` **rad**, circular `73.5°` vignette (`1.283 rad`), `+y` = down | `camera_projection.cc` |
 | 12–17 | `beacon_l_cep[6]` | Port beacon uncertainty (CEP) | `[0, 1]`; `1.5` = invisible sentinel (`CepGateThreshold = 1.25`) | `tracker_tick_rule.cc` |
 | 18–23 | `beacon_r_x[6]` | Starboard (green, target `+y`) beacon bearing `x` | same as `beacon_l_x` | `camera_projection.cc` |
 | 24–29 | `beacon_r_y[6]` | Starboard beacon bearing `y` | same as `beacon_l_y` | `camera_projection.cc` |
 | 30–35 | `beacon_r_cep[6]` | Starboard beacon CEP | same as `beacon_l_cep` | `tracker_tick_rule.cc` |
-| 36–41 | `beacon_pair_span[6]` | Great-circle angular separation `2·asin(half_chord)` between port & starboard | **rad** (raw); `0.0` if either CEP ≥ `1.25` or `px_gap < 5.0` | `derived_features.h`, `tracker_tick_rule.cc` |
-| 42 | `span_rate` | `(span[5] - span[4]) / 0.05s` (`+` = closing) | **rad/s** (raw) | `evaluator.cc` |
+| 36–41 | `beacon_pair_span[6]` | Normalized log great-circle angular separation between port & starboard (`log(span / ref)`) | unitless normalized log-span; `0.0` if either CEP ≥ `1.25` or `px_gap < 2.0` px (`CameraDetectionRangeM = 100 m`) | `derived_features.h`, `tracker_tick_rule.cc` |
+| 42 | `span_rate` | `(span[5] - span[4]) / 0.05s` (`+` = closing) | normalized log-span / s | `evaluator.cc` |
 | 43 | `target_tilt_sin` | `sin(θ)` where `θ = atan2(y_r - y_l, x_r - x_l)`; neutral `0` when gated or `< 1e-4` rad | `[-1, +1]` | `derived_features.h` |
 | 44 | `target_tilt_cos` | `cos(θ)`; neutral `1` when gated or degenerate | `[-1, +1]` | `derived_features.h` |
 | 45 | `time_since_seen` | Blind duration cue (`0.0` when visible now) | `tanh(t_blind / 2.0)` (`kTimeSinceSeenScale_s`), `[0, 1)` | `evaluator.cc` |
 
-### 4.3 Shared Craft Block — `CraftCommonInputs` (28 floats: M1 Slots 25–52, M2 Slots 46–73)
+### 4.3 Shared Craft Block — `CraftCommonInputs` (24 floats: M1 Slots 25–48, M2 Slots 46–69)
 
 | M1 | M2 | Field | Meaning | Units / Normalization | Source |
 |---:|---:|---|---|---|---|
 | 25–28 | 46–49 | `quat_w/x/y/z` | Unit Hamilton quaternion (`v_world = q * v_body`) | unit-norm `[-1, +1]` | EOM01 direct / INAV `inavQuatToAerospaceEB` |
-| 29 | 50 | `airspeed` | **3D NED groundspeed** `‖v_ground‖` (see §2 F-12) | `(m/s) ÷ 13.0` (`kCruiseSpeed_mps`), cruise ≈ 1.0 | `relVel / 13.0f` |
+| 29 | 50 | `airspeed` | **Frozen-wind estimated airspeed** `‖v_ground − w_snap‖` (see §2) | `(m/s) ÷ 15.5` (`kCruiseSpeed_mps`, Layout v7), cruise ≈ 1.0 | `relVel / 15.5f` |
 | 30–32 | 51–53 | `gyro_p_{tm2,tm1,}` | Body roll rate `p` (RHR, `+` = RWD) at `-100, -50, 0` ms | `(rad/s) ÷ 6.0` (`kGyroScale_radps`) | 25 Hz PT1 filtered gyro (sim & real) |
 | 33–35 | 54–56 | `gyro_q_{tm2,tm1,}` | Body pitch rate `q` (RHR, `+` = nose UP) at `-100, -50, 0` ms | `(rad/s) ÷ 6.0` (`kGyroScale_radps`) | same |
 | 36–38 | 57–59 | `gyro_r_{tm2,tm1,}` | Body yaw rate `r` (RHR, `+` = nose RIGHT) at `-100, -50, 0` ms | `(rad/s) ÷ 6.0` (`kGyroScale_radps`) | same |
-| 39–40 | 60–61 | `accel_x`, `accel_y` | Body FRD proper accel (specific force), current tick only | `g ÷ 8.0` (`kAccelScale_g`) | 15 Hz BIQUAD filtered accel (sim & real) |
+| 39 | 60 | `accel_x` | Body FRD longitudinal proper accel (specific force), current tick | `g ÷ 2.0` (`kAccelXScale_g`) | 15 Hz BIQUAD filtered accel (sim & real) |
+| 40 | 61 | `accel_y` | Body FRD lateral proper accel (specific force), current tick | `g ÷ 1.0` (`kAccelYScale_g`) | same |
 | 41–43 | 62–64 | `accel_z_{tm2,tm1,}` | Body FRD normal proper accel (`-1 g` = level ⇒ `-0.125`) at `-100, -50, 0` ms | `g ÷ 8.0` (`kAccelScale_g`) | same |
-| 44 | 65 | `specific_energy` | `Es = h_hd + v²/(2g)`, `h_hd` above arena floor (`-30 m` below engage) | `m ÷ 145.0` (`kEnergyScale_m`) | `craft_observations.h` |
-| 45 | 66 | `boundary_closure_rate` | Outward horizontal radial velocity `(p_x·v_x + p_y·v_y) / ‖p_xy‖` (`+` = outward) | `(m/s) ÷ 13.0` (`kCruiseSpeed_mps`) | `craft_observations.h` |
-| 46 | 67 | `dist_to_boundary` | Distance to arena cylinder/floor/ceiling along velocity ray | `tanh(d / 20.0)` (`kDistToBoundaryScale_m`), `[0, 1)` | `arena.cc` |
-| 47–49 | 68–70 | `inward_body_{x,y,z}` | Unit vector toward arena horizontal center in body FRD | `q.inverse() * (-p_x/r, -p_y/r, 0)` | `arena.cc` |
-| 50–52 | 71–73 | `score_grad_{x,y,z}` | Body-frame score gradient weighted by streak multiplier (forced `0` in M2 sim) | `ĝ_body · tanh(‖∇score‖·mult / 0.78)` (`kScoreGradScale`) | `fitness_computer.cc` |
+| 44 | 65 | `boundary_closure_rate` | Outward horizontal radial velocity `(p_x·v_x + p_y·v_y) / ‖p_xy‖` (`+` = outward) | `(m/s) ÷ 26.0` (`kBoundaryClosureRateScale_mps`) | `craft_observations.h` |
+| 45 | 66 | `dist_to_boundary` | Zero-when-safe exponential proximity to arena cylinder/floor/ceiling | `exp(-d / 25.0)` (`kDistToBoundaryScale_m`), `(0, 1]` (`0` = safe, `1` = wall) | `arena.cc` |
+| 46–48 | 67–69 | `inward_body_{x,y,z}` | Unit vector toward arena horizontal center in body FRD | `q.inverse() * (-p_x/r, -p_y/r, 0)` | `arena.cc` |
 
 ### 4.4 Beacon Identity-Stable Ordering, Tilt & Camera HUD (M2)
 
-- **Identity-stable ordering invariant:** `beacon_l_*` ALWAYS carries the port beacon (target body `-y`, red wingtip); `beacon_r_*` ALWAYS carries the starboard beacon (target body `+y`, green wingtip), regardless of image-plane left/right swap. Future Xiao tracker firmware MUST map FPGA `code_id → {port, starboard}` and NEVER sort by image `x`.
-- **Equidistant projection (`camera_projection.cc`):** Camera frame is FRD (`+x` forward, `+y` right, `+z` down). Rays at polar angle `θ` from `+x` project with equidistant scale `r = θ` (radians) quantized onto `320×200` pixels at `0.304°/px` (`±0.849 rad` H, `±0.531 rad` V), with `+screen_x` right and `+screen_y` down. Both axes share the same angular scale (isotropic).
+- **Identity-stable ordering invariant:** `beacon_l_*` ALWAYS carries the port beacon (target body `-y`, red wingtip); `beacon_r_*` ALWAYS carries the starboard beacon (target body `+y`, green wingtip), regardless of image-plane left/right swap. Xiao tracker firmware MUST map FPGA `code_id → {port, starboard}` and NEVER sort by image `x`.
+- **Equidistant projection (`camera_projection.cc`, 1.26 mm circular optic):** Camera frame is FRD (`+x` forward, `+y` right, `+z` down). Rays at polar angle `θ` from `+x` project with equidistant scale `r = θ` (radians) onto a `256×256` sensor at `0.548°/px` with circular vignette half-angle **`73.5°`** (`1.283 rad`, `CameraMaxHalfAngleDeg = 73.5`), `100 m` max detection range, `2.0 px` minimum pair-span resolution (`046` US3), and 3-primitive chase airframe self-occlusion (`airframe_occlusion.cc`). `+screen_x` = right, `+screen_y` = down. Both axes share the same angular scale (isotropic).
 - **Tilt convention:** `θ = atan2(y_r - y_l, x_r - x_l)`. `θ = 0` ⇔ wings level relative to chase (port left, starboard right); `θ = +π/2` ⇔ target rolled 90° CW relative to chase.
 - **Renderer Camera-POV HUD (`tools/renderer.cc`):** Maps `screen_x ∈ [-fov_h/2, +fov_h/2]` left→right and `screen_y ∈ [-fov_v/2, +fov_v/2]` top→bottom (target below chase optical axis has `camera.z > 0` ⇒ positive `screen_y` ⇒ drawn below HUD crosshair). Red = port, green = starboard.
 
@@ -195,20 +194,19 @@ Since 043, the NN commands **body rotation rates** into INAV's 2 kHz fixed-wing 
 
 ### 5.1 NN Output Vector (Pitch-First Order)
 
-NN outputs are clamped in `[-1, +1]` in order **`[0] = pitch`, `[1] = roll`, `[2] = throttle`** (`nn_program_generated.cpp`, `evaluator.cc`). *(Note: Xiao's `rc_sent[3]` log field is `[roll, pitch, throttle]` in AETR channel order.)*
-In M2 tracker mode with `EnablePredictorHead = 1`, `out[3..6]` are non-actuated auxiliary outputs (`pred_span` at `+50/+100/+150 ms` and `pred_span_rate`).
+NN outputs are clamped in `[-1, +1]` in order **`[0] = pitch`, `[1] = roll`, `[2] = throttle`** (`NN_OUTPUT_COUNT = TRACKER_NN_OUTPUT_COUNT = 3`; `nn_program_generated.cpp`, `evaluator.cc`). *(Note: Xiao's `rc_sent[3]` log field is `[roll, pitch, throttle]` in AETR channel order. The M2 auxiliary predictor head `out[3..6]` was retired in 046 Layout v5.)*
 
 ### 5.2 End-to-End Command Mapping (Sim vs Real)
 
 | Axis | NN Output (`[-1, +1]`) | CRRCSim (`inputdev_autoc.cpp` → `Cntrl_InavFwRate` → LaRCSim) | INAV + Xiao (`msplink.cpp` → `inav-hb1.cfg` ACRO) | Physical Effect |
 |---|---|---|---|---|
-| **Roll** (`out[1]`) | `+1` = RWD (`+p`) | `inputs->aileron = +roll / 2` → `rollCmd = +2·aileron` × **`360 °/s`** (`σ = 61.15 °/s`) → `outRoll/500 * 0.5` → elevon `smix ±100` clip → 50 Hz servo latch/slew → `Cl_da = +0.0633` | `ch[0] = 1500 + roll*500` (`map AETR` ROLL) → `roll_rate = 36` (**`360 °/s`**, `σ = 61.15 °/s`, `kFF = 50/31`, `kP = 15/31`, `kI = 3/4`, `kD = 7/1905`) → `smix ±100` | Right elevon UP, left elevon DOWN → **`+p` (RWD)** |
-| **Pitch** (`out[0]`) | `+1` = nose UP (`+q`) | `inputs->elevator = -pitch / 2` → `pitchCmd = -2·elevator` × **`240 °/s`** (`σ = 40.77 °/s`) → `-outPitch/500 * 0.5` → elevon `smix ±100` clip → 50 Hz servo latch/slew → **`Cm_de = -0.36`** (`+elevator` = trailing edge down = **nose DOWN**!) | `ch[1] = 1500 - pitch*500` (`map AETR` PITCH, **inverted**: `1000 µs` = nose UP) → `pitch_rate = 24` (**`-240 °/s` INAV FLU**, `σ = 40.77 °/s`, `kFF = 70/31`, `kP = 15/31`, `kI = 5/4`, `kD = 5/1905`) → `smix ±100` | Both elevons UP → **`+q` (nose UP)** / INAV **`-gyro[1]`** |
-| **Throttle** (`out[2]`) | `+1` = full power | Matched INAV curve (045 F-08): `thr < -0.80` → `0.0` (motor OFF); `thr >= -0.80` → `0.05 + 0.95*(thr + 0.80)/1.80` into `Engine_DCM` (`THR_P_S = 3.0/s`) | `ch[2] = 1500 + thr*500` → `min_check = 1100`, `motorstop_on_low = ON`, `throttle_idle = 5%`: `[-1.0, -0.80)` = `1000 µs` OFF, step to `1050 µs` at `-0.80`, linear to `2000 µs` (`thr=0` → `1472 µs`) | Increasing forward thrust (`+F_X`) & left-roll prop torque (`-X`) |
-| **Yaw / Rudder** | Not actuated | Forced `rudder = 0.0f` (`Cl_dr = Cn_dr = CY_dr = 0`) | `ch[3] = 1500`; no rudder in `smix` | Neutral |
-| **Mode / Escape** | N/A | Always pure ACRO (`Cntrl_InavFwRate`, no self-leveling) | `ch[5] = 1500` (`msp_override_channels = 47`) = mid-band **pure ACRO** (between MANUAL `900–1200` and ANGLE `1800–2100`). **Pilot escape = RC9 override OFF** (`BOXMSPRCOVERRIDE`), NOT RC6 MANUAL. | Pure rate control; RC9 OFF hands sticks straight back to pilot |
+| **Roll** (`out[1]`) | `+1` = RWD (`+p`) | `inputs->aileron = +roll / 2` → `rollCmd = +2·aileron` (`rc_expo = 65`) × **`360 °/s`** (`σ = 61.15 °/s`) → `outRoll/500 * 0.5` → elevon `smix ±100` clip → 50 Hz servo latch/slew → `Cl_da = +0.0633` | `ch[0] = 1500 + roll*500` (`map AETR` ROLL, `rc_expo = 65`) → `roll_rate = 36` (**`360 °/s`**, `σ = 61.15 °/s`, `kFF = 50/31`, `kP = 15/31`, `kI = 3/4`, `kD = 7/1905`) → `smix ±100` | Right elevon UP, left elevon DOWN → **`+p` (RWD)** |
+| **Pitch** (`out[0]`) | `+1` = nose UP (`+q`) | `inputs->elevator = -pitch / 2` → `pitchCmd = -2·elevator` (`rc_expo = 65`) × **`240 °/s`** (`σ = 40.77 °/s`) → `-outPitch/500 * 0.5` → elevon `smix ±100` clip → 50 Hz servo latch/slew → **`Cm_a = -0.60, Cm_de = -0.63, Cm_q = -1.0`** (`+elevator` = trailing edge down = **nose DOWN**!) | `ch[1] = 1500 - pitch*500` (`map AETR` PITCH, **inverted**: `1000 µs` = nose UP, `rc_expo = 65`) → `pitch_rate = 24` (**`-240 °/s` INAV FLU**, `σ = 40.77 °/s`, **`fw_ff_pitch = 50` / `kFF = 50/31`**, `kP = 15/31`, `kI = 5/4`, `kD = 5/1905`) → `smix ±100` | Both elevons UP → **`+q` (nose UP)** / INAV **`-gyro[1]`** |
+| **Throttle** (`out[2]`) | `+1` = full power | Matched INAV curve (045 F-08): `thr < -0.80` → `0.0` (motor OFF); `thr >= -0.80` → `0.05 + 0.95*(thr + 0.80)/1.80` into `Engine_DCM` (`F = 3.2, V = 15.5, eta = 0.35`, `thrustTau = 0.150 s`) | `ch[2] = 1500 + thr*500` → `min_check = 1100`, `motorstop_on_low = ON`, `throttle_idle = 5%`: `[-1.0, -0.80)` = `1000 µs` OFF, step to `1050 µs` at `-0.80`, linear to `2000 µs` (`thr=0` → `1472 µs`) | Increasing forward thrust (`+F_X`) & left-roll prop torque (`-X`) |
+| **Yaw / Rudder** | Not actuated | Forced `rudder = 0.0f` (`Cl_dr = Cn_dr = CY_dr = 0`); quadratic post-stall yaw damping `Cn_r2 = -0.5` (`047` FR-002) | `ch[3] = 1500`; no rudder in `smix` | Neutral |
+| **Mode / Escape** | N/A | Always pure ACRO (`Cntrl_InavFwRate`, no self-leveling) | `ch[5] = 1500` + `ch[7] = 1500` (**`msp_override_channels = 175`** = CH1–4, CH6 mode, CH8 POSHOLD/RTH) = pure ACRO even when engaging from `LOITER`. **Pilot escape = RC9 override OFF** (`BOXMSPRCOVERRIDE`), NOT RC6 MANUAL or RC8 LOITER/RTH. | Pure rate control; RC9 OFF hands sticks straight back to pilot |
 
-- **LaRCSim elevator sign note:** In `crrcsim/models/hb1_streamer.xml`, `Cm_de = -0.36`, meaning **`+elevator` = trailing edge down = nose DOWN (`-q`)**. That is why `inputdev_autoc.cpp` negates `inputs->elevator = -pitch / 2` and `Cntrl_InavFwRate` negates back for pitch-rate setpoint. *(Earlier versions of this doc falsely wrote "+elevator = trailing edge down (nose up)".)*
+- **LaRCSim elevator sign note:** In `crrcsim/models/hb1_streamer.xml`, `Cm_de = -0.63` (047 calibrated from `-0.68` at higher cruise `q̄`), meaning **`+elevator` = trailing edge down = nose DOWN (`-q`)**. That is why `inputdev_autoc.cpp` negates `inputs->elevator = -pitch / 2` and `Cntrl_InavFwRate` negates back for pitch-rate setpoint. *(Earlier versions of this doc falsely wrote "+elevator = trailing edge down (nose up)".)*
 - **Elevon mixer saturation (`smix ±100`):** Flight (`xiao/inav-hb1.cfg`) and bench (`xiao/inav-bench.cfg` post-045) use `±100` elevon weights clipped to `±500`, so `|roll_out| + |pitch_out| > 500` saturates one elevon. CRRCSim models the same clipping in `Cntrl_InavFwRate` (045 F-09).
 - **ACRO sensor LPF:** Real INAV filters `gyroADCf` upstream (250 Hz AA + 25 Hz PT1 + 2D dynamic notch ≥ 30 Hz) before P, I, and D. CRRCSim `Cntrl_InavFwRate` mirrors the 25 Hz PT1 upstream on gyro rate before P, I, and D (045 F-10) so setpoint steps are not low-pass filtered.
 
@@ -235,21 +233,19 @@ Position data in the autoc pipeline uses a **virtual NED frame** with origin `(0
 | Producer | Boundary | Raw → Virtual |
 |---|---|---|
 | CRRCSim | `inputdev_autoc.cpp` | `setPosition(fdmPos - pathOriginOffset)` where `pathOriginOffset = (0, 0, SIM_INITIAL_ALTITUDE = -55.0f)` |
-| Xiao | `msplink.cpp` | `setPosition(inavPos - test_origin_offset)` (captured at engage) |
+| Xiao (M1 & M2) | `msplink.cpp` (shared engage helper, 047 FR-019) | `setPosition(inavPos - test_origin_offset)` (captured at engage; identical fixed-NED zero-offset anchoring for BOTH M1 and M2) |
 
 **Invariant:** `AircraftState::getPosition()` ALWAYS returns virtual NED coordinates in metres. `pathOriginOffset` in sim is **canonical** (`(0, 0, -55.0)`), NOT the actual dithered FDM start position, so `EnableEntryVariations` offsets appear as genuine initial deviations from `(0, 0, 0)`.
 
-- **data.dat:** All position columns (`X, Y, Z, pathX, pathY, pathZ`) are virtual NED metres; `ScenarioMetadata::originOffset` carries the offset.
-- **xiao flash log:** Logs both raw INAV position and virtual position.
-- **Renderer display:** Shifts virtual paths and aircraft by `SIM_INITIAL_ALTITUDE` (`-55 m`) so `display z = -AGL` and the arena floor lands on the ground plane.
+- **xiao flash log (Flight Log v9, `xiao/include/flight_log_format.h`):** Self-contained binary format (`kFormatVersion = 9`, `kMinSupportedVersion = 6`; `49` M1 / `70` M2 inputs, `3` outputs). Records engage wind snapshot + `source_scenario_index` + `source_library_id[8]` in `EngageHeader` (`50 B`), virtual craft `pos[3]`/`vel[3]`, virtual target `rabbit[3]` + `target_quat[4]` (`156 B` M1 / `198 B` M2 per tick), and `kStatusVirtualHullContact` (bit 25 of `status_flags`).
+- **Renderer display:** Shifts virtual paths and aircraft by `SIM_INITIAL_ALTITUDE` (`-55 m`) so `display z = -AGL` and the arena floor lands on the ground plane; `-x` plays back Flight Log v6–v9 self-contained without S3 lookups.
 
 ### 7.2 Altitude Datum (Hard Deck) & Arena Band
 
-`SPECIFIC_ENERGY` (`Es = h_hd + v² / (2g)`, normalized by `kEnergyScale_m = 145.0f`) uses **height above the arena floor ("hard deck")** `h_hd` as its datum:
 - **ONE arena everywhere (since 041):** radius **70 m**, vertically asymmetric **`+50 m up / -30 m down`** about the engage point (**80 m total band**).
 - **In sim:** floor **25 m AGL**, engage/origin **55 m AGL** (`SIM_INITIAL_ALTITUDE = -55.0`), ceiling **105 m AGL**.
 - **In flight:** `resolveEngageArena` places `floor_z_ned = z_engage + 30 m` and `ceiling_z_ned = z_engage - 50 m`, yielding an exact identity with the training `FlightArena` at any engage altitude (tested by `tests/arena_tests.cc` and `tests/arena_recenter_tests.cc`).
-- `Es` is non-negative in every valid in-arena state; `h_hd < 0` is definitionally a floor egress. Keeping the band above terrain and inside the site's 400 ft envelope is an arm-time operator responsibility.
+- Keeping the band above terrain and inside the site's 400 ft envelope is an arm-time operator responsibility.
 
 ### 7.3 Units at the CRRCSim Boundary (Worked Example)
 
@@ -299,7 +295,7 @@ Board alignment (`align_board_roll/pitch/yaw`) runs at the raw sensor level (`gy
 **Filter parity (sim vs real, verified 044/045):**
 - **Gyro:** Real INAV runs 250 Hz AA + **25 Hz PT1** (`gyro_main_lpf_hz = 25`) + 2D dynamic notch ≥ 30 Hz (`inav-hb1.cfg`). CRRCSim runs a **25 Hz PT1** at the 5 ms FDM sub-step (`sensor_lpf.h`), feeding both the NN craft inputs and (post-045 F-10) the `Cntrl_InavFwRate` ACRO inner loop.
 - **Accel:** Real INAV runs **15 Hz BIQUAD** unconditionally (`acc_lpf_hz = 15, acc_lpf_type = BIQUAD`, `inav-hb1.cfg`, `acceleration.c`). CRRCSim runs a matching **15 Hz Butterworth biquad** at the 5 ms FDM sub-step (`sensor_lpf.h`).
-- **NN input scaling:** Gyro slots divide by `kGyroScale_radps = 6.0f`; accel slots divide by `kAccelScale_g = 8.0f` (level flight `-1 g` reaches NN as `-0.125`).
+- **NN input scaling:** Gyro slots divide by `kGyroScale_radps = 6.0f`; accel slots divide by `kAccelXScale_g = 2.0f` (`accel_x`), `kAccelYScale_g = 1.0f` (`accel_y`), and `kAccelScale_g = 8.0f` (`accel_z_*`, level flight `-1 g` reaches NN as `-0.125`).
 - **⚠️ External compass alignment trap (F-02):** In INAV `sensors/compass.c`, `mag.dev.magAlign.useExternal` is `true` **only if at least one of `align_mag_roll/pitch/yaw` is non-zero**. Leaving all three `0` causes INAV to apply `applyBoardAlignment()` to the external GPS-puck QMC5883. Always set explicit non-zero external alignment (e.g., `align_mag_yaw = 3600` or measured external angles) on external compasses.
 
 ### 9.2 Verified Accelerometer Bench & Flight Measurements (2026-08-22)
@@ -392,9 +388,10 @@ Before flying any new build, board remount, or config change, verify **both** ra
 | Body frame | FRD (`+x` fwd, `+y` right, `+z` down) | FRD | FLU (`+x` fwd, `+y` left, `+z` up) |
 | Quaternion | Hamilton `(w,x,y,z)`, `v_w = q*v_b` | Direct from `EOM01` | `q_{NWU←FLU}` → `(w, x, -y, -z)` |
 | Gyro `(p,q,r)` | FRD rad/s (`÷ 6.0` in NN), 25 Hz PT1 | FRD rad/s (`v_R_omega_body`), 25 Hz PT1 | FLU deg/s×10 (`gyroADCf`), 25 Hz PT1 + AA + notch |
-| Accel `(ax,ay,az)` | FRD proper accel g (`÷ 8.0` in NN), level `[0,0,-1]`, 15 Hz biquad | FRD proper accel g (`specific_force.h`), 15 Hz biquad | FLU proper accel milli-g (`accADCf`), level `[0,0,+1]`, 15 Hz biquad |
-| Speed (`AIRSPEED`) | 3D NED groundspeed `‖v‖ ÷ 13.0` | 3D NED groundspeed `‖v‖ ÷ 13.0` | 3D groundspeed (`pitot = NONE`) |
-| Roll cmd (`out[1]`) | `[-1,+1]`, `+1` = RWD `360 °/s` | `aileron = +roll/2` → ACRO `360 °/s` | `ch[0] = 1500 + roll*500`, `roll_rate=36` |
-| Pitch cmd (`out[0]`) | `[-1,+1]`, `+1` = nose UP `240 °/s` | `elevator = -pitch/2` → ACRO `240 °/s` (`+elev` = nose DOWN) | `ch[1] = 1500 - pitch*500`, `pitch_rate=24` |
+| Accel `(ax,ay,az)` | FRD proper accel g (`ax÷2, ay÷1, az÷8` in NN), level `[0,0,-1]`, 15 Hz biquad | FRD proper accel g (`specific_force.h`), 15 Hz biquad | FLU proper accel milli-g (`accADCf`), level `[0,0,+1]`, 15 Hz biquad |
+| Speed (`AIRSPEED`) | Frozen-wind estimated airspeed `‖v−w_snap‖ ÷ 15.5` (Layout v7) | Frozen-wind estimated airspeed `‖v−w_snap‖ ÷ 15.5` | `LOITER→AUTOC` wind latch (`pitot = NONE`) |
+| Roll cmd (`out[1]`) | `[-1,+1]`, `+1` = RWD `360 °/s` (`rc_expo=65`) | `aileron = +roll/2` → ACRO `360 °/s` (`rc_expo=65`) | `ch[0] = 1500 + roll*500`, `roll_rate=36`, `rc_expo=65` |
+| Pitch cmd (`out[0]`) | `[-1,+1]`, `+1` = nose UP `240 °/s` (`rc_expo=65`) | `elevator = -pitch/2` → ACRO `240 °/s` (`Cm_de=-0.63`, `+elev` = nose DOWN) | `ch[1] = 1500 - pitch*500`, `pitch_rate=24`, `fw_ff_pitch=50`, `rc_expo=65` |
 | Throttle (`out[2]`) | `[-1,+1]`, `+1` = full | INAV-matched deadzone `< -0.80` OFF, `[0.05..1.0]` | `ch[2] = 1500 + thr*500`, `min_check=1100`, `idle=5%` |
-| Arena | `R = 70 m`, `+50 / -30 m` (80 m band) | Floor `25` / arm `55` / ceil `105` m AGL | Relative to engage (`resolveEngageArena`) |
+| Mode / Override | Pure ACRO (`msp_override_channels=175`) | Pure ACRO (`Cntrl_InavFwRate`) | CH6+CH8 overridden (`175`); escape = RC9 OFF |
+| Arena | `R = 70 m`, `+50 / -30 m` (80 m band), shared M1/M2 engage origin | Floor `25` / arm `55` / ceil `105` m AGL | Relative to engage (`resolveEngageArena`) |

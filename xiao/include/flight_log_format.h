@@ -74,7 +74,17 @@ constexpr uint32_t kMagic = 0x314C4641u;
 // per span, 0 per-tick overhead) so post-flight analysis can replay both the
 // exact online snapshot estimator and any offline re-derived estimator against
 // the recorded raw 3D vel[3] + inav_timestamp_us.
-constexpr uint8_t kFormatVersion = 8;
+// v9 (047): self-contained M1 & M2 virtual-target format.
+//   - Mode-parameterized kNumInputs / kLayoutSignature / kInputMeta / defaultScaleTable
+//     via AUTOC_MODE_TRACKER (70 inputs) vs default AUTOC_MODE_PATHGEN (49 inputs).
+//   - EngageHeader appends int32_t source_scenario_index (-1 in M1; 0..293 in M2)
+//     + uint8_t source_library_id[8] (zeros in M1; SHA-256[0..7] of .srctraj.zst in M2)
+//     (38 -> 50 B; frozen EngageHeaderV7=29 B and EngageHeaderV8=38 B kept for decoding).
+//   - TickRecord appends int16_t target_quat[4] (Hamilton w,x,y,z scaled by kScaleUnit;
+//     identity in M1, exact virtual target attitude in M2; rabbit[3] is shared virtual
+//     target NED pos in both modes). Frozen TickRecordV6 & TickRecordV7 kept for decoding.
+//   - status_flags bit 25 (kStatusVirtualHullContact) flags <1.0 m virtual hull contact.
+constexpr uint8_t kFormatVersion = 9;
 constexpr uint8_t kMinSupportedVersion = 6;
 
 // EngageHeader::wind_snapshot_flags bits (v8)
@@ -100,6 +110,7 @@ constexpr uint32_t kStatusNavAlthold         = (1u << 12);
 constexpr uint32_t kStatusFailsafePhaseShift = 16u;
 constexpr uint32_t kStatusFailsafePhaseMask  = (0x0Fu << kStatusFailsafePhaseShift);
 constexpr uint32_t kStatusIwdgReset          = (1u << 24);  // reserved (0 while INAV IWDG / L9 is deferred)
+constexpr uint32_t kStatusVirtualHullContact = (1u << 25);  // 047 FR-024: M2 virtual target range < crash hull radius (non-terminating)
 
 enum RecordType : uint8_t {
   kPad = 0x00,          // buffer word-alignment filler — skipped, never emitted
@@ -166,13 +177,22 @@ enum DisengageReason : uint8_t {
 // That is not hypothetical: the 041 layout put ACCEL_X/Y/Z at 33-35, exactly
 // where the old hand-written table had dist_to_boundary and inward_body.
 
+#ifdef AUTOC_MODE_TRACKER
+constexpr int kNumInputs = static_cast<int>(TrackerInput::COUNT);
+constexpr int kNumOutputs = 3;
+constexpr uint64_t kLayoutSignature = kTrackerInputLayoutSignature;
+inline const SensorInputMeta* kInputMeta() { return kTrackerInputMeta; }
+#else
 constexpr int kNumInputs = NN_INPUT_COUNT;
 constexpr int kNumOutputs = 3;
+constexpr uint64_t kLayoutSignature = kNNInputLayoutSignature;
+inline const SensorInputMeta* kInputMeta() { return kPathgenInputMeta; }
 
 static_assert(kNumInputs == static_cast<int>(PathgenInput::COUNT),
-              "flight-log input block must be the WHOLE NN input vector; a "
+              "flight-log input block must be the WHOLE M1 pathgen NN input vector; a "
               "short block silently truncates the tail channels from every "
               "flight log (041: 8 channels, incl. all of SCORE_GRAD_*)");
+#endif
 // v2 telemetry triples appended after the NN block (slot order below):
 // pos (virtual/engage-relative NED m), vel (NED m/s), rabbit (ground-truth
 // target position, virtual NED m — the path-follow "rabbit" the dir/dist
@@ -213,56 +233,80 @@ constexpr float kScaleNN8 = 4096.0f;    // ±8.0 NN units, for slots whose tail
 // moment the NN layout changed underneath it. A slot inserted mid-enum now
 // relocates its scale automatically.
 inline void defaultScaleTable(float out[kNumScaledFields]) {
+#ifdef AUTOC_MODE_TRACKER
+  // --- M2 tracker beacon & derived representation (46 slots) ---
+  for (int i = static_cast<int>(TrackerInput::BEACON_L_X_TM5);
+       i <= static_cast<int>(TrackerInput::BEACON_L_Y_NOW); i++)
+    out[i] = kScaleNN4;                               // bearings ±4 rad (0.007° res)
+  for (int i = static_cast<int>(TrackerInput::BEACON_L_CEP_TM5);
+       i <= static_cast<int>(TrackerInput::BEACON_L_CEP_NOW); i++)
+    out[i] = kScaleNN4;                               // CEP [0, 1.5]
+  for (int i = static_cast<int>(TrackerInput::BEACON_R_X_TM5);
+       i <= static_cast<int>(TrackerInput::BEACON_R_Y_NOW); i++)
+    out[i] = kScaleNN4;                               // bearings ±4 rad
+  for (int i = static_cast<int>(TrackerInput::BEACON_R_CEP_TM5);
+       i <= static_cast<int>(TrackerInput::BEACON_R_CEP_NOW); i++)
+    out[i] = kScaleNN4;                               // CEP [0, 1.5]
+  for (int i = static_cast<int>(TrackerInput::BEACON_PAIR_SPAN_TM5);
+       i <= static_cast<int>(TrackerInput::BEACON_PAIR_SPAN_NOW); i++)
+    out[i] = kScaleNN4;                               // normalized log-span
+  out[static_cast<int>(TrackerInput::SPAN_RATE)] = kScaleNN8;
+  out[static_cast<int>(TrackerInput::TARGET_TILT_SIN)] = kScaleUnit;
+  out[static_cast<int>(TrackerInput::TARGET_TILT_COS)] = kScaleUnit;
+  out[static_cast<int>(TrackerInput::TIME_SINCE_SEEN)] = kScaleUnit;
+
+  // --- shared craft common tail (24 slots) ---
+  for (int i = static_cast<int>(TrackerInput::QUAT_W);
+       i <= static_cast<int>(TrackerInput::QUAT_Z); i++)
+    out[i] = kScaleUnit;
+  out[static_cast<int>(TrackerInput::AIRSPEED)] = kScaleNN8;
+  for (int i = static_cast<int>(TrackerInput::GYRO_P_TM2);
+       i <= static_cast<int>(TrackerInput::GYRO_R); i++)
+    out[i] = kScaleNN8;
+  for (int i = static_cast<int>(TrackerInput::ACCEL_X);
+       i <= static_cast<int>(TrackerInput::ACCEL_Z); i++)
+    out[i] = kScaleNN4;
+  out[static_cast<int>(TrackerInput::BOUNDARY_CLOSURE_RATE)] = kScaleNN4;
+  out[static_cast<int>(TrackerInput::DIST_TO_BOUNDARY)] = kScaleUnit;
+  for (int i = static_cast<int>(TrackerInput::INWARD_BODY_X);
+       i <= static_cast<int>(TrackerInput::INWARD_BODY_Z); i++)
+    out[i] = kScaleUnit;
+#else
   const int kIn = static_cast<int>(PathgenInput::TARGET_X_TM5);  // = 0, the block base
 
   // --- M1 target representation (25 slots) ---
   for (int i = kIn; i < static_cast<int>(PathgenInput::DIST_TM5); i++)
     out[i] = kScaleUnit;                              // target_x/y/z[6] unit vecs
-  // ⚠️ 041 P2-8 — these are NOT physical units any more. The gather divides
-  // dist by kTargetDistScale_m (26), closing_rate by kClosingRateScale_mps,
-  // airspeed by kCruiseSpeed_mps and gyro by kGyroScale_radps, so every one of
-  // them arrives here as an O(1) NN unit. The pre-P2-8 physical scales were
-  // still in place through v4: kScaleDistM quantized dist at 1/32 NN unit =
-  // 0.81 m, which is coarse enough to be visible as stair-stepping in a
-  // reconstructed chase vector.
   for (int i = static_cast<int>(PathgenInput::DIST_TM5);
        i < static_cast<int>(PathgenInput::CLOSING_RATE); i++)
     out[i] = kScaleNN8;                               // dist[6], m / 26
   out[static_cast<int>(PathgenInput::CLOSING_RATE)] = kScaleNN8;
 
-  // --- craft common tail (20 slots) ---
+  // --- shared craft common tail (24 slots) ---
   for (int i = static_cast<int>(PathgenInput::QUAT_W);
        i <= static_cast<int>(PathgenInput::QUAT_Z); i++)
     out[i] = kScaleUnit;                              // quat w,x,y,z
-  out[static_cast<int>(PathgenInput::AIRSPEED)] = kScaleNN8;   // m/s / 13
-  // 044: the gyro block is now p/q/r each with its 100/50 ms history, first
-  // slot GYRO_P_TM2 (the old GYRO_P..GYRO_R range missed the two P lags — the
-  // scaleTableComplete hardening caught it on the first build).
+  out[static_cast<int>(PathgenInput::AIRSPEED)] = kScaleNN8;   // m/s / kCruiseSpeed_mps
   for (int i = static_cast<int>(PathgenInput::GYRO_P_TM2);
        i <= static_cast<int>(PathgenInput::GYRO_R); i++)
     out[i] = kScaleNN8;                               // rad/s / 6, now and history
-  // 041: specific force, in NN units (g / kAccelScale_g) — see kScaleNN4.
-  // 044: ACCEL_X, ACCEL_Y, then ACCEL_Z with its 100/50 ms history.
   for (int i = static_cast<int>(PathgenInput::ACCEL_X);
        i <= static_cast<int>(PathgenInput::ACCEL_Z); i++)
     out[i] = kScaleNN4;
-  // 046 Layout v5: SPECIFIC_ENERGY and SCORE_GRAD_X/Y/Z retired.
   out[static_cast<int>(PathgenInput::BOUNDARY_CLOSURE_RATE)] = kScaleNN4;
-  out[static_cast<int>(PathgenInput::DIST_TO_BOUNDARY)] = kScaleUnit;   // tanh
+  out[static_cast<int>(PathgenInput::DIST_TO_BOUNDARY)] = kScaleUnit;
   for (int i = static_cast<int>(PathgenInput::INWARD_BODY_X);
        i <= static_cast<int>(PathgenInput::INWARD_BODY_Z); i++)
     out[i] = kScaleUnit;                              // unit vector
+#endif
 
   // --- NN outputs, then v2 telemetry triples ---
   for (int i = 0; i < kNumOutputs; i++) out[kNumInputs + i] = kScaleUnit;  // tanh
   for (int i = 0; i < 3; i++) {
     out[kScalePosBase + i] = kScalePosM;              // pos (virtual NED m)
     out[kScaleVelBase + i] = kScaleSpeed;             // vel (NED m/s)
-    out[kScaleRabbitBase + i] = kScalePosM;           // rabbit (virtual NED m)
+    out[kScaleRabbitBase + i] = kScalePosM;           // rabbit / virtual target pos (virtual NED m)
   }
-  // v5 (043): the objective's own step score, bounded [0,1] by construction
-  // (1/(1 + dist² + angle²)), so kScaleUnit gives 1/32767 resolution — far
-  // finer than the 0.5 streak threshold needs.
   out[kScaleStepScoreBase] = kScaleUnit;
 }
 
@@ -340,6 +384,19 @@ struct EngageHeaderV7 {
   int16_t path_index;            // selected path at engage
 };
 
+// Frozen v8 EngageHeader layout (38 B) — retained for multi-version readers.
+struct EngageHeaderV8 {
+  uint8_t type;                  // kEngageHeader
+  uint32_t engage_timestamp_ms;  // boot-relative millis at span activation
+  uint16_t span_id;              // flight-unique, monotonically increasing from 1
+  float origin_ned[3];           // raw INAV-frame NED engage point (arena anchor + virtual origin)
+  float floor_z_ned;             // RESOLVED: z_engage + K  (raw NED, down-positive)
+  float ceiling_z_ned;           // RESOLVED: z_engage − K
+  int16_t path_index;            // selected path at engage
+  float wind_snapshot_ned[2];    // [0]=North m/s, [1]=East m/s
+  uint8_t wind_snapshot_flags;   // kWindSnap* bitmask
+};
+
 struct EngageHeader {
   uint8_t type;                  // kEngageHeader
   uint32_t engage_timestamp_ms;  // boot-relative millis at span activation
@@ -352,6 +409,11 @@ struct EngageHeader {
   // this span (NED m/s, z=0; 0,0 if never engaged from LOITER) + latch flags.
   float wind_snapshot_ned[2];    // [0]=North m/s, [1]=East m/s
   uint8_t wind_snapshot_flags;   // kWindSnap* bitmask
+  // v9 (047 FR-021, +12 B per span): virtual target scenario & source library
+  // provenance. In M1: source_scenario_index = -1, source_library_id = {0}.
+  // In M2: exact M1 scenario/arena ID (0..293) and SHA-256[0..7] of .srctraj.zst.
+  int32_t source_scenario_index;
+  uint8_t source_library_id[8];
 };
 
 // Frozen v6 TickRecord layout (148 B at N=53) — retained so dual-version
@@ -372,6 +434,25 @@ struct TickRecordV6 {
   int16_t step_score;              // v5: firmware-computed step score
 };
 
+// Frozen v7/v8 TickRecord layout (148 B at N=49) — retained for multi-version readers.
+struct TickRecordV7 {
+  uint8_t type;                    // kTick
+  uint32_t timestamp_ms;           // boot-relative millis at tick start
+  uint16_t tick_counter;           // per-span, from 0; gaps ⇒ dropped ticks (reported)
+  int16_t inputs[kNumInputs];      // post-gather values ACTUALLY fed to the NN (honest)
+  int16_t outputs[kNumOutputs];    // NN outputs (pitch, roll, throttle), pre-RC-conversion
+  int16_t pos[3];                  // craft position, virtual NED m (scale kScalePosM)
+  int16_t vel[3];                  // craft velocity, NED m/s (scale kScaleSpeed)
+  int16_t rabbit[3];               // virtual target position, virtual NED m (both M1 & M2)
+  uint8_t recurrent_reset;         // 1 exactly on the first tick after span activation
+  int8_t path_index;               // selected path (0-5) this span
+  uint16_t rc_sent[3];             // raw MSP channel values sent (roll, pitch, throttle)
+  uint8_t state_valid;             // MSP2_AUTOC_STATE fetch success this tick
+  int16_t step_score;              // v5: firmware-computed step score (0 in M2)
+  uint32_t inav_timestamp_us;      // v7: INAV microsecond sample timestamp
+  uint32_t status_flags;           // v7: semantic AUTOC_STATUS_* bitmask
+};
+
 struct TickRecord {
   uint8_t type;                    // kTick
   uint32_t timestamp_ms;           // boot-relative millis at tick start
@@ -382,41 +463,18 @@ struct TickRecord {
   // relative NED; raw NED = virtual + EngageHeader.origin_ned.
   int16_t pos[3];                  // craft position, virtual NED m (scale kScalePosM)
   int16_t vel[3];                  // craft velocity, NED m/s (scale kScaleSpeed)
-  int16_t rabbit[3];               // ground-truth target position, virtual NED m
+  int16_t rabbit[3];               // shared virtual target NED position (m) for BOTH M1 & M2
   uint8_t recurrent_reset;         // 1 exactly on the first tick after span activation
   int8_t path_index;               // selected path (0-5) this span
   uint16_t rc_sent[3];             // raw MSP channel values sent (roll, pitch, throttle)
   uint8_t state_valid;             // MSP2_AUTOC_STATE fetch success this tick
-  // v5 (043): the objective's step score for THIS tick, as the firmware
-  // computed it (scale kScaleStepScoreBase).
-  //
-  // ⭐ Why this is stored and not derived. Everything else the score needs —
-  // craft position, rabbit position, the cone constants above — is already in
-  // the log, but the SEGMENT TANGENT is not, and reconstructing it from
-  // successive rabbit positions is an approximation. Measured against the sim's
-  // recorded stpPt over 12,590 ticks: median error 0.005 but p95 0.029, max
-  // 0.79, 2.2% of ticks beyond 0.05, and **0.96% of ticks flip the in-streak
-  // classification**. The renderer's contract is that its number IS the
-  // recorded fitness, not a lookalike (renderer.cc replayScore) — a 1%
-  // disagreement breaks that.
-  //
-  // ⓘ The streak state and multiplier are deliberately NOT stored: they are a
-  // deterministic accumulator over step_score given the threshold and ramp
-  // above, so they reconstruct EXACTLY. Log what cannot be derived; derive the
-  // rest.
-  //
-  // ⚠️ SEMANTICS ARE MODE-SPECIFIC. In pathgen/M1 the rabbit is generated
-  // onboard and is GROUND TRUTH, so this is the true score. A future tracker/M2
-  // flight scores against an ESTIMATED target position — a different quantity.
-  // Do not pool them; give M2 its own field or record both.
-  int16_t step_score;
-  // v7 (045 M1 cleanup): per-tick INAV sample timestamp and semantic status flags.
-  // inav_timestamp_us settles exact command transport delay against blackbox
-  // without up to 50 ms clock-anchor bias; status_flags records the F-01
-  // deterministic AUTOC_STATUS_* bitmask (ARMED, FAILSAFE, ANGLE, OVERRIDE,
-  // RX_LINK_OK, NAV_POS_XY/Z_VALID, failsafePhase, etc.).
-  uint32_t inav_timestamp_us;
-  uint32_t status_flags;
+  int16_t step_score;              // v5: firmware-computed step score (0.0 in M1/M2 post-047)
+  uint32_t inav_timestamp_us;      // v7: INAV microsecond timestamp
+  uint32_t status_flags;           // v7+v9: semantic AUTOC_STATUS_* + bit 25 kStatusVirtualHullContact
+  // v9 (047 FR-021, +8 B/tick): virtual target body->world Hamilton quaternion
+  // (w, x, y, z) scaled by kScaleUnit (32767). Identity (32767,0,0,0) in M1;
+  // exact virtual target orientation in M2 for self-contained 3D replay.
+  int16_t target_quat[4];
 };
 
 struct EventRecord {
@@ -482,10 +540,13 @@ static_assert(sizeof(TickRecordV6) ==
                   1 + 4 + 2 + 2 * kNumInputs + 2 * kNumOutputs + 18 + 1 + 1 + 6 + 1
                   + 2 /* v5 step_score */,
               "TickRecordV6 must match frozen v6 layout (no compiler padding)");
-static_assert(sizeof(TickRecord) == sizeof(TickRecordV6)
+static_assert(sizeof(TickRecordV7) == sizeof(TickRecordV6)
                   + 4 /* v7 inav_timestamp_us */
                   + 4 /* v7 status_flags */,
-              "TickRecord must be packed (no compiler padding)");
+              "TickRecordV7 must match frozen v7/v8 layout (no compiler padding)");
+static_assert(sizeof(TickRecord) == sizeof(TickRecordV7)
+                  + 8 /* v9 target_quat[4] */,
+              "TickRecord (v9) must be packed (156 B M1 / 198 B M2, no compiler padding)");
 static_assert(sizeof(FileHeader) == 1 + 4 + 1
                   + 2 + 2 + 2 + 8 + kNumInputs * kNNSlotNameLen /* v6 layout */
                   + 8 + 8 + 96 + 2
@@ -494,8 +555,10 @@ static_assert(sizeof(FileHeader) == 1 + 4 + 1
               "FileHeader must be packed");
 static_assert(sizeof(EngageHeaderV7) == 1 + 4 + 2 + 12 + 4 + 4 + 2,
               "EngageHeaderV7 must match frozen v5-v7 layout (29 B)");
-static_assert(sizeof(EngageHeader) == sizeof(EngageHeaderV7) + 8 + 1,
-              "EngageHeader (v8) must be packed (38 B)");
+static_assert(sizeof(EngageHeaderV8) == sizeof(EngageHeaderV7) + 8 + 1,
+              "EngageHeaderV8 must match frozen v8 layout (38 B)");
+static_assert(sizeof(EngageHeader) == sizeof(EngageHeaderV8) + 4 + 8,
+              "EngageHeader (v9) must be packed (50 B)");
 static_assert(sizeof(EventRecord) == 1 + 4 + 1 + 4, "EventRecord must be packed");
 static_assert(sizeof(FlightStateRecord) == 1 + 4 + 6 + 6 + 8,
               "FlightStateRecord must be packed (25 B — ~500 B/s at 20 Hz outside spans)");
@@ -532,9 +595,10 @@ inline void initFileHeader(FileHeader& h, const uint8_t firmware_id[8],
   h.num_inputs = static_cast<uint16_t>(kNumInputs);
   h.num_outputs = static_cast<uint16_t>(kNumOutputs);
   h.layout_version = static_cast<uint16_t>(kNNHistoryLayoutVersion);
-  h.layout_signature = kNNInputLayoutSignature;
+  h.layout_signature = kLayoutSignature;
+  const SensorInputMeta* meta = kInputMeta();
   for (int i = 0; i < kNumInputs; i++)   // NUL-padded via the memset
-    strncpy(h.input_names[i], kPathgenInputMeta[i].name, kNNSlotNameLen - 1);
+    strncpy(h.input_names[i], meta[i].name, kNNSlotNameLen - 1);
   memcpy(h.firmware_id, firmware_id, 8);
   memcpy(h.weight_id, weight_id, 8);
   // NUL-padded via the memset; silently truncated to 95 chars + NUL.
@@ -582,7 +646,7 @@ inline ValidateResult validateFileHeader(const FileHeader& h, bool allow_legacy 
   // v6/v7 — a log from another input layout (count, order, names or version).
   if (h.num_inputs != kNumInputs || h.num_outputs != kNumOutputs ||
       h.layout_version != kNNHistoryLayoutVersion ||
-      h.layout_signature != kNNInputLayoutSignature ||
+      h.layout_signature != kLayoutSignature ||
       headerLayoutSignature(h) != h.layout_signature)
     return ValidateResult::kBadLayout;
   if (crc32(h.scales, sizeof(h.scales)) != h.scale_table_crc)
@@ -612,7 +676,33 @@ inline void encodeTick(const float inputs[kNumInputs],
   rec.step_score = encodeScaled(step_score, scales[kScaleStepScoreBase]);
 }
 
+inline void encodeTargetQuat(const float target_quat_wxyz[4], TickRecord& rec) {
+  for (int i = 0; i < 4; i++) {
+    rec.target_quat[i] = encodeScaled(target_quat_wxyz[i], kScaleUnit);
+  }
+}
+
+inline void decodeTargetQuat(const TickRecord& rec, float target_quat_wxyz[4]) {
+  for (int i = 0; i < 4; i++) {
+    target_quat_wxyz[i] = decodeScaled(rec.target_quat[i], kScaleUnit);
+  }
+}
+
 inline void decodeTick(const TickRecordV6& rec, const float scales[kNumScaledFields],
+                       float inputs[kNumInputs], float outputs[kNumOutputs],
+                       float pos[3], float vel[3], float rabbit[3]) {
+  for (int i = 0; i < kNumInputs; i++)
+    inputs[i] = decodeScaled(rec.inputs[i], scales[i]);
+  for (int i = 0; i < kNumOutputs; i++)
+    outputs[i] = decodeScaled(rec.outputs[i], scales[kNumInputs + i]);
+  for (int i = 0; i < 3; i++) {
+    pos[i] = decodeScaled(rec.pos[i], scales[kScalePosBase + i]);
+    vel[i] = decodeScaled(rec.vel[i], scales[kScaleVelBase + i]);
+    rabbit[i] = decodeScaled(rec.rabbit[i], scales[kScaleRabbitBase + i]);
+  }
+}
+
+inline void decodeTick(const TickRecordV7& rec, const float scales[kNumScaledFields],
                        float inputs[kNumInputs], float outputs[kNumOutputs],
                        float pos[3], float vel[3], float rabbit[3]) {
   for (int i = 0; i < kNumInputs; i++)
@@ -660,8 +750,14 @@ struct RecordView {
 inline size_t recordSizeForType(uint8_t type, uint8_t format_version = kFormatVersion) {
   switch (type) {
     case kFileHeader: return sizeof(FileHeader);
-    case kEngageHeader: return (format_version <= 7) ? sizeof(EngageHeaderV7) : sizeof(EngageHeader);
-    case kTick: return (format_version == 6) ? sizeof(TickRecordV6) : sizeof(TickRecord);
+    case kEngageHeader:
+      if (format_version <= 7) return sizeof(EngageHeaderV7);
+      if (format_version == 8) return sizeof(EngageHeaderV8);
+      return sizeof(EngageHeader);
+    case kTick:
+      if (format_version == 6) return sizeof(TickRecordV6);
+      if (format_version <= 8) return sizeof(TickRecordV7);
+      return sizeof(TickRecord);
     case kEvent: return sizeof(EventRecord);
     case kSpanSummary: return sizeof(SpanSummary);
     case kFlightState: return sizeof(FlightStateRecord);

@@ -529,8 +529,8 @@ TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
         EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicaseScoreEpsScale", -1.0),
                          isM2Ini ? 1.5 : 1.0)
             << name << " must set LexicaseScoreEpsScale = " << (isM2Ini ? 1.5 : 1.0);
-        EXPECT_EQ(reader.GetBoolean("", "NNMultiScaleMutation", !isM2Ini), isM2Ini)
-            << name << " must set NNMultiScaleMutation = " << (isM2Ini ? "true" : "false");
+        EXPECT_TRUE(reader.GetBoolean("", "NNMultiScaleMutation", false))
+            << name << " must set NNMultiScaleMutation = true (047 FR-011)";
         EXPECT_DOUBLE_EQ(reader.GetReal("", "NNWeightDecay", -1.0), 0.003)
             << name << " must set NNWeightDecay = 0.003";
     }

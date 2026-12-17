@@ -70,12 +70,15 @@ void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
                      const float origin_ned[3], float floor_z_ned,
                      float ceiling_z_ned, int16_t path_index,
                      const float wind_snapshot_ned[2],
-                     uint8_t wind_snapshot_flags) {
+                     uint8_t wind_snapshot_flags,
+                     int32_t source_scenario_index,
+                     const uint8_t source_library_id[8]) {
   g_tickCounter = 0;
   g_ticksLogged = 0;
   g_ticksDropped = 0;
 
   EngageHeader eh;
+  memset(&eh, 0, sizeof(eh));
   eh.type = kEngageHeader;
   eh.engage_timestamp_ms = engage_timestamp_ms;
   eh.span_id = span_id;
@@ -86,6 +89,10 @@ void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
   eh.wind_snapshot_ned[0] = wind_snapshot_ned[0];
   eh.wind_snapshot_ned[1] = wind_snapshot_ned[1];
   eh.wind_snapshot_flags = wind_snapshot_flags;
+  eh.source_scenario_index = source_scenario_index;
+  if (source_library_id != nullptr) {
+    memcpy(eh.source_library_id, source_library_id, sizeof(eh.source_library_id));
+  }
   if (!flashLoggerWriteBinary(&eh, sizeof(eh))) {
     logPrint(ERROR, "Flight log: EngageHeader write failed (span %u)", span_id);
   }
@@ -97,7 +104,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[kNumInputs],
                        bool recurrent_reset, int8_t path_index,
                        const uint16_t rc_sent[3], bool state_valid,
                        float step_score, uint32_t inav_timestamp_us,
-                       uint32_t status_flags) {
+                       uint32_t status_flags,
+                       const float target_quat[4]) {
   const uint16_t counter = g_tickCounter++;
   if (!g_scalesInit) {
     // FileHeader never got written (flash uninitialized) — nothing to encode
@@ -119,6 +127,8 @@ uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[kNumInputs],
   rec.state_valid = state_valid ? 1 : 0;
   rec.inav_timestamp_us = inav_timestamp_us;
   rec.status_flags = status_flags;
+  static const float kIdentityQuat[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+  encodeTargetQuat(target_quat != nullptr ? target_quat : kIdentityQuat, rec);
 
   if (flashLoggerWriteBinary(&rec, sizeof(rec))) {
     g_ticksLogged++;

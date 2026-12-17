@@ -28,7 +28,7 @@ import zlib
 # inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord. v5 (the
 # 043 flights) is still read from the frozen description below. Anything else is
 # refused (Constitution V).
-SUPPORTED_VERSIONS = (5, 6, 7, 8)
+SUPPORTED_VERSIONS = (5, 6, 7, 8, 9)
 MAGIC = 0x314C4641  # "AFL1" little-endian
 SLOT_NAME_LEN = 24   # v6/v7 header slot-name field (kNNSlotNameLen, include/autoc/nn/nn_inputs.h)
 
@@ -70,8 +70,9 @@ V5_INPUT_NAMES = (
 V5_NUM_OUTPUTS = 3
 
 # Fixed-width records (independent of the layout).
-ENGAGE_HDR = struct.Struct("<BIH3fffh")       # 29 B (v5-v7)
-ENGAGE_HDR_V8 = struct.Struct("<BIH3fffh2fB") # 38 B (v8: + wind_snapshot_ned[2], wind_snapshot_flags)
+ENGAGE_HDR = struct.Struct("<BIH3fffh")           # 29 B (v5-v7)
+ENGAGE_HDR_V8 = struct.Struct("<BIH3fffh2fB")     # 38 B (v8: + wind_snapshot_ned[2], wind_snapshot_flags)
+ENGAGE_HDR_V9 = struct.Struct("<BIH3fffh2fBi8s")  # 50 B (v9: + source_scenario_index, source_library_id[8])
 EVENT_REC = struct.Struct("<BIBI")            # 10 B
 SUMMARY_REC = struct.Struct("<BIH5I13I3I2II")  # 103 B
 FLIGHT_REC = struct.Struct("<BI3h3h4h")       # 25 B armed-not-engaged breadcrumb
@@ -94,8 +95,14 @@ class Layout:
         self.file_tail = struct.Struct(f"<8s8s96sH6f{self.n_scaled}fI")
         self.file_size = self.prefix_size + self.file_tail.size
         v7_tail = "II" if version >= 7 else ""
-        self.tick = struct.Struct(f"<BIH{self.n_in}h{self.n_out}h3h3h3hBb3HBh{v7_tail}")
-        self.engage_hdr = ENGAGE_HDR_V8 if version >= 8 else ENGAGE_HDR
+        v9_tail = "4h" if version >= 9 else ""
+        self.tick = struct.Struct(f"<BIH{self.n_in}h{self.n_out}h3h3h3hBb3HBh{v7_tail}{v9_tail}")
+        if version >= 9:
+            self.engage_hdr = ENGAGE_HDR_V9
+        elif version == 8:
+            self.engage_hdr = ENGAGE_HDR_V8
+        else:
+            self.engage_hdr = ENGAGE_HDR
         self.record_size = {T_FILE: self.file_size, T_ENGAGE: self.engage_hdr.size, T_TICK: self.tick.size,
                             T_EVENT: EVENT_REC.size, T_SUMMARY: SUMMARY_REC.size, T_FLIGHT: FLIGHT_REC.size}
         self.columns = [n.lower() for n in self.names]
@@ -256,6 +263,9 @@ def decode(blob):
                 eng["wind_snap_n"] = f[9]
                 eng["wind_snap_e"] = f[10]
                 eng["wind_snap_flags"] = f[11]
+            if layout.version >= 9:
+                eng["source_scenario_index"] = f[12]
+                eng["source_library_id"] = f[13].hex()
             current = {
                 "engage": eng,
                 "ticks": [],
@@ -313,6 +323,12 @@ def decode(blob):
             if layout.version >= 7:
                 row["inav_timestamp_us"] = f[_t + 16]
                 row["status_flags"] = f[_t + 17]
+            if layout.version >= 9:
+                row["target_qw"] = f[_t + 18] / 32767.0
+                row["target_qx"] = f[_t + 19] / 32767.0
+                row["target_qy"] = f[_t + 20] / 32767.0
+                row["target_qz"] = f[_t + 21] / 32767.0
+                row["virtual_hull_contact"] = (row["status_flags"] >> 25) & 1
             (current["ticks"] if current is not None else spans_orphan(spans)).append(row)
 
         elif t == T_EVENT:
@@ -380,10 +396,12 @@ def report(header, spans, events, warnings, flight_states, out=sys.stderr):
         wind_str = (f", wind_snap=({e['wind_snap_n']:+.2f},{e['wind_snap_e']:+.2f}) m/s "
                     f"flags=0x{e['wind_snap_flags']:02x}"
                     if "wind_snap_n" in e else "")
+        src_str = (f", src_scenario={e['source_scenario_index']} lib={e['source_library_id']}"
+                   if e.get("source_scenario_index", -1) >= 0 else "")
         p(f"  span {e['span_id']}: {len(ticks)} ticks"
           + (f", path={e.get('path_index')}, origin_ned=({e.get('origin_n', 0):.1f},"
              f"{e.get('origin_e', 0):.1f},{e.get('origin_d', 0):.1f}), "
-             f"floor_z={e.get('floor_z_ned', 0):.1f}, ceiling_z={e.get('ceiling_z_ned', 0):.1f}{wind_str}"
+             f"floor_z={e.get('floor_z_ned', 0):.1f}, ceiling_z={e.get('ceiling_z_ned', 0):.1f}{wind_str}{src_str}"
              if e["span_id"] != -1 else " [ORPHAN — ticks outside spans]"))
         # tick_counter gap report (contract: REPORTED, never interpolated)
         gaps = []
@@ -416,7 +434,12 @@ def report(header, spans, events, warnings, flight_states, out=sys.stderr):
     # exactly as the policy consumed them -- NOT physical. Reading one as
     # physical is the bug that made the renderer draw every chase vector 26x too
     # short (041, 2026-08-22). pos/vel/rabbit ARE physical (m, m/s).
-    if header["format_version"] >= 8:
+    if header["format_version"] >= 9:
+        p("  NOTE: NN input columns are POST-SCALE NN units (Layout v7), not physical -- "
+          "dist = m/26, gyro = rad/s/6, acX = g/2, acY = g/1, acZ = g/8, "
+          "airspeed = m/s/15.5, bClR = m/s/26, dBnd = exp(-d/25), closing_rate = m/s/16. "
+          "pos/vel/rabbit/target_q/wind_snap ARE physical.")
+    elif header["format_version"] >= 8:
         p("  NOTE: NN input columns are POST-SCALE NN units (Layout v6), not physical -- "
           "dist = m/26, gyro = rad/s/6, acX = g/2, acY = g/1, acZ = g/8, "
           "airspeed = m/s/13, bClR = m/s/26, dBnd = exp(-d/25), closing_rate = m/s/16. "
@@ -436,7 +459,9 @@ def write_csv(header, spans, path):
             + ["recurrent_reset", "path_index", "rc_roll", "rc_pitch", "rc_throttle",
                "state_valid", "step_score"]
             + (["inav_timestamp_us", "status_flags"] if header["format_version"] >= 7 else [])
-            + (["wind_snap_n", "wind_snap_e", "wind_snap_flags"] if header["format_version"] >= 8 else []))
+            + (["wind_snap_n", "wind_snap_e", "wind_snap_flags"] if header["format_version"] >= 8 else [])
+            + (["target_qw", "target_qx", "target_qy", "target_qz", "virtual_hull_contact"]
+               if header["format_version"] >= 9 else []))
     with open(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols)
         w.writeheader()

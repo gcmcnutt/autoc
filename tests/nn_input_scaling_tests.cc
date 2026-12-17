@@ -38,6 +38,7 @@ TEST(InputScaling, RawUnitsWouldFailThisGuard) {
 
 // Scales must stay positive — a zero divisor is an inf into the first layer.
 TEST(InputScaling, NoScaleIsZeroOrNegative) {
+    EXPECT_FLOAT_EQ(kCruiseSpeed_mps, 15.5f);
     EXPECT_GT(kCruiseSpeed_mps,     0.0f);
     EXPECT_GT(kTargetDistScale_m,   0.0f);
     EXPECT_GT(kClosingRateScale_mps,0.0f);
