@@ -70,10 +70,14 @@
    - **Long-run checkpoint / resume (`autoc`):** Periodically persist population + RNG + generation state so a host power loss (like `046-t6` at gen 119) resumes cleanly instead of restarting from gen 1.
    - **Relative `NNSigmaFloor`:** Consider coupling the sigma floor to `w_rms` (matching the `σ / w_rms` metric in `evolution_progress.png`) if multi-scale mutation is extended across runs with different weight norms.
 
+### [047 kickoff, filed 2026-12-16 · M2 virtual flight · post-047] Replay Actual Recorded Real-Flight Trajectories as Onboard M2 Virtual Targets
+- **Context:** In `047`, `xiaoblesense_m2_sim`'s 6 embedded virtual-target trajectories are selected from the 294-scenario M1 **training** library (`.srctraj.zst`), not from actual recorded real-aircraft flights yet.
+- **Candidate follow-on:** Add an ingest path that converts real recorded flight trajectories (Xiao v8 flight log / INAV blackbox NED position + quaternion attitude) into the same embedded virtual-target table format, letting M2 fly in real air against genuine human-flown or M1-flown real-aircraft sorties (with real wind, gusts, and dissimilar maneuvers).
+
 ### [046 Phase 5B wrap-up, updated 2026-12-16 · `047` feature · flight / M2 bridge] Feature `047`: M2 Virtual-Target Flight, Failsafe Review & Docs Sync
-- **M2 virtual-target flight on real craft (Article 1 / Article 2):** Before flying live IR beacons, run the trained 046 M2 policy on Xiao (`xiaoblesense_m2_sim`) against a virtual target projected through the exact simulated camera model (`beacon_projection`), verifying M2 tracker inputs, blind-gap reacquisition, and `LOITER → AUTOC=Y` wind latch in real air.
-- **Wind-estimator & failsafe follow-up:** `LOITER → AUTOC=Y` wind-snapshot latch (`v8` log + INAV `wind[0..1]`) is now **flight-verified** on 2026-12-16 (`339°/344° @ 8.8–9.0 kt` vs observed `340° @ 5g9 kt` and offline GPS-circle fit `9.5–10.2 kt`). Remaining `047` items: optional diagnostic pitot cross-check, and revisiting `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance` once longer-range M2 flights begin.
-- **Housekeeping — `docs/COORDINATE_CONVENTIONS.md` Layout v6 sync:** Update §input table entries from v4/v5 to Layout v6 (`AIRSPEED` = frozen-wind estimated airspeed, `acX ÷ 2 g`, `acY ÷ 1 g`, `bClR ÷ 26 m/s`, `dBnd = exp(-d/25)`, `msp_override_channels = 175`).
+- **M2 virtual-target flight on real craft (Article 1 / Article 2):** Active in `047` — run the trained M2 policy on Xiao (`xiaoblesense_m2_sim`) against 6 selected M1-training virtual targets projected through the exact simulated `PERFECT` camera model, using the identical engage-origin anchoring strategy as M1.
+- **Wind-estimator & failsafe follow-up:** `LOITER → AUTOC=Y` wind-snapshot latch (`v8` log + INAV `wind[0..1]`) is flight-verified on 2026-12-16 (`339°/344° @ 8.8–9.0 kt`). Deferred past `047`: optional diagnostic pitot cross-check, revisiting `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance`, long-run checkpoint/resume (`autoc`), and composable `REALISTIC` L1–L4 camera signal layers.
+- **Housekeeping — `docs/COORDINATE_CONVENTIONS.md` sync:** Active in `047` — update §input/plant/camera/control tables from v4 to current `047` state.
 
 ---
 
