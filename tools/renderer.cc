@@ -298,7 +298,11 @@ vtkSmartPointer<vtkPolyData> Renderer::createSegmentSetToTarget(vec3 offset,
     const std::vector<CopiedTargetSample>& targets) {
   vtkSmartPointer<vtkPolyData> polyData = vtkSmartPointer<vtkPolyData>::New();
 
-  size_t n = std::min(state.size(), targets.size());
+  // 047 fix: statesByScenario[i] prepends initialState at index 0, so
+  // targets[j] corresponds to state[j + 1] (matching cams[j] <-> states[j + 1]).
+  const size_t stateOffset = (state.size() > targets.size()) ? 1 : 0;
+  const size_t availStates = (state.size() > stateOffset) ? (state.size() - stateOffset) : 0;
+  size_t n = std::min(availStates, targets.size());
   if (n == 0) {
     vtkSmartPointer<vtkPoints> emptyPoints = vtkSmartPointer<vtkPoints>::New();
     polyData->SetPoints(emptyPoints);
@@ -307,7 +311,7 @@ vtkSmartPointer<vtkPolyData> Renderer::createSegmentSetToTarget(vec3 offset,
 
   vtkSmartPointer<vtkPoints> points = vtkSmartPointer<vtkPoints>::New();
   for (size_t i = 0; i < n; ++i) {
-    const auto& s = state.at(i);
+    const auto& s = state.at(i + stateOffset);
     vec3 chasePos = vec3{ s.getPosition()[0], s.getPosition()[1], s.getPosition()[2] } + offset;
     const gp_vec3& tgt = targets.at(i).position;
     vec3 targetPos = vec3{ tgt[0], tgt[1], tgt[2] } + offset;
@@ -702,14 +706,22 @@ void Renderer::populateGenerationScene(int newGen, const std::string& keyName) {
       // mark the target location + the far end of the chase→target error bars.
       // The chase glyph turning red ≈10 ft behind — driven by the now-correct
       // tracker ×mult in replayScore — is the trailing-position cue.)
-      // 030 M9b.3 — FOV pyramid at the latest visible camera tick. For
-      // static load this is the final tick of the scenario; animation
+      // 030 M9b.3 / 047 — Exact equidistant+vignette FOV cap at latest visible tick.
+      // For static load this is the final tick of the scenario; animation
       // updates per-frame (see updatePlaybackAnimation).
       if (i < static_cast<int>(camsByScenario.size())
           && !camsByScenario[i].empty()) {
-        const auto& latestCam = camsByScenario[i].back();
+        const size_t camIdx = camsByScenario[i].size() - 1;
+        const auto& latestCam = camsByScenario[i][camIdx];
+        gp_quat chaseQVal;
+        const gp_quat* chaseQ = nullptr;
+        const size_t stateIdx = camIdx + 1;
+        if (stateIdx < statesByScenario[i].size()) {
+          chaseQVal = statesByScenario[i][stateIdx].getOrientation();
+          chaseQ = &chaseQVal;
+        }
         this->chaseCameraFov->AddInputData(
-            createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f)));
+            createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f), chaseQ));
       }
       // Tracker mode: blue error bars chase→target (NOT chase→rabbit)
       // per operator request 2026-05-08 — visualizes the actual
@@ -1883,52 +1895,58 @@ std::vector<vec3> Renderer::targetSamplesToBeaconPositions(
 
 vtkSmartPointer<vtkPolyData> Renderer::createFovPyramidLines(vec3 offset,
     const CameraViewSample& cam,
-    gp_scalar length) {
+    gp_scalar length,
+    const gp_quat* chaseOrientWorld) {
   vtkSmartPointer<vtkPolyData> polyData = vtkSmartPointer<vtkPolyData>::New();
   vtkSmartPointer<vtkPoints> points = vtkSmartPointer<vtkPoints>::New();
   vtkSmartPointer<vtkCellArray> lines = vtkSmartPointer<vtkCellArray>::New();
 
   // Camera-frame basis: +x forward, +y right, +z down (NED body, M5
-  // convention). Half-extents at `length` distance: tan(fov/2) × length.
-  // 046: clamp display half-angle to <= 75 deg (and <= cameraMaxHalfAngleDeg
-  // when configured) so wide fisheyes (e.g. 1.26 mm 175.36 deg grid) never
-  // blow up tan(87.7 deg) = 24.7x in the 3D viewport.
+  // convention). Exact inverse of projectBeacon() in camera_projection.cc:
+  //   theta <= max_half_rad, |theta*cos(phi)| <= half_h_rad, |theta*sin(phi)| <= half_v_rad.
+  // Drawn on a constant-radius `length` (10 m) spherical cap so wide fisheyes
+  // (e.g. 1.26 mm 73.5° circular vignette × ±54.8° V) render with exact true
+  // angles in the corners and no tan(theta) distortion.
   constexpr gp_scalar kPi = static_cast<gp_scalar>(3.14159265358979323846);
-  gp_scalar maxDisplayHalfDeg = static_cast<gp_scalar>(75.0);
+  constexpr gp_scalar kDegToRad = kPi / static_cast<gp_scalar>(180);
+  constexpr gp_scalar kMaxSafeRad = static_cast<gp_scalar>(89.0) * kDegToRad;
+
+  const gp_scalar half_h_rad = std::max(static_cast<gp_scalar>(0.5) * kDegToRad,
+      static_cast<gp_scalar>(cam.camera_fov_h_deg) * static_cast<gp_scalar>(0.5) * kDegToRad);
+  const gp_scalar half_v_rad = std::max(static_cast<gp_scalar>(0.5) * kDegToRad,
+      static_cast<gp_scalar>(cam.camera_fov_v_deg) * static_cast<gp_scalar>(0.5) * kDegToRad);
+  gp_scalar max_half_rad = kMaxSafeRad;
   if (ConfigManager::isInitialized()) {
-    maxDisplayHalfDeg = std::min(
-        maxDisplayHalfDeg,
-        static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg));
+    max_half_rad = std::min(
+        max_half_rad,
+        static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg) * kDegToRad);
   }
-  const gp_scalar half_h_deg = std::min(
-      static_cast<gp_scalar>(cam.camera_fov_h_deg) * static_cast<gp_scalar>(0.5),
-      maxDisplayHalfDeg);
-  const gp_scalar half_v_deg = std::min(
-      static_cast<gp_scalar>(cam.camera_fov_v_deg) * static_cast<gp_scalar>(0.5),
-      maxDisplayHalfDeg);
-  const gp_scalar half_h = std::tan(half_h_deg * (kPi / static_cast<gp_scalar>(180))) * length;
-  const gp_scalar half_v = std::tan(half_v_deg * (kPi / static_cast<gp_scalar>(180))) * length;
 
-  // Camera-frame corners at distance `length`. Body convention:
-  //   +x forward, +y right, +z down ⇒ "top" of frame at z = -half_v.
-  const gp_vec3 cBR_cam(length, +half_h, +half_v);  // bottom-right
-  const gp_vec3 cBL_cam(length, -half_h, +half_v);  // bottom-left
-  const gp_vec3 cTL_cam(length, -half_h, -half_v);  // top-left
-  const gp_vec3 cTR_cam(length, +half_h, -half_v);  // top-right
+  // Exact polar acceptance radius theta_max(phi) around camera +x axis.
+  auto thetaBoundary = [&](gp_scalar phi) -> gp_scalar {
+    gp_scalar th = max_half_rad;
+    const gp_scalar ca = std::abs(std::cos(phi));
+    const gp_scalar sa = std::abs(std::sin(phi));
+    if (ca > static_cast<gp_scalar>(1e-9)) th = std::min(th, half_h_rad / ca);
+    if (sa > static_cast<gp_scalar>(1e-9)) th = std::min(th, half_v_rad / sa);
+    return std::min(th, kMaxSafeRad);
+  };
 
-  // 030 M9b — Up-vector flag. Vertical line + small horizontal crossbar
-  // at the top-edge midpoint, extending in the body -z direction.
-  // Tracks chase roll directly: as the craft banks, this "T" rotates
-  // with the pyramid so operator can see "which way is up" at a glance.
-  // Flag height = 40% of half_v; crossbar = 25% of half_h.
-  const gp_scalar flagLen = static_cast<gp_scalar>(0.40) * half_v;
-  const gp_scalar barHalf = static_cast<gp_scalar>(0.25) * half_h;
-  const gp_vec3 flagBase_cam(length, static_cast<gp_scalar>(0), -half_v);
-  const gp_vec3 flagTip_cam (length, static_cast<gp_scalar>(0), -half_v - flagLen);
-  const gp_vec3 barL_cam    (length, -barHalf, -half_v - flagLen);
-  const gp_vec3 barR_cam    (length, +barHalf, -half_v - flagLen);
+  auto polarToCam = [&](gp_scalar th, gp_scalar phi) -> gp_vec3 {
+    const gp_scalar st = std::sin(th);
+    return gp_vec3(std::cos(th), st * std::cos(phi), st * std::sin(phi)) * length;
+  };
 
-  // Rotate to world frame via camera quat, translate to camera world pos,
+  auto bearingToCam = [&](gp_scalar bx, gp_scalar by) -> gp_vec3 {
+    const gp_scalar th = std::sqrt(bx * bx + by * by);
+    if (th < static_cast<gp_scalar>(1e-9)) {
+      return gp_vec3(length, static_cast<gp_scalar>(0), static_cast<gp_scalar>(0));
+    }
+    const gp_scalar sn = std::sin(th) / th;
+    return gp_vec3(std::cos(th), sn * bx, sn * by) * length;
+  };
+
+  // Rotate to world frame via varied camera quat, translate to camera world pos,
   // then add per-arena offset for the renderer's tile layout.
   auto toWorld = [&](const gp_vec3& cam_local) -> vec3 {
     gp_vec3 world = cam.camera_pose_world_orient * cam_local
@@ -1936,29 +1954,9 @@ vtkSmartPointer<vtkPolyData> Renderer::createFovPyramidLines(vec3 offset,
     return vec3{ world[0] + offset[0], world[1] + offset[1], world[2] + offset[2] };
   };
 
-  vec3 apex = vec3{ cam.camera_pose_world_pos[0] + offset[0],
-                    cam.camera_pose_world_pos[1] + offset[1],
-                    cam.camera_pose_world_pos[2] + offset[2] };
-  vec3 cBR = toWorld(cBR_cam);
-  vec3 cBL = toWorld(cBL_cam);
-  vec3 cTL = toWorld(cTL_cam);
-  vec3 cTR = toWorld(cTR_cam);
-
-  vec3 flagBase = toWorld(flagBase_cam);
-  vec3 flagTip  = toWorld(flagTip_cam);
-  vec3 barL     = toWorld(barL_cam);
-  vec3 barR     = toWorld(barR_cam);
-
-  vtkIdType idApex = points->InsertNextPoint(apex[0], apex[1], apex[2]);
-  vtkIdType idBR   = points->InsertNextPoint(cBR[0], cBR[1], cBR[2]);
-  vtkIdType idBL   = points->InsertNextPoint(cBL[0], cBL[1], cBL[2]);
-  vtkIdType idTL   = points->InsertNextPoint(cTL[0], cTL[1], cTL[2]);
-  vtkIdType idTR   = points->InsertNextPoint(cTR[0], cTR[1], cTR[2]);
-  vtkIdType idFlagBase = points->InsertNextPoint(flagBase[0], flagBase[1], flagBase[2]);
-  vtkIdType idFlagTip  = points->InsertNextPoint(flagTip[0],  flagTip[1],  flagTip[2]);
-  vtkIdType idBarL     = points->InsertNextPoint(barL[0],     barL[1],     barL[2]);
-  vtkIdType idBarR     = points->InsertNextPoint(barR[0],     barR[1],     barR[2]);
-
+  auto addPt = [&](const vec3& p) -> vtkIdType {
+    return points->InsertNextPoint(p[0], p[1], p[2]);
+  };
   auto addLine = [&](vtkIdType a, vtkIdType b) {
     vtkSmartPointer<vtkLine> ln = vtkSmartPointer<vtkLine>::New();
     ln->GetPointIds()->SetId(0, a);
@@ -1966,19 +1964,201 @@ vtkSmartPointer<vtkPolyData> Renderer::createFovPyramidLines(vec3 offset,
     lines->InsertNextCell(ln);
   };
 
-  // 4 apex→corner edges
-  addLine(idApex, idBR);
-  addLine(idApex, idBL);
-  addLine(idApex, idTL);
-  addLine(idApex, idTR);
-  // 4 base-rectangle edges (BR→BL→TL→TR→BR)
-  addLine(idBR, idBL);
-  addLine(idBL, idTL);
-  addLine(idTL, idTR);
-  addLine(idTR, idBR);
-  // 030 M9b — Up-vector flag (vertical post + crossbar) on top-edge midpoint
-  addLine(idFlagBase, idFlagTip);
-  addLine(idBarL,     idBarR);
+  const vec3 apex = vec3{ cam.camera_pose_world_pos[0] + offset[0],
+                          cam.camera_pose_world_pos[1] + offset[1],
+                          cam.camera_pose_world_pos[2] + offset[2] };
+  const vtkIdType idApex = addPt(apex);
+
+  // Collect exact analytical corner azimuths in Quadrant I, then mirror to all 4 quadrants.
+  std::vector<gp_scalar> q1Corners;
+  const gp_scalar diag_rad = std::sqrt(half_h_rad * half_h_rad + half_v_rad * half_v_rad);
+  if (diag_rad <= max_half_rad + static_cast<gp_scalar>(1e-6)) {
+    q1Corners.push_back(std::atan2(half_v_rad, half_h_rad));
+  } else {
+    if (half_v_rad < max_half_rad) {
+      q1Corners.push_back(std::asin(half_v_rad / max_half_rad));
+    }
+    if (half_h_rad < max_half_rad) {
+      q1Corners.push_back(std::acos(half_h_rad / max_half_rad));
+    }
+    if (q1Corners.empty()) {
+      q1Corners.push_back(kPi * static_cast<gp_scalar>(0.25));  // pure circle
+    }
+  }
+
+  std::vector<gp_scalar> cornerPhis;
+  for (gp_scalar q : q1Corners) {
+    cornerPhis.push_back(q);
+    cornerPhis.push_back(kPi - q);
+    cornerPhis.push_back(kPi + q);
+    cornerPhis.push_back(static_cast<gp_scalar>(2) * kPi - q);
+  }
+
+  // Build sorted rim azimuth samples: 72 uniform (5° steps) + cardinals + exact corners.
+  constexpr int kRimSteps = 72;
+  std::vector<gp_scalar> rimPhis;
+  rimPhis.reserve(kRimSteps + cornerPhis.size() + 4);
+  for (int i = 0; i < kRimSteps; ++i) {
+    rimPhis.push_back(static_cast<gp_scalar>(2) * kPi *
+                      static_cast<gp_scalar>(i) / static_cast<gp_scalar>(kRimSteps));
+  }
+  for (gp_scalar cp : cornerPhis) rimPhis.push_back(cp);
+  std::sort(rimPhis.begin(), rimPhis.end());
+  std::vector<gp_scalar> uniqPhis;
+  uniqPhis.reserve(rimPhis.size());
+  for (gp_scalar p : rimPhis) {
+    if (p >= static_cast<gp_scalar>(2) * kPi - static_cast<gp_scalar>(1e-4)) continue;
+    if (uniqPhis.empty() || std::abs(p - uniqPhis.back()) > static_cast<gp_scalar>(1e-4)) {
+      uniqPhis.push_back(p);
+    }
+  }
+
+  // 1. Closed outer rim loop on the `length`-m spherical cap.
+  std::vector<vtkIdType> rimIds;
+  rimIds.reserve(uniqPhis.size());
+  for (gp_scalar phi : uniqPhis) {
+    rimIds.push_back(addPt(toWorld(polarToCam(thetaBoundary(phi), phi))));
+  }
+  for (size_t i = 0; i < rimIds.size(); ++i) {
+    addLine(rimIds[i], rimIds[(i + 1) % rimIds.size()]);
+  }
+
+  // 2. Radial ribs from camera aperture to 4 cardinals (R, D, L, U) + exact corners.
+  const gp_scalar kCardinals[4] = {
+    static_cast<gp_scalar>(0),
+    static_cast<gp_scalar>(0.5) * kPi,
+    kPi,
+    static_cast<gp_scalar>(1.5) * kPi
+  };
+  for (gp_scalar phi : kCardinals) {
+    const vtkIdType idRim = addPt(toWorld(polarToCam(thetaBoundary(phi), phi)));
+    addLine(idApex, idRim);
+  }
+  for (gp_scalar phi : cornerPhis) {
+    const vtkIdType idRim = addPt(toWorld(polarToCam(thetaBoundary(phi), phi)));
+    addLine(idApex, idRim);
+  }
+
+  // 3. Optical boresight ray (+x) + small center crosshair on the spherical cap
+  //    so per-scenario boresight yaw/pitch variation is immediately visible.
+  const vtkIdType idCenter = addPt(toWorld(gp_vec3(length, static_cast<gp_scalar>(0), static_cast<gp_scalar>(0))));
+  addLine(idApex, idCenter);
+  const gp_scalar kCrossHalf = static_cast<gp_scalar>(0.04) * length;
+  addLine(addPt(toWorld(gp_vec3(length, -kCrossHalf, static_cast<gp_scalar>(0)))),
+          addPt(toWorld(gp_vec3(length, +kCrossHalf, static_cast<gp_scalar>(0)))));
+  addLine(addPt(toWorld(gp_vec3(length, static_cast<gp_scalar>(0), -kCrossHalf))),
+          addPt(toWorld(gp_vec3(length, static_cast<gp_scalar>(0), +kCrossHalf))));
+
+  // 4. Up-vector "T" flag on the top-center rim (phi = -pi/2, camera -z)
+  //    so camera roll variation + chase bank remain clear at a glance.
+  const gp_scalar topPhi = -static_cast<gp_scalar>(0.5) * kPi;
+  const gp_scalar topTh  = thetaBoundary(topPhi);
+  const gp_vec3 flagBase_cam = polarToCam(topTh, topPhi);
+  // Tangent upward unit vector on the sphere at top center (-sin(th), 0, -cos(th))
+  const gp_vec3 upTan_cam(-std::sin(topTh), static_cast<gp_scalar>(0), -std::cos(topTh));
+  const gp_scalar flagLen = static_cast<gp_scalar>(0.14) * length;
+  const gp_scalar barHalf = static_cast<gp_scalar>(0.07) * length;
+  const gp_vec3 flagTip_cam = flagBase_cam + upTan_cam * flagLen;
+  const gp_vec3 barL_cam = flagTip_cam + gp_vec3(static_cast<gp_scalar>(0), -barHalf, static_cast<gp_scalar>(0));
+  const gp_vec3 barR_cam = flagTip_cam + gp_vec3(static_cast<gp_scalar>(0), +barHalf, static_cast<gp_scalar>(0));
+  addLine(addPt(toWorld(flagBase_cam)), addPt(toWorld(flagTip_cam)));
+  addLine(addPt(toWorld(barL_cam)),     addPt(toWorld(barR_cam)));
+
+  // 5. 3D Airframe obstruction silhouette + sparse hatch on the spherical cap
+  //    (mirrors updateCameraPOVMiniPanel's mountQ-rotated airframe test).
+  if (chaseOrientWorld != nullptr) {
+    autoc::eval::AirframeObstruction airframe = autoc::eval::hb1AirframeObstruction();
+    gp_vec3 mount = autoc::eval::CameraConfig{}.mount_offset_body;
+    if (ConfigManager::isInitialized()) {
+      const auto& cfg = ConfigManager::getConfig();
+      airframe.enabled = (cfg.airframeObstructionEnabled != 0);
+      airframe.wing_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMinX),
+                                  static_cast<gp_scalar>(cfg.airframeWingMinY),
+                                  static_cast<gp_scalar>(cfg.airframeWingMinZ));
+      airframe.wing_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMaxX),
+                                  static_cast<gp_scalar>(cfg.airframeWingMaxY),
+                                  static_cast<gp_scalar>(cfg.airframeWingMaxZ));
+      airframe.nose_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMinX),
+                                  static_cast<gp_scalar>(cfg.airframeNoseMinY),
+                                  static_cast<gp_scalar>(cfg.airframeNoseMinZ));
+      airframe.nose_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMaxX),
+                                  static_cast<gp_scalar>(cfg.airframeNoseMaxY),
+                                  static_cast<gp_scalar>(cfg.airframeNoseMaxZ));
+      airframe.prop_plane_x = static_cast<gp_scalar>(cfg.airframePropPlaneX);
+      airframe.prop_axis_y = static_cast<gp_scalar>(cfg.airframePropAxisY);
+      airframe.prop_axis_z = static_cast<gp_scalar>(cfg.airframePropAxisZ);
+      airframe.prop_radius = static_cast<gp_scalar>(cfg.airframePropRadius);
+      airframe.prop_attenuation = static_cast<gp_scalar>(cfg.airframePropAttenuation);
+      mount = gp_vec3(static_cast<gp_scalar>(cfg.cameraMountOffsetX),
+                      static_cast<gp_scalar>(cfg.cameraMountOffsetY),
+                      static_cast<gp_scalar>(cfg.cameraMountOffsetZ));
+    }
+
+    if (airframe.enabled) {
+      const gp_quat mountQ = (chaseOrientWorld->inverse() * cam.camera_pose_world_orient).normalized();
+      constexpr int kNx = 32;
+      constexpr int kNy = 20;
+      const gp_scalar dx = (static_cast<gp_scalar>(2) * half_h_rad) / static_cast<gp_scalar>(kNx);
+      const gp_scalar dy = (static_cast<gp_scalar>(2) * half_v_rad) / static_cast<gp_scalar>(kNy);
+      bool inFov[kNy][kNx];
+      bool blocked[kNy][kNx];
+      for (int iy = 0; iy < kNy; ++iy) {
+        const gp_scalar by = -half_v_rad + (static_cast<gp_scalar>(iy) + static_cast<gp_scalar>(0.5)) * dy;
+        for (int ix = 0; ix < kNx; ++ix) {
+          const gp_scalar bx = -half_h_rad + (static_cast<gp_scalar>(ix) + static_cast<gp_scalar>(0.5)) * dx;
+          const gp_scalar th = std::sqrt(bx * bx + by * by);
+          if (th > max_half_rad) {
+            inFov[iy][ix] = false;
+            blocked[iy][ix] = false;
+            continue;
+          }
+          inFov[iy][ix] = true;
+          const gp_vec3 d_cam = bearingToCam(bx, by) / length;
+          const gp_vec3 d_body = mountQ * d_cam;
+          const auto r = autoc::eval::testObstruction(mount, mount + d_body * length, airframe);
+          blocked[iy][ix] = r.blocked;
+        }
+      }
+
+      // Draw crisp boundary segments between blocked and clear cells + sparse slash inside blocked cells.
+      auto clampBearing = [&](gp_scalar& bx, gp_scalar& by) {
+        const gp_scalar th = std::sqrt(bx * bx + by * by);
+        if (th > max_half_rad && th > static_cast<gp_scalar>(1e-9)) {
+          const gp_scalar s = max_half_rad / th;
+          bx *= s;
+          by *= s;
+        }
+      };
+      for (int iy = 0; iy < kNy; ++iy) {
+        const gp_scalar by = -half_v_rad + (static_cast<gp_scalar>(iy) + static_cast<gp_scalar>(0.5)) * dy;
+        for (int ix = 0; ix < kNx; ++ix) {
+          if (!inFov[iy][ix]) continue;
+          const gp_scalar bx = -half_h_rad + (static_cast<gp_scalar>(ix) + static_cast<gp_scalar>(0.5)) * dx;
+          if (ix + 1 < kNx && inFov[iy][ix + 1] && blocked[iy][ix] != blocked[iy][ix + 1]) {
+            gp_scalar x0 = bx + static_cast<gp_scalar>(0.5) * dx, y0 = by - static_cast<gp_scalar>(0.5) * dy;
+            gp_scalar x1 = x0,                                   y1 = by + static_cast<gp_scalar>(0.5) * dy;
+            clampBearing(x0, y0);
+            clampBearing(x1, y1);
+            addLine(addPt(toWorld(bearingToCam(x0, y0))), addPt(toWorld(bearingToCam(x1, y1))));
+          }
+          if (iy + 1 < kNy && inFov[iy + 1][ix] && blocked[iy][ix] != blocked[iy + 1][ix]) {
+            gp_scalar x0 = bx - static_cast<gp_scalar>(0.5) * dx, y0 = by + static_cast<gp_scalar>(0.5) * dy;
+            gp_scalar x1 = bx + static_cast<gp_scalar>(0.5) * dx, y1 = y0;
+            clampBearing(x0, y0);
+            clampBearing(x1, y1);
+            addLine(addPt(toWorld(bearingToCam(x0, y0))), addPt(toWorld(bearingToCam(x1, y1))));
+          }
+          if (blocked[iy][ix] && ((ix + iy) % 2 == 0)) {
+            gp_scalar x0 = bx - static_cast<gp_scalar>(0.35) * dx, y0 = by - static_cast<gp_scalar>(0.35) * dy;
+            gp_scalar x1 = bx + static_cast<gp_scalar>(0.35) * dx, y1 = by + static_cast<gp_scalar>(0.35) * dy;
+            clampBearing(x0, y0);
+            clampBearing(x1, y1);
+            addLine(addPt(toWorld(bearingToCam(x0, y0))), addPt(toWorld(bearingToCam(x1, y1))));
+          }
+        }
+      }
+    }
+  }
 
   polyData->SetPoints(points);
   polyData->SetLines(lines);
@@ -5826,14 +6006,16 @@ void Renderer::updatePlaybackAnimation() {
       visibleStates.empty() ? std::vector<vec3>() : stateToOrientation(visibleStates)));
 
     // ---- Tracker-mode target tape reveal (NEW) ----
-    // targetTrajectoryList[i][k] is index-parallel to aircraftStateList[i][k]
-    // per the M8b recording contract — same number of ticks and same
-    // simTimeMsec semantics. Reveal in lockstep by truncating to the
-    // count of visibleStates.
+    // 047 fix: statesByScenario[i] prepends initialState at slot 0, so
+    // states[j + 1] <-> targets[j] <-> cams[j] (matching updateCameraPOVMiniPanel).
+    // When visibleStates has k entries (states[0..k-1]), ticks 0..k-2 have elapsed.
     std::vector<CopiedTargetSample> visibleTargets;
     if (tracker_scenario_has_target) {
       const auto& fullTargets = targetsByScenario[i];
-      size_t n = std::min(visibleStates.size(), fullTargets.size());
+      const size_t tickCount = (visibleStates.size() > 1)
+          ? (visibleStates.size() - 1)
+          : (visibleStates.empty() ? 0 : 1);
+      size_t n = std::min(tickCount, fullTargets.size());
       visibleTargets.assign(fullTargets.begin(), fullTargets.begin() + n);
       if (!visibleTargets.empty()) {
         std::vector<vec3> targetPositions = targetSamplesToVector(visibleTargets);
@@ -5845,17 +6027,20 @@ void Renderer::updatePlaybackAnimation() {
         std::vector<vec3> beaconRightWorld = targetSamplesToBeaconPositions(visibleTargets, kBeaconRightMountBody);
         this->targetBeaconsLeft->AddInputData(createPointSet(offset, beaconLeftWorld));
         this->targetBeaconsRight->AddInputData(createPointSet(offset, beaconRightWorld));
-        // 030 M9b.3 — FOV pyramid at the latest visible chase tick.
-        // cameraViewList[i] is index-parallel to aircraftStateList[i],
-        // so element [visibleStates.size()-1] is the matching tick.
+        // 030 M9b.3 / 047 — Exact equidistant+vignette FOV cap at the matching tick.
+        // stateIdx = visibleStates.size() - 1; camIdx = (stateIdx > 0) ? stateIdx - 1 : 0.
         if (i < static_cast<int>(camsByScenario.size())
             && !camsByScenario[i].empty()
             && !visibleStates.empty()) {
-          size_t camIdx = std::min(visibleStates.size() - 1,
-                                   camsByScenario[i].size() - 1);
+          const size_t stateIdx = visibleStates.size() - 1;
+          const size_t camIdx = std::min(
+              (stateIdx > 0) ? (stateIdx - 1) : static_cast<size_t>(0),
+              camsByScenario[i].size() - 1);
           const auto& latestCam = camsByScenario[i][camIdx];
+          const size_t orientStateIdx = std::min(camIdx + 1, statesByScenario[i].size() - 1);
+          const gp_quat chaseQVal = statesByScenario[i][orientStateIdx].getOrientation();
           this->chaseCameraFov->AddInputData(
-              createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f)));
+              createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f), &chaseQVal));
         }
       }
     }
@@ -6590,12 +6775,20 @@ void Renderer::renderFullScene() {
       std::vector<vec3> beaconRightWorld = targetSamplesToBeaconPositions(targetSamples, kBeaconRightMountBody);
       this->targetBeaconsLeft->AddInputData(createPointSet(offset, beaconLeftWorld));
       this->targetBeaconsRight->AddInputData(createPointSet(offset, beaconRightWorld));
-      // 030 M9b.3 — FOV pyramid at the final-tick camera pose.
+      // 030 M9b.3 / 047 — Exact equidistant+vignette FOV cap at final-tick camera pose.
       if (i < static_cast<int>(camsByScenario.size())
           && !camsByScenario[i].empty()) {
-        const auto& latestCam = camsByScenario[i].back();
+        const size_t camIdx = camsByScenario[i].size() - 1;
+        const auto& latestCam = camsByScenario[i][camIdx];
+        gp_quat chaseQVal;
+        const gp_quat* chaseQ = nullptr;
+        const size_t stateIdx = camIdx + 1;
+        if (stateIdx < statesByScenario[i].size()) {
+          chaseQVal = statesByScenario[i][stateIdx].getOrientation();
+          chaseQ = &chaseQVal;
+        }
         this->chaseCameraFov->AddInputData(
-            createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f)));
+            createFovPyramidLines(offset, latestCam, static_cast<gp_scalar>(10.0f), chaseQ));
       }
       if (!a.empty()) {
         this->segmentGaps->AddInputData(
