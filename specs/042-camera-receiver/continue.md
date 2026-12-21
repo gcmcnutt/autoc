@@ -1,94 +1,68 @@
-# 042 — continue here (handoff, rewritten 2026-08-22 at a deliberate pause)
+# 042 — continue here (dust-off baseline, refreshed 2026-12-20)
 
-> **STATUS: PAUSED 2026-08-22.** Operator moved to **041** (INAV + xiao updates for an M1 flight test).
-> 042 is at a clean stopping point: working tree clean, **10/10 tests green**, everything pushed. This file
-> is the resume point — read it and the two results docs it names before touching anything.
+> **STATUS: DUSTED OFF & READY FOR TABLETOP BEACON EXPERIMENTS (2026-12-20).**
+> Branch `042-camera-receiver` has been fast-forward merged with `origin/047-sim-plant-m2-flight`
+> (`a504f6f`, `crrcsim` at `606436b2`), cleanly rebuilt, and `beaconpi5` has been fully upgraded,
+> synced, rebuilt, and sensor-verified.
 
-## ⚠️ THE BENCH HAS BEEN RE-TASKED — do not assume the 042 rig is as you left it
+## 1. Host & Build Baseline (2026-12-20)
 
-Verified at the pause:
-
-| | state at pause |
+| Host / Surface | Verified State |
 |---|---|
-| **PSU** | **12.599 V / 0.163 A, output ON** — repurposed to a 3S-class rail for 041. **NOT the 4.2 V beacon point.** Do not assume; read it before energising anything. |
-| **USB** | `/dev/serial/by-id` now holds the **XIAO nRF52840** and an **INAV STM32 VCP**. The StepFPGA (DAPLink) and the emitter (mEDBG) are **unplugged**. |
-| **StepFPGA** | powered on but disconnected from USB; irrelevant to camera work either way (see below) |
-| **beaconpi5** | **unreachable at the pause**, on both `192.168.1.197` (LAN) and `100.97.242.96` (tailscale). Probably powered down. The `/data` fixtures below are therefore **unverified as of the pause**. |
+| **Dev box (`promaxgb10-4331`, aarch64)** | Branch `042-camera-receiver` synced with `047-sim-plant-m2-flight` + C++20 `libcamera 0.8` fix (`firmware/beacon-receiver/CMakeLists.txt`, `src/io/src_libcamera.cc`). Clean rebuild (`cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBEACON_RECEIVER=ON`): **70/70 CTest pass** (60 autoc/crrcsim/plant + 10 beacon-receiver). |
+| **`beaconpi5` (Pi 5 Model B Rev 1.1)** | Direct Ethernet `10.42.0.153` (~0.21 ms RTT) & Tailscale `100.97.242.96` (`tailscale 1.106.6`, direct 1 ms ping over Ethernet). |
+| **Pi OS / Kernel / Camera** | Debian 13 (Trixie) arm64, kernel `6.18.65+rpt-rpi-2712`, `libcamera 0.8.0+rpt20261104-1`, `libpisp v1.8.0`, `rpicam-apps 1.15.0-1`, `raspi-firmware 1:1.20260915-1`, `~/cv` Python venv (`numpy 2.5.5`, `opencv-contrib-python-headless 5.1.0.95`). Note: Pi EEPROM update (`2025-11-27 → 2026-12-02`) is available via `sudo rpi-eeprom-update -a` when desired. |
+| **Patched `ov9282.ko`** | Rebuilt cleanly against `linux-headers-6.18.65+rpt-rpi-2712` from `~/ov9282-build` (matches `firmware/beacon-receiver/pi/ov9282-patched.c`), installed alongside `ov9282.ko.xz.stock`. All 5 R8 modes exposed (`320x200` / `640x200` 588.93 fps, `640x400` 309.79 fps, `1280x720` 171.79 fps, `1280x800` 143.66 fps). |
+| **Pi `beacon-receiver` build** | Synced via `PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/sync-to-pi.sh --go` and clean-rebuilt (`RelWithDebInfo`, `-DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF`): **10/10 CTest pass**. Kernel bench: `reduce4 NEON` **0.30 ms** (27.3 G op/s), `reduce2 NEON` **0.47 ms** (17.5 G op/s), `mac_i16 scalar` **1.07 ms** (7.6 G MAC/s), `hipass M2 NEON` **2.04 ms**. |
+| **Pi storage & health** | NVMe `/data` intact (703 GB free, all Aug 2026 clips preserved), `temp=41.1'C`, `throttled=0x0`, NTP synchronized. |
 
-`host/ports.py` resolves the decoder and emitter by USB identity, so plugging them back in is enough — no
-ttyACM numbers to chase.
+### Network note caught during dust-off
+`/etc/NetworkManager/dnsmasq-shared.d/wifi-assistant.conf` on `promaxgb10-4331` contains
+`address=/#/10.92.7.127`, which hijacks IPv4 DNS for clients on the shared Ethernet link (`10.42.0.1`).
+Workaround applied cleanly on `beaconpi5`: `Wired connection 1` now sets `ipv4.dns "1.1.1.1 8.8.8.8"`
+with `ipv4.ignore-auto-dns yes`, restoring NTP, `apt`, and Tailscale permanently on wired connections.
 
-## What this pause bought — the measurement campaign
+## 2. Sensor Sanity & Historical Regression Results (2026-12-20)
 
-Four things are now measured that were previously assumed, each with its own results doc:
+- **Live capture (`beacon-event.ini`, 640×400, 45 µs / gain 1.0, 3 s):** 864 frames, **0 sensor seq gaps**, `dt min/mean/max = 3475/3476/3477 µs` (**287.65 fps**).
+- **Live capture (`beacon-fiducial.ini`, 640×400, 1499 µs / gain 2.0, 2 s):** 577 frames, **0 sensor seq gaps**, **287.67 fps**; live ambient IR pixels verified (`min/mean/max = 0/0.05/227 ADU`, `std = 2.47`).
+- **Patched high-fps mode (`beacon-640x200.ini`, 640×200, 53 µs, 1 s):** 290 frames, **0 sensor seq gaps**, **288.04 fps**.
+- **Live `beacon_trackd` + continuous record (3 s):** 60 records / 865 frames, **0 dropped (0.00%)**, `O_DIRECT 1`, **0/60 deadline misses (0.000%)**, deadline margin `min/p1/median = 30.8/30.8/38.3 ms` (vs ≥5 ms spec §11.1 bar).
+- **Replay parity:** replay-vs-replay **bit-identical**; live-vs-replay differs only in wall-clock `deadline_us`.
+- **Dust-off regression on `/data/pend4.bcnr` (69,093 frames, 4,800 ticks):**
+  - **4,277 on-beacon measured fixes, 0 false (`0.0%`)**
+  - **100% decode across every instantaneous rate bin** (`0–1` through `≥8 °/s`: `359/359` at `≥8 °/s`)
+  - **Pole-occlusion reacquisition:** `47/47 (100%)` inside 400 ms bar (`p50 27 ms`, `p90 46 ms`, `max 50 ms`, `0` never recovered)
+  - Overall: `89%` present, `89%` measured fix.
 
-1. **The coherence knee is 1–2 °/s** — confirmed three independent ways: theory (1.18), `pan1`'s
-   coherence-ratio, and `pan2`'s lock-rate against fiducial truth.
-   [stage1-pan1-analysis.md](results/stage1-pan1-analysis.md),
-   [stage1-pan2-analysis.md](results/stage1-pan2-analysis.md)
-2. **Deliberately gentle hand motion is 15–18 °/s median** — an order of magnitude past that knee. The gap
-   is geometric, not tunable.
-3. **Cold acquisition takes a median 2.95 s** at the real 53 µs operating point, static, n=5 —
-   **7× over** the 0.40 s relock bar. [stage1-acquisition-latency.md](results/stage1-acquisition-latency.md)
-4. **The acquisition failure mechanism**, which was NOT what the compute budget predicted:
-   K (candidate count) is fine at 276–1292 everywhere; **the beacon simply ranks ~126th–230th** among
-   detections and only the top 3 are seeded, so it enters the bank on 6–25 % of passes.
-   [stage1-K-census.md](results/stage1-K-census.md)
+## 3. Where 042 Left Off (Aug 30, 2026) — Ready for Tabletop Experiments
 
-Plus: **the StepFPGA contributes nothing measurable** to clutter (K 1277 vs 1292). Powering it down for
-camera work is tidiness, not a fix — settled properly, because the obvious first-lock A/B could not
-(Mann-Whitney U=9 against a critical 2).
+Since the old Aug 22 handoff, **Stage 1's indoor tracking milestones landed and field session 1 ran**:
+1. **Int64 correlator + `q_fix = 0.75`** (`6eeebe17`, `96bb3926`) — eliminated the `q=1.00` saturation artifact and indoor false locks.
+2. **Global emitter period estimator — T083** (`12b2a92f`) — measures the pod's true ~120.75 Hz chip rate dynamically.
+3. **Velocity-hypothesis trail search (`src/core/trail.c`)** (`be4f1b93`, `b22ad674`) — closed the indoor coherence limit (`18% → 100%` at `≥8 °/s`, up to ~35–40 °/s).
+4. **Field comms & Field session 1** (`bd91b09b`, `8ab32566`, `results/field1-range-ladder.md`) — 51 s cold-boot hotspot+Tailscale verified; outdoor range ladder measured 25–71 ft (clean inverse-square, 50 ft threshold at 50 mA → ~120 ft @ 300 mA), and identified the remaining outdoor gaps:
+   - **Cold acquisition & outdoor clutter promotion bar** (`T080`/`T081`/`T085` follow-up)
+   - **Ego-motion registration** (`T071`) & **>35 °/s event-camera transit path** (`T050` remainder)
+   - **Two-code simultaneous tracking & deliberate mirror multipath test** (`T054`/`T057`/`T055`)
+   - **Lens calibration (`T075`)** & **940 nm / 300 mA emitter scaling**
 
-## RESUME HERE — T076 first, then T080
+## 4. Quick Launch Commands (Tabletop Beacon Experiments)
 
-**T080** (accumulated |Δ²| detector) is the big cheap win: offline on `pan2.bcnr` it moves the beacon from
-rank 1842→1 still and 276→2 moving, tripling top-3 seeding, and **the moving case becomes as good as the
-still case**. [stage1-detector-ranking.md](results/stage1-detector-ranking.md)
+```bash
+# Live tracker + 10 Hz ASCII scope over direct Ethernet (from promaxgb10-4331):
+ssh pi@10.42.0.153 'cd ~/autoc-beacon/firmware/beacon-receiver && \
+  ../../build/firmware/beacon-receiver/beacon_trackd --config beacon-event.ini \
+  --source live --emit json:- --duration 60' \
+  | python3 firmware/beacon-receiver/tools/ascii_scope.py --source json:- --hz 10
 
-**It was attempted on 2026-08-22 and deliberately backed out.** It reached 16/17 golden-parity checks and
-then regressed while chasing the last one; the tree is clean. Read this before retrying:
+# Record continuous clip while watching live:
+ssh pi@10.42.0.153 'cd ~/autoc-beacon/firmware/beacon-receiver && \
+  ../../build/firmware/beacon-receiver/beacon_trackd --config beacon-event.ini \
+  --source live --emit json:- --record /data/tabletop1.bcnr --record-mode continuous --duration 60' \
+  | python3 firmware/beacon-receiver/tools/ascii_scope.py --source json:- --hz 10
 
-- **Do T076 first.** `hold_max_age_ms = 150` kills a track before the 258 ms needed to rebuild a 31-chip
-  window, so tracks die spuriously mid-clip. That is what makes the golden test sensitive to
-  *re-acquisition timing*, which is what the detector change perturbs. Fix the death and the two changes
-  become separable.
-- **Use a CONTINUOUS EWMA accumulator, not a burst.** `acc -= acc>>3; acc += |Δ²|`, fed every frame. The
-  burst version (accumulate only while a pass is in flight) delays seeds ~10 frames — worst exactly when a
-  track has just died. Costs `reduce4` per frame instead of 1-in-25, ~14 % of a core against ~36 ms of
-  margin. `reduce4_neon` is bit-exact vs scalar and equivalence-tested, so using it is legitimate.
-- **Three real bugs found during the attempt, latent for ANY multi-frame detector** (so T050 will meet them
-  too): (a) the apply block is gated on `sched_completed()`, which fires exactly once — a detector that
-  completes later than the cost model leaves seeds unapplied until the next pass, ~25 frames stale;
-  (b) the whole acquisition block sits inside `if (!have_confirmed)`, so any in-flight state left set when a
-  track confirms **wedges acquisition permanently**; (c) seeds snap to coarse-cell centres (4 M2 px here) —
-  a 3×3 centroid on the accumulator gives sub-cell placement.
-
-**Do NOT schedule a tuning phase.** Operator call (D1): the knee is 1–2 °/s and tuning moves it to maybe
-2–3, against 15–18 °/s of hand motion. T076 is two correctness bugs, not tuning.
-
-## Fixtures and tooling
-
-- `beaconpi5:/data/pan2.bcnr` — 60 s continuous, pan→tilt→circular, fiducial exposure, **the regression
-  fixture**: ground-truthed at 0.18°, with a known-bad baseline (3 % locked at 10–20 °/s) to beat.
-  Also `static_bench.bcnr`, `static_fid.bcnr`, `static_bench_fpgaon.bcnr`. **Unverified at the pause** — the
-  Pi was unreachable.
-- `~/beacon-clips/pan1.bcnr` on the DGX (the burst-mode clip; md5 `10c2cf687d9e8040`).
-- Tools: `oracle.py` (code-matched), `fiducial_truth.py` (per-frame pose from the ArUco), `candidate_census.py`
-  (K), `check_placement.py`, `pi/preview.py` (live browser view), `targets/` (printable sheets + generator).
-- **OpenCV is installed on the Pi at `~/cv`** — run truth extraction *there* (37 s) rather than moving
-  4.2 GB over its WiFi link.
-
-## Traps worth re-reading before resuming
-
-1. **`--record-mode continuous`** or you get burst islands the container contract forbids correlating
-   across — that is how `pan1` became unable to measure reacquire at all.
-2. **`frames_dropped` and the timestamp dt spread are the only honest capture witnesses.** Seq counts
-   *delivered* frames, so a drop leaves no gap (`sink_record.c`).
-3. **Fiducial truth must be anchored** — `fiducial_truth.py`'s default reference ("brightest high-pass
-   pixel") landed on an LED light bar and gave a 42 px single-axis bias. Validate against a known-good
-   stretch before trusting truth.
-4. **Every rate is rated at 288 fps / 120 Hz** — spec §2.5.1. A 480-fps-designed test must run ×0.600 here.
-5. **AGC is a confound** (operator, 2026-08-22): validate detector changes on **replay**, where the recorded
-   exposure is fixed, before trusting a live A/B.
-6. Pull clips over the **LAN** IP, not tailscale (relayed via SFO — 3.9 s vs 0.019 s for a page). Re-check
-   the Pi's LAN address on resume; `192.168.1.197` stopped routing at the pause.
+# Sync code changes from dev box to Pi & rebuild:
+PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/sync-to-pi.sh --go
+ssh pi@10.42.0.153 'cmake --build ~/autoc-beacon/build -j4 && ctest --test-dir ~/autoc-beacon/build --output-on-failure'
+```

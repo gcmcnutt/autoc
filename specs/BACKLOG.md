@@ -1,6 +1,8 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-21
+
+> ✅ **042 CLOSED 2026-12-21** — [outcome](042-camera-receiver/outcome.md). Stage 1 camera receiver complete & dusted off onto `047` + Pi 5 (`6.18.65`, rebuilt patched `ov9282.ko`, `libcamera 0.8.0` C++20, `tailscale 1.106.6`, 70/70 dev CTest + 10/10 Pi CTest, `pend4` 4,277 on-beacon / `0` false / 100% ≥8 °/s decode / 100% relock, Field Session 1 outdoor ladder 25–71 ft, bench low-volt UVLO + UPDI verified, legacy `beacon_track.py` retired, `.agents/skills/beacon-bench/SKILL.md` added). **Camera routing:** **`048`** = fixed tripod camera (looking up, real flight hardware, 100 m tracking + real-flight-track simulation/injection filter lab & M2 L1–L4 calibration); **`049`** = moving quad camera (IMU/AHRS ego-motion derotation + sunlit ground/grass IR clutter).
 
 > ✅ **046 CLOSED 2026-12-16** — [outcome](046-m2-tracking/outcome.md). Solved Article 1 pitch-PIO across ACRO, LOITER, and AUTOC (`flight-20261216`, `046-m1-v2 g800`, `be9506893b7775cc` pinned `retain=keep`: AUTOC `p23 = 16.5 °/s` [−5.8× vs 12-12, matching sim `16.9 °/s`], `pitch cap = 0.0%`, `r35 = 28.2 °/s`, calmed LOITER `14.1 °/s`, `LOITER→AUTOC` wind latch `339°/344° @ 8.8–9.0 kt` vs observed `340° @ 5g9 kt`), cut over to Layout v6 (`49` M1 / `70` M2 / `3` outputs, `1.26 mm` circular `73.5°` optic, `log(span)`), solved M2 population collapse via 4 generic selection/mutation levers (`1fda02e5`), validated `autoc-046-t6b-m2-perfect g419` (pinned `retain=keep` in `autoc-m2`: `-24,784`, `293/294`, `0` hull strikes, `ctrlEffort = 35.1k`, `rngMed = 11.3 m`, `worstBlind = 5.2 s`, and **`48/49` clean / `99.3%` zero-shot retention** on 7×7 unseen random targets), and simplified the PNG suite to 6 M1 / 8 M2 views (`b4a1fd7b`). **Routing: `047`** — real-cruise `hb1_streamer.xml` + M1 rabbit alignment, Article 2 cal/flight & multi-article centering, sim physics/performance polish, fresh M1→M2 bake, and real-air virtual-target M2 flight (`xiaoblesense_m2_sim`).
 
@@ -1339,7 +1341,58 @@ produces.
 
 ---
 
-## 042 deferrals
+## 042 deferrals & Camera Receiver Roadmap (`048` → `049`, updated 2026-12-21)
+
+### [042 closeout, queued for `048` · Primary Goal] Fixed-Camera Ground-to-Air Tracking out to 100 m + Real-Flight-Track Simulation Lab
+
+**Primary field objective:** Tripod-mounted `beaconpi5` camera (looking primarily skyward — intentionally
+cleaner `0.0 ADU` backdrop through the 850 nm bandpass) tracking real flight hardware carrying 300 mA
+Code A + Code B emitters as the aircraft flies in and out of FOV. Goal: **measured, predictable cold/warm
+acquisition and tracking out to 100 m** (honest envelope, relock distribution, bearing residual).
+
+**Core deliverables for `048`:**
+1. **Real-flight-track simulation & injection research (`T045`):** Build a deterministic synthetic beacon
+   injector driven by **actual `046`/`047` M1/M2 flight tracks** (both fixed-camera target trajectories
+   AND moving-chase ego-motion + background motion) composited onto real recorded outdoor `.bcnr` clips
+   (`sunpan.bcnr`, `rng71ft_sweep.bcnr`, `pend5.bcnr`). Use it to systematically compare acquisition &
+   tracking filters (event-differential, sync-first matched filter, many-candidate beam-TBD / particle
+   filters) with exact ground truth AND export empirical **L1–L4 curves** (`rate_knee`, `rate_max`,
+   `terrain_penalty_db`, `detection_range_m`, `cold_acq_ms`) directly back into `autoc` M2 `REALISTIC`
+   training.
+2. **Receiver core upgrades (`src/core/`):**
+   - Always-on dual-code acquisition (`engine.c`: remove hardcoded Code B `1u` and `if (!have_confirmed)`
+     lockout so Code A + Code B acquire and track simultaneously).
+   - Receiver-global phase sync-first & many-candidate differential/event acquisition (`T081`, `T050`
+     cold/fast remainder; eliminates the 31× redundant phase search in `trail.c` and replaces raw-brightness
+     `mx` nomination with temporal differential / spatial high-pass).
+   - Weak-track scale-ladder separation (`T084`: decouple `cep`-lost from `q`-weak so 100 m weak tracks
+     do not widen and pull in `√k` background noise).
+   - Acquisition unit tests (`T052` `test_acquire.c`) + regression wrapper (`T068`).
+3. **Tabletop & fixed-tripod verification:**
+   - Weak-SNR `'P'` attenuator ladder (emulating 15 → 100 m flux), deliberate mirror-reflection test
+     (`T055`), checkerboard lens calibration (`T075`), Code A arrival + two-code near-far (`T054`/`T057`).
+   - Outdoor tripod ground-to-air sorties with real flight craft (300 mA emitters) crossing in/out of FOV
+     out to 100 m; thermal/throttle sidecar logging (item below).
+
+### [042 closeout, queued for `049` · Wave 2] Moving-Camera Quad Flight, IMU/AHRS Ego-Motion Derotation & Sunlit Terrain Clutter
+
+**Objective:** Carry the `beaconpi5` camera on a moving quad tracking a fixed ground beacon (and then a
+moving airborne target) — the much harder regime dominated by **sunlit grass/foliage IR reflection** and
+**continuous camera ego-motion** (`3,635` events/frame measured outdoors vs `37` for the sun).
+
+**Core deliverables for `049`:**
+1. **IMU/AHRS ego-motion feed-forward derotation (`T071`):** Warp/register prior frame(s) from known
+   chase `(p, q, r)` angular rates before temporal differencing so static terrain/foliage cancels by
+   construction (also handles featureless sky where visual registration has no texture).
+2. **Outdoor clutter promotion bar (`T085`) & local noise-floor thresholding:** Prevent high-contrast
+   moving person/foliage edges from transiently promoting at `q_lock = 0.55`; track noise floor locally
+   (sky half vs ground half simultaneously) rather than globally.
+3. **3-rung moving-camera field matrix (`T079`):** Treeline-arc driveway fixture → moving quad / fixed
+   ground beacon → both moving (with logged IMU/AHRS + GPS/RTK truth), plus 940 nm vs 850 nm A/B
+   evaluation against sunlit grass/foliage if range requires it.
+4. **Deferred until proven necessary by profiling:** async acquire thread (`T053`), NEON `mac_i16`
+   (`T073`), WSL2 cross-build verification (`T069`), constant-speed loop (`T078`, superseded by real-track
+   injector + pendulum + quad).
 
 ### [042 bring-up, filed 2026-08-20] Thermal-event sensing + logging on the flight hosts — REQUIRED before outdoor/flight use
 

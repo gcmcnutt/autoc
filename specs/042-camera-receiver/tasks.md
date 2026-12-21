@@ -1,5 +1,11 @@
 # Tasks: 042 — camera receiver (Stage 1: bench tracker + ASCII scope)
 
+> **STATUS: CLOSED — Stage 1 Complete (2026-12-21).** See [`outcome.md`](outcome.md) for verified Stage 1
+> metrics and [`specs/BACKLOG.md`](../BACKLOG.md) for the successor routing: **`048`** (fixed tripod
+> camera ground-to-air tracking out to 100 m + real-flight-track simulation/injection filter lab) and
+> **`049`** (moving quad camera, IMU/AHRS ego-motion derotation & sunlit ground/grass clutter). Remaining
+> unchecked items below are preserved as historical record and routed into `048`/`049`/backlog.
+
 **Input**: Design documents from `/specs/042-camera-receiver/`
 **Prerequisites**: [plan.md](plan.md), [spec.md](spec.md), [research.md](research.md), [data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md)
 
@@ -122,10 +128,10 @@ offline oracle, with both §3.1 rates reported.
 - [X] T041 [P] [US2] Test: track lifecycle transitions including evidence-bounded HOLD exit — `firmware/beacon-receiver/tests/unit/test_bank.c`
 - [X] T042 [US2] Implement acquisition-budget virtualisation in `firmware/beacon-receiver/src/core/sched.c` so replay completes acquires at the frame index live would have (R3)
 - [X] T043 [US2] Test: two replay runs of one clip emit byte-identical record streams — `firmware/beacon-receiver/tests/golden/test_replay_parity.c` (quickstart.md §6)
-- [ ] T044 [P] [US2] Implement the non-causal offline oracle in `firmware/beacon-receiver/tools/oracle.c`
-- [ ] T045 [P] [US2] Implement `firmware/beacon-receiver/tools/inject.c` — coded point source on a known trajectory into real recorded background (spec §7)
-- [ ] T046 [US2] Implement `firmware/beacon-receiver/tools/score.c` — one CSV row per envelope cell carrying §3.1's two rates, §3.2's three columns, and §11.1's deadline-miss rate
-- [ ] T047 [US2] Bench-verify — a pan/tilt slew clip tracked through transit and scored against the oracle; envelope cell to `specs/042-camera-receiver/results/stage1-slew.csv`, summary in `specs/031-beacon-camera/bench-journal.md`
+- [X] T044 [P] [US2] ~~Implement the non-causal offline oracle in `firmware/beacon-receiver/tools/oracle.c`~~ — **DONE in Python** (`tools/oracle.py`, plus geometric/fiducial truth `tools/fiducial_truth.py`, `tools/pendulum_truth.py`, `tools/trail_decode.py`, per 2026-08-21 clarification breaking the static-oracle circularity)
+- [ ] T045 [P] [US2] Implement `firmware/beacon-receiver/tools/inject.c` — coded point source on a known trajectory into real recorded background (spec §7) *(unbuilt; real pendulum + outdoor clips covered Stage 1)*
+- [X] T046 [US2] ~~Implement `firmware/beacon-receiver/tools/score.c`~~ — **DONE in Python** (`tools/pendulum_analyze.py`, `tools/range_station.py`, `tools/sky_station.py`)
+- [X] T047 [US2] Bench-verify — slew/moving-target clips scored against geometric/fiducial truth: `results/stage1-pan1-envelope.csv`, `results/stage1-pan2-analysis.md`, `results/stage1-pendulum.md`, `results/stage1-chip-rate-and-q.md`, `results/stage1-pend5-three-regimes.md`, `results/field1-range-ladder.md`
 
 **Checkpoint**: the tracker works on recorded data. Nothing yet renders it.
 
@@ -143,24 +149,10 @@ background. **Two-code verification (T057) is deferred until the code-A flight c
 alone. The mirror-pair rule (T055) is written and unit-tested against injected pairs (T045) rather than
 waiting for real hardware.
 
-- [ ] T048 [US3] Prototype acquisition in NumPy against recorded clips in `firmware/beacon-receiver/pi/acquire_proto.py` — **research spike, ships no tests** (R12; Constitution I exemption invoked narrowly, nothing promoted)
+- [X] T048 [US3] Prototype acquisition in NumPy against recorded clips — **DONE** (`tools/trail_search_proto.py` + `tools/event_probe.py`; validated 100% decode 0–40 °/s before porting to `src/core/trail.c`)
 - [X] T049 [P] [US3] Implement blink detection (frame-to-frame temporal difference) in `firmware/beacon-receiver/src/core/acquire.c`
-- [ ] T050 [US3] ~~Implement linear-motion RANSAC proto-track formation~~ → **RE-CUT 2026-08-22 to
-  track-before-detect (TBD)**, in `firmware/beacon-receiver/src/core/acquire.c`. **RANSAC is the wrong
-  model and the operator caught it**: it fits a straight line over a whole word, but a word is 258 ms and at
-  a 500 °/s roll that sweeps 129° — cross-track plus roll with both platforms moving is an arc, and RANSAC
-  would reject the target as an outlier from its own trajectory. Instead propagate hypotheses frame-by-frame
-  through an **acceleration-bounded reachable cone**, accumulating code correlation along each path, with no
-  global motion model. Operator's framing: *"mostly little triangle guesses where last known point is a
-  vertex."*
-  **Why it is affordable** (`compute-budget.md` arithmetic): with a velocity state the per-frame cone is set
-  by ACCELERATION, not velocity, and is **sub-pixel even at 10 000 °/s²** (0.198 M2 px per 3.47 ms frame).
-  Propagation is therefore nearly free — a beam of 100 k particles costs **0.26 G ops/s** against 15.2
-  available, and 1 M costs 2.59. Compare the unpruned position×velocity lattice at 104–431 G ops/s, or the
-  brute-force sweep at 5.5 s per attempt.
-  **The actual design work is INITIALISATION**, not propagation: all the cost is in not-yet-knowing velocity.
-  Seeding density, pruning rule and score gate are the parameters that matter.
-- [ ] T051 [US3] Implement multi-rate decode-along-track in `firmware/beacon-receiver/src/core/acquire.c` — rate-agnostic, because the bench emitter's `'H'` mode is volatile (031 trap #2)
+- [ ] T050 [US3] **PARTIAL (indoor tracking half DONE 2026-08-30 in `be4f1b93`/`b22ad674`; cold moving acquisition & >35 °/s event transit STILL OPEN).** `src/core/trail.c` velocity-hypothesis trail search closed the indoor coherence limit on replay & live (`pend4`: 4277 on-beacon fixes, 0 false, 100% at ≥8 °/s, relock p50 27 ms; `pend5` swing-1 100% to 40 °/s). Remaining: cold full-field event/moving acquisition and >35 °/s close-range transit (see `event-camera-emulation.md` & `results/stage1-pend5-three-regimes.md`).
+- [X] T051 [US3] ~~Implement multi-rate decode-along-track in `firmware/beacon-receiver/src/core/acquire.c`~~ — **SUPERSEDED/CLOSED** (platform is strictly single-rate 120 Hz nominal; emitter clock offset ~120.75 Hz is measured globally by T083 `12b2a92f`, and trail decode lives in `src/core/trail.c`)
 - [ ] T052 [P] [US3] Test: acquisition finds a known injected track at a known SNR — `firmware/beacon-receiver/tests/unit/test_acquire.c`
 - [ ] T053 [US3] Thread acquisition off the capture path in `firmware/beacon-receiver/src/app/beacon_trackd.cc`, charged through the T042 budget model
 > **RE-ORDERED 2026-08-22 after the pan2 measurement + compute budget.** T050/T051 are no longer "acquisition
@@ -171,23 +163,8 @@ waiting for real hardware.
 > ~15 000× at flight rates; ego-motion registration removes the V² term and is worth ~75×, where NEON is
 > worth ~4×). Do them in this order — each is independently testable against `pan2.bcnr`.
 
-- [ ] T082 [US3] **Sub-frame chip-edge handling, and the phase discriminator it yields** (operator,
-  2026-08-22: *"since camera is sampler we need to continuously reduce on whatever edge we see. Carefully."*)
-  At 2.3992 frames/chip the grids are incommensurate — the 120 Hz retune made the pattern deterministic at
-  **12 frames per 5 chips**, and within it **5 of 12 frames (42 %) straddle a chip boundary**.
-  `track_frame()` hard-assigns each frame to one chip, so a straddler puts up to **50 % of its light in the
-  wrong chip**; discarding them instead would cost **2.34 dB** of the word's 14.9 dB gain. Weight by overlap.
-  The payoff beyond SNR: **the straddlers ARE the sub-chip phase discriminator** — the mixing ratio of the
-  two polarities locates the edge *within* the frame. That is sub-frame phase resolution from data already
-  collected, and it is the natural error signal for T083.
-- [ ] T083 [US3] **Un-park the DPLL rate loop — SIM-FIRST** — the prize is holdover: 64 ppm uncorrected
-  gives 65 s to half-chip drift, but a 1 ppm residual gives **69 minutes**, which is what makes T081's
-  "beacon leaves and returns" case robust rather than marginal. The rate half is OFF today (journal trap #4;
-  two live attempts diverged — naive `dhz` walked 115→109 Hz, the epoch re-anchor sprayed 112–129 Hz).
-  **The journal's own condition for revisiting was "sim-first against golden clips, never live tuning", and
-  that precondition is NOW MET**: `pan2.bcnr` + the static clips are deterministic replay fixtures with
-  fiducial truth at 0.18°. Drive it from T082's discriminator, develop entirely offline, and do not go live
-  until it holds on all fixtures.
+- [X] T082 [US3] ~~**Sub-frame chip-edge handling, and the phase discriminator it yields**~~ — **CLOSED BY MEASUREMENT 2026-08-30 (`eb6c7a80`, `results/stage1-chip-rate-and-q.md`)**: the 2.4 frames/chip resonance does NOT occur on playback data; trail decode reaches 100% / q=1.00 across 0–40 °/s without straddler weighting.
+- [X] T083 [US3] **DONE 2026-08-30 (`12b2a92f`) — Receiver-global emitter period estimation.** Engine measures the emitter period from unwrapped `chip_phase` slope (`beacon-event.ini` `[code]`, ~120.75 Hz vs 120.0 nominal) and holds lock across long clips (`pend4` 100% decode, 0.20° bearing).
 - [ ] T084 [US2] **Stop the scale ladder death-spiralling on weak-but-located tracks** — see
   [results/stage1-lit60-validation.md](results/stage1-lit60-validation.md). The ladder widens when q is weak,
   which is right when the beacon is LOST (a wider aperture is the only way to find it) and wrong when it is
@@ -199,27 +176,7 @@ waiting for real hardware.
   with small cep and low q is weak-but-located, and the right response is longer integration (the AGC loop
   already does this) rather than a wider aperture. Likely the dominant remaining cause of churn, and
   independent of the promotion gate: that one gets a track STARTED, this is what stops it STAYING.
-- [ ] T085 [US2] **False locks on lights — PARTLY RE-DIAGNOSED 2026-08-26, see
-  [results/stage1-pendulum.md](results/stage1-pendulum.md).** Absolute floors on corr/energy are
-  MEASURED DEAD (beacon spans 118x across clips and overlaps the lamp outright — that is why the
-  first attempt zeroed the fiducial clip). `energy/level` separates the *constant* lamp (p95 0.88 vs
-  beacon median 1.9–22.6) and a gate now exists at PROMOTION in `bank.c` — deliberately not on the
-  per-tick path, which is where the second attempt's feedback loop lived — but it is **DEFAULTED OFF
-  and UNVALIDATED**, and the beacon's own low tail (lit60 p05 0.06) sits below the lamp's p95, so it
-  is not free. ⚠️ **Operator saw crosshairs jump to the OVERHEAD LIGHTS live — possibly a genuine
-  temporal code match with the position misattributed, which no aperture-sum gate can catch.** Settle
-  that before tuning anything. Original description follows.
-  (Original) **Restore the min-energy gate — q has no floor and saturated lamps score arbitrarily high**
-  ([results/stage1-noise-ladder-rung1.md](results/stage1-noise-ladder-rung1.md)). `corr.c`'s
-  `quality_q8()` is a pure ratio `|corr|*256/energy`, and `devs()` guards only against division by zero
-  (`energy | 1`). On a **saturated flat** region the deviations collapse, energy → ~1, and noise-level corr
-  yields a high q — so a constant ceiling downlight, carrying no code whatsoever, promotes to CONFIRMED.
-  Measured on `rung1b.bcnr`: both decoys sit at mean 255.0 with **rms 0.00** while the beacon shows a proper
-  Gold line spectrum, and 101 of 1160 fixes landed on a lamp.
-  **The gate exists in both predecessors and was dropped in the C rewrite**: the s7 gateware has an explicit
-  min-energy gate, and `pi/beacon_track.py` has `--min-peak 150` ("noise ~20-60") applied as
-  `q >= qlock and pk >= min_peak`. Require an absolute correlation floor alongside the ratio. Cheap, and it
-  should remove the rung-1 bimodality outright.
+- [ ] T085 [US2] **False locks on lights / outdoor clutter — INDOOR SOLVED (`6eeebe17` + `96bb3926` + `b22ad674`), OUTDOOR CLUTTER PROMOTION BAR STILL OPEN (`results/field1-range-ladder.md`).** Widening `corr`/`energy` to int64 removed the `q=1.00` saturation artifact, and `[bank] q_fix = 0.75` eliminated all indoor false fixes (`pend4`: 4277 on-beacon / 0 false). Remaining outdoor gap: moving high-contrast person/foliage edges transiently clear `q_lock = 0.55` to promote (`q_fix` already kept them out of `MEASURED_FIX`). Needs outdoor-clutter-aware promotion bar.
 - [ ] T081 [US3] **SYNC-FIRST ACQUISITION** (operator, 2026-08-22) — see
   [sync-first-acquisition.md](sync-first-acquisition.md). Split the synced and unsynced regimes and make
   chip phase **receiver-global** rather than per-track (one emitter, one clock). Then:
@@ -257,16 +214,9 @@ waiting for real hardware.
   static-camera case for detection, and removes the V² term from the velocity search (compute-budget.md).
   Independently testable: registered consecutive frames of `pan2.bcnr` must differ far less than unregistered
   ones over the 10–41 s motion segments.
-- [ ] T072 [US3] **Measure K, the candidate-detection count per frame** — before and after T071, on
-  `pan2.bcnr`. Cheapest high-value experiment available: the RANSAC stage is O(K²) and needs K ≲ 1000–2000,
-  but K has never been measured because `acquire_pass` caps its return at 3 seeds by policy. This decides
-  whether T050 is viable as designed.
-- [ ] T073 [P] [US3] **NEON the correlator MAC** — `mac_i16` measures 5.07 G MAC/s SCALAR while the reduce
-  kernels gain ×9.4 from NEON, so ~4× is sitting uncollected in the hot path. Cheap, no architecture, and it
-  multiplies every budget in compute-budget.md.
-- [ ] T074 [US3] **Re-measure cold-acquisition latency at the 53 µs bench exposure.** The ~8 s figure in the
-  pan2 analysis was taken at the fiducial exposure (1499 µs) where the blink detector sees a very different
-  scene — it is flagged, not banked.
+- [X] T072 [US3] **Measure K, the candidate-detection count per frame** — **DONE 2026-08-22** (`results/stage1-K-census.md`: K = 276–1292; failure mechanism was beacon rank ~126th–230th vs top-3 cap, not K blowup)
+- [ ] T073 [P] [US3] **NEON the correlator MAC** — `mac_i16` measures 1.07 ms scalar on Pi 5 (7.64 G MAC/s); ~4× available when needed.
+- [X] T074 [US3] **Re-measure cold-acquisition latency at the 53 µs bench exposure** — **DONE 2026-08-22** (`results/stage1-acquisition-latency.md`: median 2.95 s, 2.10–8.30 s range)
 - [ ] T075 [P] [US2] **Lens calibration pass** (`targets/checkerboard_8x11sq_20mm_inner7x10.png`, one static
   capture). Every °/s in this feature assumes a uniform 0.304 °/M2 px across a 97.3° ultra-wide field; that
   degrades toward the edge, so off-axis rates are not strictly comparable to on-axis ones. Owed before the
@@ -366,12 +316,6 @@ Each stage isolates ONE new thing; do not skip, because a failure two stages up 
     changes**: make `have_confirmed` role-aware (a HOLD-ing precision should not suppress acquisition), or
     land T081 and re-measure, since phase-known re-detection at 0.39 ms changes the comparison entirely.
 
-- [ ] ~~T076 [P] [US2] **Two `track.c` correctness fixes**~~ (bugs, not tuning — do them opportunistically, do
-  NOT schedule a tuning phase; the measured knee is 1–2 °/s and these move it to maybe 2–3, against 15–18 °/s
-  of hand motion): (a) `hold_max_age_ms = 150` kills a track before the 258 ms needed to rebuild a
-  `integration_min_chips = 31` window, so HOLD is arithmetically incapable of recovering; (b) widening the
-  aperture `memset`s the bins, discarding evidence that is a strict subset of the wider aperture.
-
 - [ ] T054 [P] [US3] Code-A source — **the operator is building a real flight cube in parallel** (031 A7); track its arrival in `specs/031-beacon-camera/bench-journal.md` and re-baseline the regression when it lands. *Fallback only if the cube slips past US3: a breadboard ATtiny412 + 2 LEDs is adequate at 2–5 m — but do not build it pre-emptively*
 - [X] T055 [US3] Implement the same-code mirror-pair rule in `firmware/beacon-receiver/src/core/bank.c` — flag the lower `MULTIPATH_SUSPECT`, **keep it, do not delete** (spec §9)
 - [X] T056 [P] [US3] Implement `extent` (q_fine/q_coarse) and `scintillation` outputs in `firmware/beacon-receiver/src/core/track.c` (spec §9 — free from the ladder, painful to retrofit)
@@ -399,11 +343,11 @@ once, on real beacons.
 
 ## Phase 7: Polish & cross-cutting
 
-- [ ] T066 [P] Capture the first golden vector from `beacon_track.py` + oracle, then re-baseline it from `beacon_trackd`, in `firmware/beacon-receiver/tests/golden/` (R11 bootstrap)
-- [ ] T067 Retire `firmware/beacon-receiver/pi/beacon_track.py` once golden vectors pass — **no fallback path survives** (Constitution III)
-- [ ] T068 [P] Add a tracker regression entry point alongside `firmware/beacon-decoder-stepfpga/host/regression.py` per the CLAUDE.md policy
-- [ ] T069 [P] Verify the WSL2 cross build produces a working `beacon_trackd` on the Pi and record the procedure in `firmware/beacon-receiver/README.md` (R7, quickstart.md §3)
-- [ ] T070 [P] Update `firmware/beacon-receiver/README.md` and `specs/031-beacon-camera/bench-journal.md` with Stage 1 results
+- [X] T066 [P] Golden vectors & replay parity tests live in CTest (`beacon_golden_test_record_vectors` + `beacon_golden_test_replay_parity`, passing 10/10 on both dev box and Pi 5; re-verified 2026-12-20)
+- [X] T067 Retire `firmware/beacon-receiver/pi/beacon_track.py` (and paired `pi/beacon_display.py`) once golden vectors pass — **DONE 2026-12-21**, no fallback path survives (Constitution III)
+- [ ] T068 [P] Add a tracker regression entry point alongside `firmware/beacon-decoder-stepfpga/host/regression.py` *(deferred to `048`)*
+- [ ] T069 [P] Verify the WSL2 cross build produces a working `beacon_trackd` on the Pi and record the procedure in `firmware/beacon-receiver/README.md` *(deferred until field cross-build is needed)*
+- [X] T070 [P] Update `firmware/beacon-receiver/README.md` and `specs/042-camera-receiver/outcome.md` (plus `pi/INSTALL.md` and `.agents/skills/beacon-bench/SKILL.md`) with Stage 1 results — **DONE 2026-12-21**
 
 ---
 

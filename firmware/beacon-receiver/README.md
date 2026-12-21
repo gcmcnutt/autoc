@@ -1,117 +1,91 @@
-# firmware/beacon-receiver — the camera-era receiver toolchain (Pi + OV9281)
+# firmware/beacon-receiver — Camera Beacon Receiver (`beacon_trackd` / `beacon_record`)
 
-**Direction (2026-08-16)**: the array-receiver analysis platform is a **Raspberry Pi 3A+ + InnoMaker
-OV9281 global-shutter module** (order-04), running Raspberry Pi OS **Bookworm** with the *mainline*
-`ov9281` driver. The FPGA route (Lattice CrossLink-NX / Zybo) is parked — research retained here as
-PDFs; CrossLink-NX stays the eventual flight-article candidate. The decoder prototype for this toolchain
-was tasks **A8-6** (031); **superseded by 042** — the C11 receiver in `src/`, `tools/` and `tests/` here
-(see §Build below). It runs in parallel with 041 training. Camera model measured for 041:
-f·θ projection, 95° H × 61° V (`specs/031-beacon-camera/camera-era-knobs.md`).
+Real-time optical beacon receiver and raw recorder targeting **Raspberry Pi 5 + InnoMaker OV9281**
+(global-shutter mono, 1.26 mm fisheye + 850 nm bandpass, NVMe `/data` storage). Built in feature **042**
+(Stage 1 closed 2026-12-21; see [`specs/042-camera-receiver/outcome.md`](../../specs/042-camera-receiver/outcome.md)).
 
-## What's here
-| file | what |
-|---|---|
-| `pi/fps_probe.py` | frame-rate ladder per sensor mode via `rpicam-raw` to tmpfs (honest frame counting, detects mode remapping) |
-| `pi/INSTALL.md` | **everything installed on the Pi**, in order, with the config.txt lines — reproducible rebuild |
-| `PSG_2020_I0211K_Rev28.pdf`, `FPGA-EB-02028-1-4-*.pdf` | Lattice research (parked FPGA route) |
-| `innomaker-cam-mipi9281raw-v2-lens-drawing.png` | the module's stock 2.8 mm lens drawing (1/2.7″ format, CRA 10°, M12) |
+> **Bench operations & hardware safety:** load the **`beacon-bench`** skill
+> (`.agents/skills/beacon-bench/SKILL.md`) before touching the Siglent PSU, ATtiny416 emitter, or `beaconpi5`.
+> OS / patched `ov9282.ko` install log lives in [`pi/INSTALL.md`](pi/INSTALL.md).
 
-## Measured facts (this rig)
-- **Sustained fps, mainline driver, 640×400 8-bit raw: ~260–280.** 300 falls short; ≥320 = frontend
-  timeout. Same on the 3B and 3A+ (same VideoCore IV / CSI-2 RX).
-- **The kernel driver defines ONLY 1280×800 / 1280×720 / 640×400** (`v4l2-ctl --list-subdev-framesizes`).
-  A 320×200 request maps to 640×400 → no faster. **400+ fps needs a driver mode-table entry** = the
-  InnoMaker Bullseye vendor driver (its "453 fps stream mode"). That's a second-SD-card experiment.
-- 640×400 modes are `(0,0)/1280x800 crop` = **full sensor field at speed** (binned/skipped, not center-cropped).
-- At 250 fps the beacon's N=31 Gold code was read from raw frames (whole-frame photometry, then
-  per-pixel chip-rate energy with a twilight room in frame): **26/31 vs CODE0, chip rate 209.5 Hz**
-  (emitter RC +4.7 %) — 2026-08-13 (3B) and 2026-08-16 (3A+).
-- Auto-exposure/auto-gain WILL sabotage code capture (settling ramps read as "signal"): always
-  `--shutter <us> --gain 1` for measurements.
+## Architecture
 
-## Workflow (from the DGX, over Tailscale)
-- Pi = `pi@100.87.61.53` (tailscale `beaconpi`, the 3A+; key auth installed). The older `100.110.13.80`
-  (`raspberrypi`, the 3B) is a different machine and is usually offline — check `tailscale status` before
-  blaming the network. **The 3A+ has no `cmake`**, so quickstart.md §2's native build needs it installed
-  first, or build the dependency-free parts with `gcc` directly. Console preview: `rpicam-hello -t 0` on the Pi's HDMI.
-- Raw burst: `rpicam-raw -n -t 2000 --mode 640:400:8 --framerate 250 --shutter 3000 --gain 1 -o /dev/shm/b.raw`
-  (tmpfs; SD can't take 64 MB/s). Analysis scripts run on the DGX after `scp`.
-- Bench instruments (PSU `psu.py`, emitter cmd link) live in `firmware/beacon-decoder-stepfpga/host/`.
+- **`src/core/` (C11, zero dependencies):** fixed-point integer correlator (`int64` accumulators), NEON
+  front-end (`reduce2`/`reduce4`/`hipass`), alpha-beta multi-scale tracker bank, guard+precision pairing,
+  receiver-global emitter period estimator (T083, ~120.75 Hz), velocity-hypothesis trail search (`trail.c`),
+  evidence-bounded HOLD, same-code mirror rule (`MULTIPATH_SUSPECT`), virtualised acquisition scheduler
+  (bit-exact replay parity), fail-loud config & versioned container/record contracts.
+- **`src/io/` & `src/app/` (C++20 for `libcamera 0.8+`):** direct Request-based `libcamera` capture
+  (`src_libcamera.cc`, ISP `YUV420` plane-0 zero-copy DMA), continuous/burst `O_DIRECT` `.bcnr` recorder
+  (`beacon_record`), 20 Hz tracker daemon (`beacon_trackd`, binary/JSON/TCP/serial sinks + deadline telemetry).
+- **`tools/`:** `ascii_scope.py` (10 Hz SSH scope), `live_view.py`, `bcnr_info`, `bcnr_play.py`,
+  `beacon_bench`, `oracle.py`, `pendulum_truth.py`, `pendulum_analyze.py`, `track_overlay.py`,
+  `trail_decode.py`, `trail_search_proto.py`, `event_probe.py`, `range_station.py`, `sky_station.py`.
+- **`tests/`:** 10 CTest targets (`unit`, `equivalence` scalar-vs-NEON bit-exact, `golden` record vectors
+  & replay parity).
+- *(Legacy 031 prototypes `pi/beacon_track.py` and `pi/beacon_display.py` retired per Constitution III / T067.)*
 
-## Live tracker (2026-08-17) — `pi/beacon_track.py` (Pi) + `pi/beacon_display.py` (DGX), `pi/live.sh`
-- Camera **250 fps** 640×400 8-bit; emitter bench **'H' mode = 115 Hz nominal (measured ~121–123 with the
-  RC skew — pass `--chip 121`; the DPLL-lite tracks the rest)**. 2×2 SUM to 320×200; one-word raw ring;
-  matched filter both Gold codes × 31 phases; ACQUIRE full-field (2.5 s in Python) → TRACK ±16 px ROI
-  (21 ms); HOLD rides ≤6 low-q reports; q scale-free (noise floor ~0.5, lock ≥0.62); centroid + CEP;
-  bearing via measured f·θ; JSON lines every 0.5 s (frame-counted). **30 s run: 49/49 locked, 8 held,
-  chip tracked 121→123.4.**
-- Display: M2 grid 320×200 @ 0.304°/px, centre (0,0), +x right / +y down (041 `camera_projection.h`);
-  **code A = PORT (red), code B = STARBOARD (green)** — aviation nav-light convention.
-- Known limit: Python. Per-frame 1.5 ms of a 4 ms budget; full-field acquire 2.5 s starves the pipe
-  (fps sags then recovers). **Next (A8-6): C/NEON `beacon_trackd`, same pipe in / same JSON out —
-  ~0.05 ms/frame + ~30 ms full-field acquire.**
+## Measured Stage 1 Baseline (`beaconpi5`, 2026-12-20)
 
-## 25 ft "intermittent" — diagnosis (2026-08-17): the emitter had reset to 200 Hz, not gain/exposure
-Symptom: tracker intermittent/no-lock with the 5-LED @50 mA string at 25 ft. Suspects in order tested:
-exposure (a 200→3900 µs sweep showed the beacon at 168 counts modulation @2 ms — signal fine, and gain
-buys nothing: lit and floor rise together), the correlator (scored the KNOWN blinking pixel at q≈0.27
-= noise while its series showed a perfect 8:1 code — so the DECODE was failing on a good signal),
-and finally the chip-rate: run-length histogram at the beacon = 1–2 frames/chip → **209.5 Hz — the
-emitter had rebooted to 200-nominal when it lost USB during the move ('H' mode is volatile PERBUF;
-mEDBG dropped, trap #2)** while the tracker templated 121 Hz. `--chip 209` locked immediately (q→0.975).
-Fixes: (1) **acquire is now rate-agnostic** — tries {--chip, ×1.05, 200/210, 115/121} and adopts the
-winner (ring sized for the slowest); (2) 2 ms is the right shutter at 25 ft (`--agc` doubles/halves
-shutter to keep the lit level in band, restarting capture); (3) lesson for the C port: multi-rate
-acquire is ~10 s in Python (6 full-field passes) — fine once, but the reason the port matters.
-Reminder: 250 fps / 209 Hz = 1.19 samples/chip (sub-Nyquist) — locks, but 'H' (115) is the honest mode.
+- **Platform:** Pi 5 Model B Rev 1.1, Debian 13 (Trixie) arm64, kernel `6.18.65+rpt-rpi-2712` + patched
+  `ov9282.ko` (`pi/ov9282-patched.c`), `libcamera 0.8.0+rpt20261104-1`, `libpisp v1.8.0`.
+- **Sensor modes (patched `ov9282.ko`, R8):** `320x200` / `640x200` @ 588.93 fps, `640x400` @ 309.79 fps,
+  `1280x720`, `1280x800`. Standard operating point (`beacon-event.ini`): `640x400` requesting 300 fps →
+  **287.7 fps delivered** (`dt = 3475–3477 µs`, 0 sensor seq gaps), pinned `45–53 µs` exposure / gain `1.0`.
+- **Single-rate emitter contract:** 120 Hz nominal Gold-31 (pod RC sits at ~120.75 Hz, tracked globally by
+  T083). Always pin manual exposure & gain for measurements.
+- **Pi 5 kernel bench (`RelWithDebInfo`):** `reduce4 NEON` **0.30 ms** (27.3 G op/s), `reduce2 NEON`
+  **0.47 ms** (17.5 G op/s), `mac_i16 scalar` **1.07 ms** (7.6 G MAC/s), `hipass M2 NEON` **2.04 ms**.
+- **Real-time deadline margin:** **0.000% misses** (<0.1% bar at ≥5 ms), **38.3 ms median margin** out of
+  50 ms 20 Hz tick.
+- **Indoor moving-target regression (`/data/pend4.bcnr`, 69,093 frames / 4,800 ticks):** **4,277 on-beacon
+  measured fixes, 0 false (`0.0%`)**, **100% decode across every instantaneous rate bin (`0–1` through
+  `≥8 °/s`)**, pole-occlusion relock **47/47 (100%)** inside 400 ms (`p50 27 ms`, `max 50 ms`).
+- **Outdoor Field Session 1 (`field1-range-ladder.md`):** sunlit-ground inverse-square ladder 25–71 ft
+  (50 ft threshold @ 50 mA → ~120 ft @ 300 mA sunlit ground, 100+ m vs black 0.0 ADU sky).
 
+## Build Paths
 
-## Build — the three paths (042 T004)
-
-`core/`, `tools/` and `tests/` are **C11 with zero dependencies**, so they build natively on every host
-with nothing installed. That is not tidiness: it is why the identical code runs live on the Pi, in replay
-on the dev box, and cross-compiled from WSL2, and it is what makes replay parity checkable at all. `io/`
-and `app/` are the only things that need libcamera, and they are kept thin for exactly that reason.
-
-### 1. Dev box (aarch64) — where you live day to day
+### 1. Dev box (`promaxgb10-4331`, aarch64 — replay, tools & tests)
 ```bash
 cmake -S . -B build -DBEACON_RECEIVER=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build --target beacon_core beacon_tools beacon_tests -j
+cmake --build build --target beacon_core beacon_tools beacon_tests beacon_trackd -j
 ctest --test-dir build -R beacon --output-on-failure
 ```
-No camera, no libcamera, no cross-compile. **Use a RelWithDebInfo build for `beacon_bench`** — an
-unoptimised bench under-reports by ~5x and would falsely condemn R5; the binary warns you if you forget.
+*(Use `RelWithDebInfo` for `beacon_bench`; an unoptimised `Debug` build under-reports by ~5×.)*
 
-### 2. Receiver-only configure (the Pi, and the cross path)
+### 2. Pi 5 native (`beaconpi5` — live `libcamera` capture + tracker)
 ```bash
-cmake -S . -B build -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF
+# 1) Sync tree cleanly from dev box (dry-run first, then --go):
+PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/sync-to-pi.sh
+PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/sync-to-pi.sh --go
+
+# 2) Clean configure & build on Pi (BUILD_AUTOC=OFF skips VTK/Eigen/AWSSDK):
+ssh pi@10.42.0.153 'rm -rf ~/autoc-beacon/build && \
+  cmake -S ~/autoc-beacon -B ~/autoc-beacon/build \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF && \
+  cmake --build ~/autoc-beacon/build -j4 && \
+  ctest --test-dir ~/autoc-beacon/build --output-on-failure'
 ```
-`BUILD_AUTOC=OFF` stops the top-level `CMakeLists.txt` before its `find_package(VTK|Eigen3|AWSSDK REQUIRED)`
-block — none of which exists on a Pi, and all of which are fatal at *configure* time. One build system,
-still (Constitution IV); the receiver simply does not drag the sim toolchain onto the bench host.
 
-### 3. WSL2 (x86_64) → aarch64 — the field-update path
+### 3. Live bench run (10 Hz ASCII scope over direct Ethernet)
 ```bash
-sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+ssh pi@10.42.0.153 'cd ~/autoc-beacon/firmware/beacon-receiver && \
+  ../../build/firmware/beacon-receiver/beacon_trackd --config beacon-event.ini \
+  --source live --emit json:- --duration 60' \
+  | python3 firmware/beacon-receiver/tools/ascii_scope.py --source json:- --hz 10
+```
+*(Or use `PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/live.sh --pipe`.)*
+
+### 4. WSL2 (`x86_64` → `aarch64`) cross path
+```bash
 cmake -S . -B build-cross -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF \
       -DCMAKE_TOOLCHAIN_FILE=firmware/beacon-receiver/cmake/aarch64-linux-gnu.cmake
 cmake --build build-cross --target beacon_core beacon_tests -j
 ```
-`core/`, `tools/` and `tests/` cross with **no sysroot at all**; only `io/`+`app/` need one
-(`-DCMAKE_SYSROOT=$HOME/pi-sysroot`, rsync'd from the Pi). At the field, prefer not to compile — tuning
-knobs are runtime config, so edit the `.ini` and restart.
+`core/`, `tools/` and `tests/` cross-compile with no sysroot; `io/`+`app/` require `-DCMAKE_SYSROOT=$HOME/pi-sysroot`.
 
-### The one-command gate
-```bash
-cmake --build build --target all-targets
-```
-Builds every target in the tree and **propagates failure** (T002b). Tier 0 is the default; `-DWITH_EMBEDDED=ON`
-adds the tier-1 cross/embedded targets, which need no hardware attached and are the tier that catches
-interface drift. Tier 2 (Diamond/stepfpga, anything needing hardware) is never automatic.
-
-### Contracts have golden vectors, not shared headers
-`tests/golden/record_vectors/` holds canonical encoded records with known field values. Any second
-implementation — xiao, analysis tooling — verifies against those bytes with **its own codec**, so drift
-fails a test on whichever side is stale with zero shared source and zero `#ifdef`. Regenerate them
-(`beacon_gen_record_vectors`) **only** on a `format_version` bump; regenerating to make a failing test
-pass destroys the mechanism.
+### Contracts & Golden Vectors
+`tests/golden/record_vectors/` holds canonical encoded records verified by `beacon_golden_test_record_vectors`.
+Any second implementation (e.g., xiao or desktop analytics) verifies against those bytes with its own codec —
+zero shared headers, zero `#ifdef`. Regenerate (`beacon_gen_record_vectors`) **only** on a `format_version` bump.

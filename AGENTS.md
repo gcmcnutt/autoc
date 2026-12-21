@@ -9,11 +9,7 @@ FPGA, avr-gcc/UPDI for the emitter, PlatformIO for xiao, training box, S3) lives
 read it when a toolchain / host / build-path question comes up (it is intentionally NOT `@`-imported, so it
 stays out of every prefix): [`docs/toolchains.md`](docs/toolchains.md)
 
-**031 beacon bench**: the living bench state (instruments, traps, open items — kept IN-REPO for
-cross-machine portability, per operator 2026-07-18) is
-[`specs/031-beacon-camera/bench-journal.md`](specs/031-beacon-camera/bench-journal.md) — read it before any
-bench work. Policy: `firmware/beacon-decoder-stepfpga/host/regression.py` after any emitter-firmware or
-decoder-gateware change.
+**Beacon bench (`031`/`042`/`048`)**: load the **`beacon-bench`** skill (`.agents/skills/beacon-bench/SKILL.md`) BEFORE touching the Siglent SPD1168X PSU, ATtiny416 mEDBG emitter (`38400` UART + `pymcuprog` UPDI trickle-latch reset), or `beaconpi5` camera host. The living bench state (instruments, traps, open items — kept IN-REPO for cross-machine portability, per operator 2026-07-18) is [`specs/031-beacon-camera/bench-journal.md`](specs/031-beacon-camera/bench-journal.md). Policy: `firmware/beacon-decoder-stepfpga/host/regression.py` after any emitter-firmware or decoder-gateware change.
 
 ## Active Technologies
 - C++17 (renderer, shared code), Python 3.11 (analysis scripts) + Eigen (math), VTK (renderer), cereal (data.dat parsing), blackbox-tools (INAV decode) (018-flight-analysis)
@@ -79,6 +75,7 @@ C++17: Follow standard conventions
 
 ## Active feature — Preparing `047` (046 CLOSED 2026-12-16)
 
+- **042 is CLOSED** (2026-12-21, [`specs/042-camera-receiver/outcome.md`](specs/042-camera-receiver/outcome.md)): Stage 1 camera receiver complete & refreshed onto `047` + Pi 5 (`6.18.65`, patched `ov9282.ko`, `libcamera 0.8.0` C++20, `tailscale 1.106.6`, 70/70 dev CTest + 10/10 Pi CTest, `pend4` 4,277 on-beacon / `0` false / 100% ≥8 °/s decode / 100% relock, Field Session 1 outdoor ladder 25–71 ft, bench low-volt UVLO + UPDI verified). **Camera routing:** **`048`** = fixed-camera (tripod, looking up) ground-to-air acquisition & tracking out to 100 m on real flight craft + real-flight-track simulation/injection studies for filter evaluation & M2 L1–L4 calibration; **`049`** = moving camera on quad (IMU/AHRS ego-motion derotation + sunlit terrain/grass clutter).
 - **046 is CLOSED** (2026-12-16, [`specs/046-m2-tracking/outcome.md`](specs/046-m2-tracking/outcome.md)): Article 1 pitch-PIO solved across ACRO, LOITER, and AUTOC (`flight-20261216`, **`046-m1-v2 g800`** `be9506893b7775cc` pinned `retain=keep`: AUTOC `p23 = 16.5 °/s` vs sim `16.9 °/s`, `pitch cap = 0.0%`, `roll35 = 28.2 °/s`, calmed LOITER `14.1 °/s`, `LOITER→AUTOC` wind latch `339°/344° @ 8.8–9.0 kt`), Layout v6 (`49` M1 / `70` M2 / `3` outputs, `1.26 mm` circular `73.5°` optic, `log(span)`), 4 generic M2 selection/mutation levers (`1fda02e5`) broke the `-16k` ceiling (**`046-t6b-m2-perfect g419`** pinned `retain=keep` in `autoc-m2`: `-24,784`, `293/294`, `0` hull strikes, `ctrlEffort = 35.1k`, `rngMed = 11.3 m`, `worstBlind = 5.2 s`, **`48/49` clean / `99.3%` zero-shot retention** on 7×7 unseen random targets), and PNG suite simplified to 6 M1 / 8 M2 views (`b4a1fd7b`).
 - **Next feature (`047`, backlog in [`specs/BACKLOG.md`](specs/BACKLOG.md)):** Align `hb1_streamer.xml` drag/thrust + M1 rabbit speed/variations to real `16–18 m/s` cruise (`12-16` `motor → vAir` curve), calibrate/fly Article 2 (`HGLRCF722LITE`) & multi-article craft centering, fix LaRCSim post-stall quadratic `Cn_r` drag + sim perf/checkpointing, iterate M1→M2, and build/fly onboard virtual-target M2 (`xiaoblesense_m2_sim`).
 - **045 is CLOSED** (2026-12-06, [`specs/045-m2-tracking/outcome.md`](specs/045-m2-tracking/outcome.md)): platform cleanup (dmp cache, BLE v2/USB dump, `GPS_ONLY` + `AIR_4G` + 2-GNSS + external mag `+0.66°` bias, flight log v7→v8, F-01/L2/L3/L4/L6/L8 safety). US6 shadow IMU deferred.

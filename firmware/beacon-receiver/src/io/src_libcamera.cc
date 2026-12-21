@@ -22,6 +22,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <span>
 #include <cstdlib>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -251,7 +252,7 @@ extern "C" int bcn_libcamera_open(FrameSource **out, const BcnConfig *cfg, char 
             if (us < floor_us) us = floor_us;
         }
         std::array<int64_t, 2> lim{ us, us };
-        ctl.set(controls::FrameDurationLimits, Span<const int64_t, 2>(lim));
+        ctl.set(controls::FrameDurationLimits, std::span<const int64_t, 2>(lim));
     }
 
     if (c->cam->start(&ctl) != 0) {

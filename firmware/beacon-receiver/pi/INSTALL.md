@@ -48,3 +48,35 @@ dtoverlay=ov9281
   ~280 fps ceiling), 320x200 (does not stream), 640x392 (does not stream).
 - Packages: `python3-numpy` (2026-08-17, for `beacon_track.py`), `i2c-tools`, `build-essential`.
 - Scripts in `~pi/`: `fps_probe.py`, `beacon_track.py`; build dir `~pi/ov9282-build/`.
+
+## Flight / Active Bench Host — `beaconpi5` (Pi 5 Model B Rev 1.1 + NVMe, refreshed 2026-12-20)
+- **Addresses:** direct Ethernet tether `pi@10.42.0.153` (via `promaxgb10-4331` `enP7s7` `10.42.0.1/24`),
+  Tailscale `pi@100.97.242.96` (`beaconpi5`, `tailscale 1.106.6`).
+- **Storage:** 15 GB SD root + 916 GB NVMe mounted at `/data` (continuous raw `.bcnr` recordings).
+- **NetworkManager profiles:** `Wired connection 1` (autoconnect, `ipv4.dns "1.1.1.1 8.8.8.8"`,
+  `ipv4.ignore-auto-dns yes` — bypasses `promaxgb10-4331`'s `/etc/NetworkManager/dnsmasq-shared.d/wifi-assistant.conf`
+  DNS hijack `10.92.7.127`), `GregPhone` hotspot (autoconnect, field ops), `lyu-guest` (autoconnect OFF).
+- **OS & libraries (2026-12-20):** Debian 13 (Trixie) arm64, kernel `6.18.65+rpt-rpi-2712`,
+  `libcamera 0.8.0+rpt20261104-1` (requires C++20 `std::span` in `CMakeLists.txt`), `libpisp v1.8.0`,
+  `rpicam-apps 1.15.0-1`, `raspi-firmware 1:1.20260915-1`, `~/cv` Python 3.13 venv (`numpy 2.5.5`,
+  `opencv-contrib-python-headless 5.1.0.95`).
+- **`/boot/firmware/config.txt`:** `camera_auto_detect=1`, `dtoverlay=vc4-kms-v3d`, `dtoverlay=dwc2,dr_mode=host`,
+  `dtoverlay=nospi10`, `dtoverlay=ov9281,cam0`.
+- **Patched `ov9282.ko` rebuild recipe (MUST re-run after any `linux-image-rpi-2712` kernel upgrade):**
+  ```bash
+  KVER="$(ls /lib/modules | grep rpi-2712 | sort -V | tail -n 1)"
+  cd ~/ov9282-build   # ov9282.c matches firmware/beacon-receiver/pi/ov9282-patched.c
+  rm -f *.o *.ko *.mod* Module.symvers modules.order .*.cmd
+  make KDIR=/lib/modules/$KVER/build
+  DST="/lib/modules/$KVER/kernel/drivers/media/i2c"
+  [ -f "$DST/ov9282.ko.xz" ] && [ ! -f "$DST/ov9282.ko.xz.stock" ] && sudo mv "$DST/ov9282.ko.xz" "$DST/ov9282.ko.xz.stock"
+  sudo cp ov9282.ko "$DST/ov9282.ko"
+  sudo depmod -a "$KVER"
+  ```
+- **Sync & clean rebuild from dev box:**
+  ```bash
+  PI=pi@10.42.0.153 ./firmware/beacon-receiver/pi/sync-to-pi.sh --go
+  ssh pi@10.42.0.153 'rm -rf ~/autoc-beacon/build && cmake -S ~/autoc-beacon -B ~/autoc-beacon/build \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF && \
+    cmake --build ~/autoc-beacon/build -j4 && ctest --test-dir ~/autoc-beacon/build --output-on-failure'
+  ```
