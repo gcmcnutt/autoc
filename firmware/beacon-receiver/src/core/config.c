@@ -32,6 +32,7 @@ typedef struct {
 
 /* The schema, in one place, matching contracts/config-schema.md key for key. */
 static const KeySpec SPECS[] = {
+    {"camera", "sensor_mode",          T_STR,    F(sensor_mode), sizeof(((BcnConfig*)0)->sensor_mode), 0},
     {"camera", "mode",                 T_STR,    F(camera_mode), sizeof(((BcnConfig*)0)->camera_mode), 0},
     {"camera", "fps",                  T_U32,    F(fps), 0, 0},
     {"camera", "exposure_min_us",      T_U32,    F(exposure_min_us), 0, 0},
@@ -46,6 +47,8 @@ static const KeySpec SPECS[] = {
                                                  F(n_chip_hz_candidates)},
     {"code",   "code_a",               T_CODE,   F(code_a_bits), 0, 0},
     {"code",   "code_b",               T_CODE,   F(code_b_bits), 0, 0},
+    {"code",   "code_mask",            T_U8,     F(code_mask), 0, 0},
+    {"code",   "clock_holdover_ms",    T_U32,    F(clock_holdover_ms), 0, 0},
 
     {"bank",   "max_slots",            T_U8,     F(max_slots), 0, 0},
     {"bank",   "scale_extents",        T_U16LIST,F(scale_extents), BCN_MAX_SCALES, F(n_scales)},
@@ -73,12 +76,19 @@ static const KeySpec SPECS[] = {
     {"record", "burst_every",          T_U32,    F(burst_every), 0, 0},
     {"record", "trigger",              T_STR,    F(record_trigger), sizeof(((BcnConfig*)0)->record_trigger), 0},
 
-    {"trail",  "enable",               T_FLAG,   F(trail_enable), 0, 0},
-    {"trail",  "crop_px",              T_U16,    F(trail_crop_px), 0, 0},
-    {"trail",  "ring_frames",          T_U16,    F(trail_ring_frames), 0, 0},
-    {"trail",  "vmax",                 T_Q8_16,  F(trail_vmax_q8), 0, 0},
-    {"trail",  "vstep",                T_Q8_16,  F(trail_vstep_q8), 0, 0},
-    {"trail",  "candidates",           T_U8,     F(trail_cands), 0, 0},
+    {"event",  "tile_cols",            T_U8,     F(event_tile_cols), 0, 0},
+    {"event",  "tile_rows",            T_U8,     F(event_tile_rows), 0, 0},
+    {"event",  "delta_floor",          T_U16,    F(event_delta_floor), 0, 0},
+    {"event",  "floor_mul_q8",         T_U16,    F(event_floor_mul_q8), 0, 0},
+    {"event",  "max_events_per_frame", T_U16,    F(event_max_per_frame), 0, 0},
+
+    {"tbd",    "vmax_px_s",            T_U16,    F(tbd_vmax_px_s), 0, 0},
+    {"tbd",    "vstep_px_s",           T_U16,    F(tbd_vstep_px_s), 0, 0},
+    {"tbd",    "max_cands",            T_U16,    F(tbd_max_cands), 0, 0},
+    {"tbd",    "min_trail_energy",     T_U32,    F(tbd_min_trail_energy), 0, 0},
+
+    {"track",  "widen_cep_q8",         T_U16,    F(track_widen_cep_q8), 0, 0},
+
     {"sched",  "acquire_cost_us_per_pass", T_U32, F(acquire_cost_us_per_pass), 0, 0},
     {"sched",  "acquire_passes_max",   T_U32,    F(acquire_passes_max), 0, 0},
 
@@ -299,11 +309,6 @@ static int validate(const BcnConfig *c, char *err, size_t errlen)
                  "even hold the track cannot be worth believing", c->q_fix_q8 / 256.0, c->q_drop_q8 / 256.0);
         return -1;
     }
-    if (c->trail_enable && (c->trail_crop_px > 96 || c->trail_ring_frames > 80 ||
-                            c->trail_vstep_q8 == 0 || c->trail_cands == 0)) {
-        snprintf(err, errlen, "config: [trail] crop_px <= 96, ring_frames <= 80, vstep > 0, candidates >= 1");
-        return -1;
-    }
     if (c->q_drop_q8 > c->q_lock_q8) {
         snprintf(err, errlen, "config: [bank] q_drop must not exceed q_lock (hysteresis inverted)");
         return -1;
@@ -315,6 +320,27 @@ static int validate(const BcnConfig *c, char *err, size_t errlen)
     if (c->hold_max_age_ms == 0u || c->hold_max_cep_px_q8 == 0u) {
         snprintf(err, errlen, "config: [bank] hold_max_age_ms and hold_max_cep_px bound the HOLD state "
                               "AND the spec §3.1 metric; neither may be zero");
+        return -1;
+    }
+    if (c->code_mask == 0u || (c->code_mask & ~0x3u) != 0u) {
+        snprintf(err, errlen, "config: [code] code_mask = %u must be 1 (A), 2 (B), or 3 (A+B)",
+                 (unsigned)c->code_mask);
+        return -1;
+    }
+    if (c->clock_holdover_ms == 0u) {
+        snprintf(err, errlen, "config: [code] clock_holdover_ms must be > 0");
+        return -1;
+    }
+    if (c->event_tile_cols == 0u || c->event_tile_rows == 0u || c->event_max_per_frame == 0u) {
+        snprintf(err, errlen, "config: [event] tile_cols, tile_rows, and max_events_per_frame must be >= 1");
+        return -1;
+    }
+    if (c->tbd_vstep_px_s == 0u || c->tbd_max_cands == 0u) {
+        snprintf(err, errlen, "config: [tbd] vstep_px_s and max_cands must be >= 1");
+        return -1;
+    }
+    if (c->track_widen_cep_q8 == 0u) {
+        snprintf(err, errlen, "config: [track] widen_cep_q8 must be > 0");
         return -1;
     }
     return 0;

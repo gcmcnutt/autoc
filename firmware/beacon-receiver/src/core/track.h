@@ -162,6 +162,10 @@ void track_retune(Track *t, uint32_t new_chip_hz_q8, uint64_t now_us);
 void track_apply_trail_fix(Track *t, const BcnConfig *cfg, int32_t x_q8, int32_t y_q8,
                            int32_t vx_q8, int32_t vy_q8, uint16_t q_q8, uint64_t now_us, uint32_t dt_us);
 
+/* 048 T084: returns 1 iff the track should widen one scale (gated on high localization
+ * uncertainty `cep_q8 > cfg->track_widen_cep_q8`, NOT solely on low `q_q8` while tightly localized). */
+int track_should_widen(const Track *t, const BcnConfig *cfg);
+
 /* Where the engine should extract the NEXT frame's ROI, in plane px of the track's scale. */
 void track_roi_center(const Track *t, int16_t *cx, int16_t *cy);
 

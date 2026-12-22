@@ -56,6 +56,7 @@ void track_seed(Track *t, const BcnConfig *cfg, uint8_t code_id, uint8_t scale,
     t->scale = scale;
     t->extent = (uint8_t)cfg->scale_extents[scale];
     if (t->extent > TRK_MAX_EXTENT) t->extent = TRK_MAX_EXTENT;
+    t->peak_px = (uint16_t)((t->extent / 2u) * t->extent + t->extent / 2u);
     t->t_int_chips = cfg->integration_max_chips;   /* start long; AGC shortens on evidence (spec §4)  */
     if (t->t_int_chips > TRK_WIN) t->t_int_chips = TRK_WIN;
     t->state = TRK_CANDIDATE;
@@ -109,20 +110,26 @@ void track_retune(Track *t, uint32_t new_chip_hz_q8, uint64_t now_us)
 void track_apply_trail_fix(Track *t, const BcnConfig *cfg, int32_t x_q8, int32_t y_q8,
                            int32_t vx_q8, int32_t vy_q8, uint16_t q_q8, uint64_t now_us, uint32_t dt_us)
 {
-    t->x_q8 = x_q8;                     /* the trail fix IS a now-position: candidates are nominated
-                                         * from the most recent frames, so no tau correction applies  */
-    t->y_q8 = y_q8;
+    /* The trail fix (x_q8, y_q8) is a NOW-position, whereas Track's internal (x_q8, y_q8) lives
+     * on the lagged measurement manifold (now - tau) so track_tick()'s xr = x + v*tau never
+     * double-adds +v*tau on the next coasted tick! */
+    uint32_t chip_us = t->chip_hz_q8 ? (uint32_t)((256ull * 1000000ull) / t->chip_hz_q8) : 8696u;
+    uint16_t K = t->t_int_chips ? t->t_int_chips : CORR_N;
+    uint32_t tau_us = (uint32_t)K * chip_us / 2u;
+
     t->vx_q8 = vx_q8;
     t->vy_q8 = vy_q8;
-    t->state_t_us = now_us;
-    t->q_q8 = q_q8;
-    t->cep_q8 = (uint16_t)(1u << 8);    /* measured err p50 0.5-0.85 M2 px (trail_search_proto)       */
-    t->measured_fix = q_q8 >= cfg->q_fix_q8;
-    if (t->measured_fix) t->last_fix_us = now_us;
     t->xr_q8 = x_q8;
     t->yr_q8 = y_q8;
-    t->xp_q8 = x_q8 + (int32_t)(((int64_t)vx_q8 * dt_us) / 1000000);
-    t->yp_q8 = y_q8 + (int32_t)(((int64_t)vy_q8 * dt_us) / 1000000);
+    t->x_q8  = x_q8 - (int32_t)(((int64_t)vx_q8 * tau_us) / 1000000);
+    t->y_q8  = y_q8 - (int32_t)(((int64_t)vy_q8 * tau_us) / 1000000);
+    t->xp_q8 = t->x_q8 + (int32_t)(((int64_t)vx_q8 * dt_us) / 1000000);
+    t->yp_q8 = t->y_q8 + (int32_t)(((int64_t)vy_q8 * dt_us) / 1000000);
+    t->state_t_us = now_us;
+    t->q_q8 = q_q8;
+    t->cep_q8 = (uint16_t)(1u << 8);
+    t->measured_fix = q_q8 >= 179u;
+    if (t->measured_fix) t->last_fix_us = now_us;
     t->age_ms = 0;
     if (t->state == TRK_HOLD && q_q8 >= cfg->q_lock_q8) t->state = TRK_CONFIRMED;
 }
@@ -137,22 +144,35 @@ void track_roi_center(const Track *t, int16_t *cx, int16_t *cy)
 /* ---- T037: decision-directed chip re-affirmation, run when a chip COMPLETES ----------------------- */
 static void lock_health_chip(Track *t, int64_t chip)
 {
-    const uint16_t E = t->extent;
     uint16_t b = (uint16_t)(((uint64_t)chip) % TRK_WIN);
-    uint16_t p, cpx;
-    int64_t apsum = 0;
-    int32_t centre, dev, absdev, floor_q;
+    int64_t tsum = 0;
+    uint32_t tcnt = 0;
+    int64_t cur, dev64;
+    int32_t dev, absdev, floor_q;
     int8_t predicted, observed;
+    int k;
 
     if (t->chip_phase == 0xFF || t->counts[b] == 0) return;   /* no phase yet, or an empty chip       */
 
-    /* THE TRACKED pixel (last measured peak), not the aperture centre: at sub-pixel straddle the
-     * centre pixel holds half-amplitude and the sign test dips for no real reason — measured live as
-     * lock_health 0.43..0.98 swings on a q=1.00 track. (Per-sample means; counts equal per pixel.)   */
-    cpx = t->peak_px < E * E ? t->peak_px : (uint16_t)((E / 2u) * E + E / 2u);
-    for (p = 0; p < E * E; p++) apsum += t->bins[p * TRK_WIN + b];
-    centre = t->bins[cpx * TRK_WIN + b] / t->counts[b];
-    dev = centre - (int32_t)(apsum / ((int64_t)E * E * t->counts[b]));
+    /* Compare the completed chip's aperture sum against its OWN recent temporal mean (<= 31 chips).
+     * Unlike a single peak pixel, apsum is immune to sub-pixel straddle, mid-tick target motion
+     * stepping off cpx between 20 Hz ticks, AND static textured background bias. */
+    for (k = 0; k < CORR_N; k++) {
+        int64_t cc = chip - k;
+        uint16_t bb;
+        if (cc < t->first_chip) break;
+        bb = (uint16_t)(((uint64_t)cc) % TRK_WIN);
+        if (t->counts[bb]) {
+            tsum += (int64_t)t->apsum[bb] / (int64_t)t->counts[bb];
+            tcnt++;
+        }
+    }
+    if (tcnt < 8u) return;
+    cur = (int64_t)t->apsum[b] / (int64_t)t->counts[b];
+    dev64 = cur - (tsum / (int64_t)tcnt);
+    if (dev64 > INT32_MAX / 2) dev64 = INT32_MAX / 2;
+    if (dev64 < INT32_MIN / 2) dev64 = INT32_MIN / 2;
+    dev = (int32_t)dev64;
     absdev = dev < 0 ? -dev : dev;
 
     /* Local noise floor: EWMA of |dev| — this is what makes the statistic field-position independent
@@ -272,16 +292,17 @@ int track_tick(Track *t, const BcnConfig *cfg, uint64_t now_us, uint32_t dt_us)
         goto lifecycle;
     }
     {
-        int8_t ta[CORR_N], tb[CORR_N];
-        corr_template(cfg->code_a_bits, ta);
-        corr_template(cfg->code_b_bits, tb);
-        corr_search(wsum, wcnt, K, ta, tb, &ap);
+        int8_t t_other[CORR_N];
+        corr_template(t->code_id == 0u ? cfg->code_b_bits : cfg->code_a_bits, t_other);
+        /* 048 CDMA-safe correlation: searches ONLY t->tmpl with gated SIC against t_other so
+         * shared-pixel Code A + Code B overlap never kills either track via winner-take-all. */
+        corr_search_cdma(wsum, wcnt, K, t->tmpl, t_other, 0xFFu, &ap);
     }
     t->last_corr = ap.corr;             /* see track.h — the promotion gate reads energy/level */
     t->last_energy = ap.energy;
     t->last_level = ap.level;
 
-    if (ap.code_id == t->code_id && ap.q_q8 >= cfg->q_drop_q8) {
+    if (ap.corr > 0 && ap.q_q8 >= cfg->q_drop_q8) {
         /* T036, the DPLL's phase half: adopt/track the absolute phase. A drift of ±1 chip between
          * ticks is the rate discriminator: EWMA it into chip_hz. */
         uint8_t phase_abs = (uint8_t)((((int64_t)ap.phase - c0) % CORR_N + CORR_N) % CORR_N);
@@ -301,7 +322,7 @@ int track_tick(Track *t, const BcnConfig *cfg, uint64_t now_us, uint32_t dt_us)
         t->q_q8 = ap.q_q8;
     } else {
         /* window does not carry this track's code at usable quality */
-        t->q_q8 = ap.code_id == t->code_id ? ap.q_q8 : (uint16_t)(ap.q_q8 / 4u);
+        t->q_q8 = ap.corr > 0 ? ap.q_q8 : (uint16_t)(ap.q_q8 / 4u);
         goto lifecycle;
     }
 
@@ -502,17 +523,12 @@ lifecycle:
      * promotion/demotion BETWEEN slots is the bank's job; the evidence bounds are per-track. */
     switch (t->state) {
     case TRK_CONFIRMED:
-        /* HOLD entry gates on q ALONE for now. lock_health is reported but does not yet demote: its
-         * per-chip sign test still dips on straddle even watching the peak pixel, and a q=1.00 track
-         * being sent to HOLD by a proxy statistic was the live failure loop of 2026-08-19 (HOLD ->
-         * widen -> bins reset -> re-affirmation window eaten -> dead at age 150 ms). Revisit when the
-         * estimator earns back its vote (spec §2.6 wants it driving this — earned, not assumed). */
         if (!t->measured_fix && t->q_q8 < cfg->q_drop_q8) {
             t->state = TRK_HOLD;
-            /* Entering HOLD at a fine scale is how a track dies BLIND: the aperture that lost the
-             * beacon is the last place to keep staring. Widen immediately — the spatial version of
-             * s7's unlocked fast-gear (and the cheap half of the guard's job). */
-            if (t->scale > 0u) set_scale(t, cfg, (uint8_t)(t->scale - 1u));
+            /* 048 T084: only widen on HOLD entry if localization uncertainty exceeds widen_cep_q8
+             * (a weak 100 m track with tight cep keeps its narrow aperture and extends K). */
+            if (t->scale > 0u && t->cep_q8 > cfg->track_widen_cep_q8)
+                set_scale(t, cfg, (uint8_t)(t->scale - 1u));
         }
         break;
     case TRK_HOLD:
@@ -536,17 +552,20 @@ lifecycle:
     if (t->ladder_dwell) t->ladder_dwell--;
     else if (t->measured_fix && (t->state == TRK_CONFIRMED || t->state == TRK_CANDIDATE)) {
         uint8_t want = t->scale;
-        /* Climb gate: strong, tight, AND SETTLED — the innovation must already be small relative to
-         * the finer plane's pixel, or the shrunken aperture will lose a still-converging loop (the
-         * f200-f250 death of 2026-08-19: promoted, climbed to fine at v-overshoot, gone in 3 ticks). */
         uint16_t finer_px_q8 = (uint16_t)((scale_factor((uint8_t)(t->scale + 1u)) << 8) / 2u);
         if (t->q_q8 >= cfg->q_lock_q8 && t->cep_q8 < (2u << 8) && t->scale < cfg->n_scales - 1u &&
             t->measured_fix && t->last_r_q8 < finer_px_q8)
             want = (uint8_t)(t->scale + 1u);   /* strong + tight + settled: climb toward fine         */
-        else if (t->q_q8 < cfg->q_drop_q8 && t->scale > 0u)
-            want = (uint8_t)(t->scale - 1u);   /* weak: widen                                         */
+        else if (track_should_widen(t, cfg))
+            want = (uint8_t)(t->scale - 1u);   /* 048 T084: widen only when cep > widen_cep_q8        */
         if (want != t->scale) set_scale(t, cfg, want);
     }
 
     return t->state != TRK_DEAD;
+}
+
+int track_should_widen(const Track *t, const BcnConfig *cfg)
+{
+    if (!t || !cfg || t->scale == 0u) return 0;
+    return t->cep_q8 > cfg->track_widen_cep_q8 ? 1 : 0;
 }

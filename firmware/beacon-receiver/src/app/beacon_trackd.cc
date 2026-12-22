@@ -13,7 +13,9 @@
 #include "frame.h"
 #include "src_replay.h"
 #include "emit_record.h"
+#include "sidecar_meta.h"
 #include "sink_record.h"
+#include "thermal_log.h"
 #if defined(BCN_HAVE_LIBCAMERA)
 #include "src_libcamera.h"
 #endif
@@ -112,7 +114,7 @@ static void emit_diag_line(const Engine *eng)
         const BankSlot *s = &b->slots[i];
         if (!s->used) continue;
         n += snprintf(buf + n, sizeof buf - (size_t)n,
-                      "%s{\"slot\":%u,\"code\":%u,\"role\":%u,\"state\":%u,\"corr\":%d,"
+                      "%s{\"slot\":%u,\"code\":%u,\"role\":%u,\"state\":%u,\"corr\":%lld,"
                       "\"energy\":%lld,\"level\":%lld,\"q\":%.3f,\"x\":%.2f,\"y\":%.2f,\"scale\":%u}",
                       first ? "" : ",", i, s->trk.code_id, s->role, s->trk.state,
                       (long long)s->trk.last_corr, (long long)s->trk.last_energy,
@@ -161,6 +163,7 @@ static void usage()
         "                     [--emit <sink>[,<sink>...]] [--record <path>] [--duration S]\n"
         "                     [--record-mode continuous|ring|burst]   (default: [record] mode in the ini)\n"
         "                     [--seed B:<x_m2>:<y_m2>]   (bench helper; acquisition normally seeds)\n"
+        "                     [--tripod lat,lon,alt,az,el] (optional tripod metadata for .meta.json)\n"
         "                     [--field-map]              (viewfinder for the scope; use with --emit json:-)\n"
         "                     [--preview]                (M2 plane as base64 for live_view.py; --emit json:-)\n"
         "                     [--diag]                   (per-slot corr/energy for T085 work; --emit json:-)\n"
@@ -172,6 +175,7 @@ int main(int argc, char **argv)
     const char *ini = nullptr, *source = "live", *emit_spec = "json:-", *record_path = nullptr;
     const char *record_mode = nullptr;   /* NULL = take [record] mode from the ini */
     const char *seed_spec = nullptr;
+    const char *tripod_spec = nullptr;
     bool field_map = false;
     bool preview = false;
     bool diag = false;
@@ -181,9 +185,13 @@ int main(int argc, char **argv)
     Engine *eng = nullptr;
     FrameSource *src = nullptr;
     BcnRecorder *rec = nullptr;
+    BcnThermalLog *tlog = nullptr;
+    BcnTripodMeta tripod;
+    bool meta_written = false;
     Ctx ctx;
     int rc = 0;
 
+    memset(&tripod, 0, sizeof tripod);
     for (int i = 1; i < argc; i++) {
         if      (!strcmp(argv[i], "--config")   && i + 1 < argc) ini = argv[++i];
         else if (!strcmp(argv[i], "--source")   && i + 1 < argc) source = argv[++i];
@@ -192,10 +200,17 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--record-mode") && i + 1 < argc) record_mode = argv[++i];
         else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration_s = atol(argv[++i]);
         else if (!strcmp(argv[i], "--seed")     && i + 1 < argc) seed_spec = argv[++i];
+        else if (!strcmp(argv[i], "--tripod")   && i + 1 < argc) tripod_spec = argv[++i];
         else if (!strcmp(argv[i], "--field-map"))                field_map = true;
         else if (!strcmp(argv[i], "--preview"))                  preview = true;
         else if (!strcmp(argv[i], "--diag"))                     diag = true;
         else { usage(); return 1; }
+    }
+    if (tripod_spec &&
+        sscanf(tripod_spec, "%lf,%lf,%lf,%lf,%lf",
+               &tripod.lat_deg, &tripod.lon_deg, &tripod.alt_m,
+               &tripod.rough_az_deg, &tripod.rough_el_deg) == 5) {
+        tripod.valid = 1;
     }
     if (!ini) { usage(); return 1; }
     if (bcn_config_load(ini, &cfg, err, sizeof err) != 0) {
@@ -253,10 +268,14 @@ int main(int argc, char **argv)
      * 80-frame islands 1.7 s apart -- 1.08 code words each, with gaps the container contract forbids
      * correlating across. That silently made the clip unable to measure reacquire or tracking through a
      * pan. A motion campaign wants `continuous`, and it should not depend on remembering to edit an ini. */
-    if (record_path &&
-        bcn_recorder_open(&rec, &cfg, record_mode, record_path, err, sizeof err) != 0) {
-        fprintf(stderr, "beacon_trackd: %s\n", err);
-        return 1;
+    if (record_path) {
+        if (bcn_recorder_open(&rec, &cfg, record_mode, record_path, err, sizeof err) != 0) {
+            fprintf(stderr, "beacon_trackd: %s\n", err);
+            return 1;
+        }
+        if (bcn_thermal_open(&tlog, record_path) != 0) {
+            fprintf(stderr, "beacon_trackd: warning: could not open thermal sidecar\n");
+        }
     }
 
     if (field_map) { engine_field_enable(eng, 1); ctx.eng = eng; ctx.field_map = true; }
@@ -284,7 +303,13 @@ int main(int argc, char **argv)
         st = src->next(src, &fv);
         if (st == FRAME_END) break;
         if (st == FRAME_ERROR) { rc = 3; break; }
-        if (t0 == 0) t0 = fv.t_us;
+        if (t0 == 0) {
+            t0 = fv.t_us;
+            if (record_path && !meta_written) {
+                bcn_sidecar_meta_write(record_path, &cfg, t0, &tripod);
+                meta_written = true;
+            }
+        }
         engine_frame(eng, &fv);
         if (rec && bcn_recorder_push(rec, &fv, err, sizeof err) != 0) {
             fprintf(stderr, "beacon_trackd: %s\n", err);
@@ -303,6 +328,7 @@ int main(int argc, char **argv)
     }
 
     src->close(src);
+    if (tlog) bcn_thermal_close(tlog);
     BcnRecorderStats rec_stats;
     memset(&rec_stats, 0, sizeof rec_stats);
     if (rec) {

@@ -25,10 +25,11 @@ static void write_ini(uint32_t burst_frames, uint32_t burst_every, const char *m
     FILE *f = fopen(INI, "w");
     if (!f) { perror("fopen ini"); exit(2); }
     fprintf(f,
-        "[camera]\nmode = %dx%d\nfps = 250\nexposure_min_us = 50\nexposure_max_us = 3000\n"
+        "[camera]\nsensor_mode = %dx%d\nmode = %dx%d\nfps = 250\nexposure_min_us = 50\nexposure_max_us = 3000\n"
         "gain_min_q8 = 256\ngain_max_q8 = 4096\n"
         "[code]\nn_chips = 31\nrate_track = 1\nchip_hz_nominal = 115.0\nchip_hz_candidates = 115.0,200.0\n"
         "code_a = 0000000100011011000011001110011\ncode_b = 0100011001100111100101001011110\n"
+        "code_mask = 3\nclock_holdover_ms = 60000\n"
         "[bank]\nmax_slots = 16\nscale_extents = 24,12,6\nalpha = 0.35\nbeta = 0.08\n"
         "q_lock = 0.55\nq_drop = 0.30\nq_fix = 0.75\nlock_health_lock = 0.60\nlock_health_drop = 0.35\n"
         "min_mod_depth = 0.0\n"
@@ -37,10 +38,12 @@ static void write_ini(uint32_t burst_frames, uint32_t burst_every, const char *m
         "integration_max_chips = 124\nroi_driven = 1\n"
         "[record]\nmode = %s\npath = %s\nring_seconds = 1\nburst_frames = %u\nburst_every = %u\n"
         "trigger = manual\n"
-        "[trail]\nenable = 1\ncrop_px = 96\nring_frames = 80\nvmax = 64.0\nvstep = 8.0\ncandidates = 5\n"
+        "[event]\ntile_cols = 16\ntile_rows = 10\ndelta_floor = 6\nfloor_mul_q8 = 512\nmax_events_per_frame = 64\n"
+        "[tbd]\nvmax_px_s = 110\nvstep_px_s = 4\nmax_cands = 32\nmin_trail_energy = 200\n"
+        "[track]\nwiden_cep_q8 = 512\n"
         "[sched]\nacquire_cost_us_per_pass = 12000\nacquire_passes_max = 2\n"
         "[sync]\nfiducial_enabled = 0\nfiducial_period_s = 10\nmsp_uart = /dev/null\nmsp_baud = 115200\n",
-        W, H, mode, OUT, burst_frames, burst_every);
+        W, H, W, H, mode, OUT, burst_frames, burst_every);
     fclose(f);
 }
 

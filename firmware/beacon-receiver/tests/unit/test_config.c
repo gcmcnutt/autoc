@@ -11,6 +11,7 @@
  * schema grows a key and this table does not, the "missing key is caught" test silently stops covering
  * it — so the count assertion at the bottom is load-bearing. */
 static const struct { const char *sec, *key, *val; } KEYS[] = {
+    {"camera", "sensor_mode",              "640x400"},
     {"camera", "mode",                     "640x400"},
     {"camera", "fps",                      "288"},
     {"camera", "exposure_min_us",          "50"},
@@ -23,6 +24,8 @@ static const struct { const char *sec, *key, *val; } KEYS[] = {
     {"code",   "chip_hz_candidates",       "110.0,115.0,120.0,200.0"},
     {"code",   "code_a",                   "0000000100011011000011001110011"},
     {"code",   "code_b",                   "0100011001100111100101001011110"},
+    {"code",   "code_mask",                "3"},
+    {"code",   "clock_holdover_ms",        "60000"},
     {"bank",   "max_slots",                "16"},
     {"bank",   "scale_extents",            "24,12,6"},
     {"bank",   "alpha",                    "0.35"},
@@ -46,12 +49,16 @@ static const struct { const char *sec, *key, *val; } KEYS[] = {
     {"record", "burst_frames",             "80"},
     {"record", "burst_every",              "500"},
     {"record", "trigger",                  "manual"},
-    {"trail",  "enable",                    "1"},
-    {"trail",  "crop_px",                   "96"},
-    {"trail",  "ring_frames",               "80"},
-    {"trail",  "vmax",                      "64.0"},
-    {"trail",  "vstep",                     "8.0"},
-    {"trail",  "candidates",                "5"},
+    {"event",  "tile_cols",                "16"},
+    {"event",  "tile_rows",                "10"},
+    {"event",  "delta_floor",              "6"},
+    {"event",  "floor_mul_q8",             "512"},
+    {"event",  "max_events_per_frame",     "64"},
+    {"tbd",    "vmax_px_s",                "110"},
+    {"tbd",    "vstep_px_s",               "4"},
+    {"tbd",    "max_cands",                "32"},
+    {"tbd",    "min_trail_energy",         "200"},
+    {"track",  "widen_cep_q8",             "512"},
     {"sched",  "acquire_cost_us_per_pass", "12000"},
     {"sched",  "acquire_passes_max",       "2"},
     {"sync",   "fiducial_enabled",         "0"},
@@ -143,6 +150,20 @@ int main(void)
     CHECK(bcn_config_load(TMP, &c, err, sizeof err) != 0, "roi_driven must be 0 or 1");
     CHECK_STR_HAS(err, "roi_driven");
 
+    /* 048 validation: code_mask in 1..3, widen_cep_q8 > 0, and real repo configs load cleanly. */
+    write_ini(TMP, -1, key_idx("code", "code_mask"), "0");
+    err[0] = '\0';
+    CHECK(bcn_config_load(TMP, &c, err, sizeof err) != 0, "code_mask = 0 must fail");
+    CHECK_STR_HAS(err, "code_mask");
+    write_ini(TMP, -1, key_idx("code", "code_mask"), "4");
+    err[0] = '\0';
+    CHECK(bcn_config_load(TMP, &c, err, sizeof err) != 0, "code_mask = 4 must fail");
+    CHECK_STR_HAS(err, "code_mask");
+    write_ini(TMP, -1, key_idx("track", "widen_cep_q8"), "0");
+    err[0] = '\0';
+    CHECK(bcn_config_load(TMP, &c, err, sizeof err) != 0, "widen_cep_q8 = 0 must fail");
+    CHECK_STR_HAS(err, "widen_cep_q8");
+
     /* config_hash is deterministic over the resolved config and changes when any value changes —
      * otherwise stamping it into every artifact (spec §16.2) proves nothing. */
     {
@@ -152,7 +173,7 @@ int main(void)
         CHECK((bcn_config_load(TMP, &b, err, sizeof err)) == 0, "reload b: %s", err);
         CHECK_EQ_U(a.config_hash, b.config_hash);
         CHECK(a.config_hash != 0, "config_hash must not be zero");
-        write_ini(TMP, -1, 1, "250");    /* camera.fps 288 -> 250 */
+        write_ini(TMP, -1, key_idx("camera", "fps"), "250");
         CHECK((bcn_config_load(TMP, &b, err, sizeof err)) == 0, "reload changed: %s", err);
         CHECK(a.config_hash != b.config_hash, "config_hash must change when a value changes");
     }

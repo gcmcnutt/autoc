@@ -169,6 +169,11 @@ void bank_tick(Bank *b, const BcnConfig *cfg)
             s->trk.vx_q8 = g->vx_q8;
             s->trk.vy_q8 = g->vy_q8;
             s->trk.cep_q8 = g->cep_q8;
+            /* 048 fix: refresh last_fix_us from guard so rescued precision doesn't expire immediately */
+            if (g->last_fix_us > s->trk.last_fix_us) {
+                s->trk.last_fix_us = g->last_fix_us;
+                s->trk.age_ms = g->age_ms;
+            }
         }
     }
 

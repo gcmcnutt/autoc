@@ -1,0 +1,19 @@
+{
+  "format_version": 1,
+  "bcnr_file": "bench_048_soak.bcnr",
+  "build_id": "ffa7f31553bcfdbb",
+  "config_hash": "2c140f8d93b58c95",
+  "sensor_mode": "640x400",
+  "output_mode": "320x200",
+  "start_wall_utc_ms": 1797980901688,
+  "ntp_synced": true,
+  "start_sensor_t_us": 156899612985,
+  "tripod": {
+    "lat_deg": 37.386100,
+    "lon_deg": -122.083900,
+    "alt_m": 32.00,
+    "rough_az_deg": 180.00,
+    "rough_el_deg": 35.00
+  },
+  "offline_fit": null
+}

@@ -126,9 +126,13 @@ void lc_close(FrameSource *self)
 
 extern "C" int bcn_libcamera_open(FrameSource **out, const BcnConfig *cfg, char *err, size_t err_len)
 {
-    unsigned w = 0, h = 0;
+    unsigned w = 0, h = 0, sw = 0, sh = 0;
     if (sscanf(cfg->camera_mode, "%ux%u", &w, &h) != 2) {
         snprintf(err, err_len, "libcamera: [camera] mode \"%s\" is not WxH", cfg->camera_mode);
+        return -1;
+    }
+    if (sscanf(cfg->sensor_mode, "%ux%u", &sw, &sh) != 2) {
+        snprintf(err, err_len, "libcamera: [camera] sensor_mode \"%s\" is not WxH", cfg->sensor_mode);
         return -1;
     }
 
@@ -181,7 +185,9 @@ extern "C" int bcn_libcamera_open(FrameSource **out, const BcnConfig *cfg, char 
                            * 309 fps, and the A76+ISP path has no per-frame copy deficit to absorb. */
     if (!getenv("BCN_NO_SENSCFG")) {   /* bisection flag, pisp bring-up */
         SensorConfiguration sens;
-        sens.outputSize = Size(w, h);
+        /* 048 FR-007: sensor_mode (e.g. 640x400) is decoupled from ISP output mode (320x200),
+         * letting PiSP hardware downscale 640x400 -> 320x200 at 287.85 fps with 0 drops. */
+        sens.outputSize = Size(sw, sh);
         sens.bitDepth = 8;
         c->config->sensorConfig = sens;
     }

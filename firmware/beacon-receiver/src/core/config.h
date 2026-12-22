@@ -30,7 +30,8 @@ extern "C" {
 
 typedef struct {
     /* ---- [camera] */
-    char     camera_mode[16];        /* "640x400" | "640x200"                                          */
+    char     sensor_mode[16];        /* 048: OV9281 sensor register mode ("640x400" | "640x200")       */
+    char     camera_mode[16];        /* ISP output / FrameView mode ("320x200" | "640x400" | "640x200")*/
     uint32_t fps;
     uint32_t exposure_min_us, exposure_max_us;
     uint16_t gain_min_q8, gain_max_q8;
@@ -45,6 +46,8 @@ typedef struct {
     uint8_t  rate_track;
     uint32_t code_a_bits;            /* chip 0 in bit (n_chips-1), MSB-first — matches gold_codes.h     */
     uint32_t code_b_bits;
+    uint8_t  code_mask;              /* 048: bitmask 1=A, 2=B, 3=A+B (required, 1..3)                  */
+    uint32_t clock_holdover_ms;      /* 048: GlobalClock max blind holdover before UNSYNCED (ms)       */
 
     /* ---- [bank] */
     uint8_t  max_slots;              /* <= BCN_MAX_TRACKS                                              */
@@ -78,13 +81,21 @@ typedef struct {
     uint32_t burst_frames, burst_every;
     char     record_trigger[16];     /* manual | gpio                                                  */
 
-    /* ---- [trail] — the velocity-hypothesis trail search (results/stage1-chip-rate-and-q.md) */
-    uint8_t  trail_enable;
-    uint16_t trail_crop_px;          /* native px per side, <= TRAIL_CROP_MAX                          */
-    uint16_t trail_ring_frames;      /* <= TRAIL_RING_MAX; one code word (~74) with margin             */
-    uint16_t trail_vmax_q8;          /* velocity grid extent, M2 px/s q8                               */
-    uint16_t trail_vstep_q8;         /* grid step; 8 M2 px/s keeps trail error inside the box per word */
-    uint8_t  trail_cands;            /* nominated candidates per search                                */
+    /* ---- [event] — 048 every-frame 320x200 differential event front end */
+    uint8_t  event_tile_cols;        /* local noise-floor grid columns (e.g. 16)                       */
+    uint8_t  event_tile_rows;        /* local noise-floor grid rows (e.g. 10)                          */
+    uint16_t event_delta_floor;      /* min absolute frame-to-frame delta (ADU)                        */
+    uint16_t event_floor_mul_q8;     /* local tile noise-floor multiplier (q8, e.g. 512 = 2.0x)        */
+    uint16_t event_max_per_frame;    /* max sparse events kept per frame (<= 256)                      */
+
+    /* ---- [tbd] — 048 event-seeded dual-code Beam-TBD */
+    uint16_t tbd_vmax_px_s;          /* velocity-cone search bound (M2 px/s)                           */
+    uint16_t tbd_vstep_px_s;         /* velocity-cone step (M2 px/s, > 0)                              */
+    uint16_t tbd_max_cands;          /* candidate budget per tick per unacquired code                  */
+    uint32_t tbd_min_trail_energy;   /* min along-trail differential energy guard                      */
+
+    /* ---- [track] — 048 T084 weak-but-located scale-ladder guard */
+    uint16_t track_widen_cep_q8;     /* widen aperture only when cep_q8 exceeds this (q8 M2 px)        */
 
     /* ---- [sched] — the cost model R3's replay virtualisation replays against */
     uint32_t acquire_cost_us_per_pass;

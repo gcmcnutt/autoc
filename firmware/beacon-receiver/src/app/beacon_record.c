@@ -10,8 +10,10 @@
 #include <time.h>
 #include "config.h"
 #include "frame.h"
+#include "sidecar_meta.h"
 #include "sink_record.h"
 #include "src_libcamera.h"
+#include "thermal_log.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -58,6 +60,7 @@ static void usage(void)
         "usage: beacon_record --config <ini> [--mode continuous|ring|burst] [--out <path>]\n"
         "                     [--ring-seconds N] [--burst-frames N --burst-every M]\n"
         "                     [--duration S] [--trigger manual|gpio]\n"
+        "                     [--tripod lat,lon,alt,az,el]\n"
         "  SIGUSR1 = dump the ring now (ring mode). SIGINT/SIGTERM = finish cleanly.\n");
 }
 
@@ -115,13 +118,16 @@ static double bench_read_ms(const uint8_t *base, size_t bytes, int nthreads, uin
 
 int main(int argc, char **argv)
 {
-    const char *ini = NULL, *mode = NULL, *out_path = NULL, *trigger = NULL;
+    const char *ini = NULL, *mode = NULL, *out_path = NULL, *trigger = NULL, *tripod_spec = NULL;
     long duration_s = 0;
     int read_bench = 0;          /* --read-bench N: WC full-frame read timing, N threads */
     long ring_seconds = -1, burst_frames = -1, burst_every = -1;
     char err[BCN_ERR_MAX];
     BcnConfig cfg;
     BcnRecorder *rec = NULL;
+    BcnThermalLog *tlog = NULL;
+    BcnTripodMeta tripod;
+    int meta_written = 0;
     FrameSource *src = NULL;
     int i, rc;
     uint64_t t0_us = 0, last_report_us = 0;
@@ -129,6 +135,7 @@ int main(int argc, char **argv)
     int have_prev = 0;
     uint64_t gaps = 0;
 
+    memset(&tripod, 0, sizeof tripod);
     for (i = 1; i < argc; i++) {
         if      (!strcmp(argv[i], "--config")       && i + 1 < argc) ini = argv[++i];
         else if (!strcmp(argv[i], "--mode")         && i + 1 < argc) mode = argv[++i];
@@ -139,7 +146,14 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ring-seconds") && i + 1 < argc) ring_seconds = atol(argv[++i]);
         else if (!strcmp(argv[i], "--burst-frames") && i + 1 < argc) burst_frames = atol(argv[++i]);
         else if (!strcmp(argv[i], "--burst-every")  && i + 1 < argc) burst_every = atol(argv[++i]);
+        else if (!strcmp(argv[i], "--tripod")       && i + 1 < argc) tripod_spec = argv[++i];
         else { usage(); return 1; }
+    }
+    if (tripod_spec &&
+        sscanf(tripod_spec, "%lf,%lf,%lf,%lf,%lf",
+               &tripod.lat_deg, &tripod.lon_deg, &tripod.alt_m,
+               &tripod.rough_az_deg, &tripod.rough_el_deg) == 5) {
+        tripod.valid = 1;
     }
     if (!ini) { usage(); return 1; }
 
@@ -173,8 +187,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "beacon_record: %s\n", err);
         return 1;
     }
+    if (bcn_thermal_open(&tlog, cfg.record_path) != 0) {
+        fprintf(stderr, "beacon_record: warning: could not open thermal sidecar\n");
+    }
     if (bcn_libcamera_open(&src, &cfg, err, sizeof err) != 0) {
         fprintf(stderr, "beacon_record: %s\n", err);
+        bcn_thermal_close(tlog);
         bcn_recorder_close(rec, err, sizeof err);
         return 3;
     }
@@ -236,7 +254,14 @@ int main(int argc, char **argv)
         if (have_prev && fv.seq != prev_seq + 1u) gaps++;
         prev_seq = fv.seq; have_prev = 1;
 
-        if (t0_us == 0) { t0_us = fv.t_us; last_report_us = fv.t_us; }
+        if (t0_us == 0) {
+            t0_us = fv.t_us;
+            last_report_us = fv.t_us;
+            if (!meta_written) {
+                bcn_sidecar_meta_write(cfg.record_path, &cfg, t0_us, &tripod);
+                meta_written = 1;
+            }
+        }
         if (bcn_recorder_push(rec, &fv, err, sizeof err) != 0) {
             fprintf(stderr, "beacon_record: %s\n", err);
             rc = 3; break;
@@ -256,6 +281,7 @@ int main(int argc, char **argv)
 
     }
     src->close(src);
+    bcn_thermal_close(tlog);
     {
         BcnRecorderStats s;
         bcn_recorder_stats(rec, &s);

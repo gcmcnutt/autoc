@@ -17,9 +17,10 @@ add_library(beacon_core STATIC
   src/core/bank.c
   src/core/agc.c
   src/core/sched.c
+  src/core/clock.c
+  src/core/event_diff.c
+  src/core/tbd.c
   src/core/engine.c
-  src/core/acquire.c
-  src/core/trail.c
 )
 set_target_properties(beacon_core PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(beacon_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/core)
@@ -45,6 +46,8 @@ add_library(beacon_io STATIC
   src/io/src_replay.c
   src/io/emit_record.c
   src/io/emit_json.c
+  src/io/sidecar_meta.c
+  src/io/thermal_log.c
 )
 set_target_properties(beacon_io PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(beacon_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/io)
@@ -84,7 +87,10 @@ set(BR_TESTS
   unit/test_kernels
   unit/test_corr
   unit/test_bank
+  unit/test_clock_tbd
+  unit/test_acquire
   equivalence/test_kernels_neon
+  equivalence/test_event_neon
   golden/test_record_vectors
   golden/test_replay_parity
 )

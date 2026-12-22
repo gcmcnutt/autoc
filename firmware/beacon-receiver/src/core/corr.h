@@ -51,6 +51,16 @@ void corr_search(const int32_t *bins, const uint8_t *counts, uint16_t W,
 void corr_track(const int32_t *bins, const uint8_t *counts, uint16_t W,
                 const int8_t tmpl[CORR_N], uint8_t phase, CorrResult *out);
 
+/* 048 CDMA-safe single-code correlator with gated Successive Interference Cancellation (SIC).
+ * Searches ONLY `tmpl_want` (over `known_phase` if < CORR_N, else 0..30) so an overlapping equal-or-
+ * brighter orthogonal wingtip beacon never kills this track in winner-take-all identity selection.
+ * If `tmpl_other` is non-NULL and carries strong positive correlation (>= 25% of window energy), its
+ * orthogonal projection is subtracted before computing q_q8, restoring shared-pixel CDMA q from ~0.50
+ * to ~0.95 while leaving single-code clips and clutter false-alarm floors unchanged. */
+void corr_search_cdma(const int32_t *bins, const uint8_t *counts, uint16_t W,
+                      const int8_t tmpl_want[CORR_N], const int8_t tmpl_other[CORR_N],
+                      uint8_t known_phase, CorrResult *out);
+
 #ifdef __cplusplus
 }
 #endif

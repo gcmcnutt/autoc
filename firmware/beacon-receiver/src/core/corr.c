@@ -134,3 +134,75 @@ void corr_track(const int32_t *bins, const uint8_t *counts, uint16_t W,
     out->phase = phase;
     out->code_id = 0xFF;   /* track does not decide identity */
 }
+
+void corr_search_cdma(const int32_t *bins, const uint8_t *counts, uint16_t W,
+                      const int8_t tmpl_want[CORR_N], const int8_t tmpl_other[CORR_N],
+                      uint8_t known_phase, CorrResult *out)
+{
+    int64_t dev[MAX_W];
+    int64_t clean[MAX_W];
+    int64_t energy = 1, level = 0;
+    int64_t best_corr = 0, best_energy = 1;
+    uint16_t best_q = 0u;
+    uint8_t best_ph = 0u;
+    uint8_t ph_start, ph_end, ph;
+    uint16_t present = 0u, k;
+
+    if (W > MAX_W) W = MAX_W;
+    devs(bins, counts, W, dev, &energy, &level);
+    for (k = 0; k < W; k++) if (counts[k]) present++;
+
+    if (known_phase < CORR_N) {
+        ph_start = known_phase;
+        ph_end   = (uint8_t)(known_phase + 1u);
+    } else {
+        ph_start = 0u;
+        ph_end   = CORR_N;
+    }
+
+    for (ph = ph_start; ph < ph_end; ph++) {
+        int64_t c_other = 0;
+        int64_t c_want;
+        int64_t e_use = energy;
+        uint16_t q;
+
+        if (tmpl_other && present >= 16u) {
+            c_other = mac_phase(dev, W, tmpl_other, ph);
+        }
+        /* Gated SIC: cancel positive orthogonal wingtip ONLY when it genuinely contributes >= 25%
+         * of window L1 energy — leaves single-beacon pend4 & pure clutter untouched! */
+        if (tmpl_other && c_other > 0 && (c_other * 4) >= energy && present >= 16u) {
+            int64_t amp = c_other / (int64_t)present;
+            uint8_t ci = ph;
+            int64_t e_clean = 0;
+            for (k = 0; k < W; k++) {
+                if (counts[k]) {
+                    int64_t v = dev[k] - (tmpl_other[ci] > 0 ? amp : -amp);
+                    clean[k] = v;
+                    e_clean += v < 0 ? -v : v;
+                } else {
+                    clean[k] = 0;
+                }
+                ci = (uint8_t)(ci + 1u == CORR_N ? 0u : ci + 1u);
+            }
+            e_use = e_clean | 1;
+            c_want = mac_phase(clean, W, tmpl_want, ph);
+        } else {
+            c_want = mac_phase(dev, W, tmpl_want, ph);
+        }
+
+        q = c_want > 0 ? quality_q8(c_want, e_use) : 0u;
+        if (q > best_q || (q == best_q && c_want > best_corr)) {
+            best_q      = q;
+            best_corr   = c_want;
+            best_energy = e_use;
+            best_ph     = ph;
+        }
+    }
+    out->corr    = best_corr;
+    out->energy  = best_energy;
+    out->level   = level;
+    out->q_q8    = best_q;
+    out->phase   = best_ph;
+    out->code_id = 0xFF;
+}
