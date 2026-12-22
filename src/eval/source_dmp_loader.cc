@@ -53,24 +53,52 @@ std::string readLocalInflatedBytes(const std::string& path) {
     return raw;
 }
 
-// Read raw inflated bytes from either a local file or S3 (via cache-through s3GetDmpBlob).
-std::string readSourceBlob(const std::string& path_or_key, std::string& originDesc) {
+// Read raw file bytes (WITHOUT inflating) and return both raw bytes and inflated bytes.
+std::string readSourceRawAndInflated(const std::string& path_or_key,
+                                     std::string& outRawBytes,
+                                     std::string& originDesc) {
     if (std::filesystem::exists(path_or_key)) {
         originDesc = "local file " + path_or_key;
-        return readLocalInflatedBytes(path_or_key);
+        std::ifstream in(path_or_key, std::ios::binary);
+        if (!in.is_open()) {
+            throw std::runtime_error(
+                "loadSourceDmp: could not open local file: " + path_or_key);
+        }
+        std::ostringstream oss;
+        oss << in.rdbuf();
+        outRawBytes = oss.str();
+        if (autoc::isZstdMagic(outRawBytes) || autoc::isZstdKey(path_or_key)) {
+            return autoc::zstdDecompress(outRawBytes);
+        }
+        return outRawBytes;
     }
     auto s3_client = ConfigManager::getS3Client();
     if (!s3_client) {
         throw std::runtime_error(
             "loadSourceDmp: file not found locally and no S3 client available: " + path_or_key);
     }
-    const std::string bucket = ConfigManager::getConfig().trackerSourceBucket;
-    originDesc = "s3://" + bucket + "/" + path_or_key;
-    std::string body = autoc::s3GetDmpBlob(*s3_client, bucket, path_or_key);
-    if (autoc::isZstdMagic(body)) {
-        body = autoc::zstdDecompress(body);
+    std::string bucket = ConfigManager::getConfig().trackerSourceBucket;
+    std::string s3_key = path_or_key;
+    if (path_or_key.rfind("s3://", 0) == 0) {
+        const std::string rest = path_or_key.substr(5);
+        const size_t slash = rest.find('/');
+        if (slash != std::string::npos) {
+            bucket = rest.substr(0, slash);
+            s3_key = rest.substr(slash + 1);
+        }
     }
-    return body;
+    originDesc = "s3://" + bucket + "/" + s3_key;
+    outRawBytes = autoc::s3GetDmpBlob(*s3_client, bucket, s3_key);
+    if (autoc::isZstdMagic(outRawBytes)) {
+        return autoc::zstdDecompress(outRawBytes);
+    }
+    return outRawBytes;
+}
+
+// Read raw inflated bytes from either a local file or S3 (via cache-through s3GetDmpBlob).
+std::string readSourceBlob(const std::string& path_or_key, std::string& originDesc) {
+    std::string rawUnused;
+    return readSourceRawAndInflated(path_or_key, rawUnused, originDesc);
 }
 
 // Local-file load path — used for offline-deterministic test fixtures
@@ -248,15 +276,18 @@ EvalResults loadEvalResultsDmp(const std::string& path_or_key,
                : loadFromS3(path_or_key, bucketOverride);
 }
 
-std::vector<SourceScenarioTrajectory> loadSourceDmp(
-    const std::string& path_or_key) {
+std::vector<SourceScenarioTrajectory> loadSourceDmpWithRawBytes(
+    const std::string& path_or_key,
+    std::string& outRawBytes,
+    std::string& outSourceRunKey) {
     std::string originDesc;
-    const std::string blob = readSourceBlob(path_or_key, originDesc);
+    const std::string blob = readSourceRawAndInflated(path_or_key, outRawBytes, originDesc);
 
     // 046 FR-005a — topology-independent SourceTrajectoryLibrary (.srctraj[.zst]).
     if (isSourceTrajectoryLibraryBlob(blob)) {
         try {
             SourceTrajectoryLibrary lib = deserializeSourceTrajectoryLibrary(blob);
+            outSourceRunKey = lib.sourceRunKey.empty() ? path_or_key : lib.sourceRunKey;
             return lib.trajectories;
         } catch (const std::exception& e) {
             throw std::runtime_error(
@@ -269,6 +300,7 @@ std::vector<SourceScenarioTrajectory> loadSourceDmp(
     try {
         std::istringstream iss(blob, std::ios::binary);
         EvalResults source = readEvalResultsFromStream(iss);
+        outSourceRunKey = path_or_key;
         return extractSourceTrajectoryLibrary(source, path_or_key).trajectories;
     } catch (const std::exception& e) {
         throw std::runtime_error(
@@ -276,6 +308,13 @@ std::vector<SourceScenarioTrajectory> loadSourceDmp(
             "\n  (Constitution V: if this M1 dmp uses a prior NN input layout, export it"
             " to a topology-independent .srctraj.zst library with extract-source-traj.)");
     }
+}
+
+std::vector<SourceScenarioTrajectory> loadSourceDmp(
+    const std::string& path_or_key) {
+    std::string rawUnused;
+    std::string keyUnused;
+    return loadSourceDmpWithRawBytes(path_or_key, rawUnused, keyUnused);
 }
 
 std::vector<SourceScenarioTrajectory> filterCrashedSourceScenarios(

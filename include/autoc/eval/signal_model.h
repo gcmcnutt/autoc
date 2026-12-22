@@ -62,7 +62,9 @@
 //    between them is assumed linear-in-dB.
 
 #include <cstdint>
+#ifndef ARDUINO
 #include <string>
+#endif
 
 #include "autoc/types.h"
 
@@ -104,8 +106,10 @@ struct SignalLayerConfig {
 };
 
 SignalLayerConfig hb1DefaultSignalLayers();
+#ifndef ARDUINO
 bool parseTrackerSignalMode(const std::string& text, TrackerSignalMode& out);
 bool parseSignalHoldMode(const std::string& text, SignalHoldMode& out);
+#endif
 const char* trackerSignalModeName(TrackerSignalMode mode);
 const char* signalHoldModeName(SignalHoldMode mode);
 
