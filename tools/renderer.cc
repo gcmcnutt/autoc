@@ -149,6 +149,9 @@ struct SpanData {
   std::vector<unsigned long> rabbitTimesMs;  // Rabbit timestamps in ms, relative to span start
   std::vector<vec3> directRabbitPoints;  // Direct rabbit / virtual target position (virtual NED + SIM_INITIAL_ALTITUDE)
   std::vector<quat> targetQuats;         // 047 v9: virtual target body->world quaternion (M2)
+  std::vector<CameraViewSample> cameraViews;  // 047 v9: synthesized per-tick camera view (M2, 1:1 with rabbitTimesMs)
+  std::vector<quat> chaseQuats;          // 047 v9: chase body->world quaternion per tick (M2, 1:1 with cameraViews)
+  std::vector<bool> virtualHullContacts; // 047 v9: status_flags bit 25 per tick (M2)
   size_t startStateIdx;
   size_t endStateIdx;
   int pathIndex;  // Path index from Nav State (0-5), -1 if not set
@@ -167,6 +170,7 @@ std::vector<size_t> navStateLineToStateIndex;  // Map Nav State line number to a
 // 039 T032: true when -x was given a binary flight log (flight_log_format.h)
 // instead of the legacy text log; span extraction uses explicit records.
 bool xiaoBinaryLog = false;
+bool xiaoIsM2Log = false;  // 047: true when binary -x log carries M2 70-input layout
 
 // Forward declarations
 bool parseXiaoData(const std::string& xiaoLogPath);
@@ -2310,6 +2314,7 @@ int main(int argc, char** argv) {
   };
 
   std::string configFile = "autoc.ini";
+  bool configExplicitlyProvided = false;
   int option_index = 0;
   int c;
 
@@ -2323,6 +2328,7 @@ int main(int argc, char** argv) {
         break;
       case 'i':
         configFile = optarg;
+        configExplicitlyProvided = true;
         break;
       case kOptAllowS3Fetch:
         autoc::setDmpCacheAllowS3Fetch(true);
@@ -2384,6 +2390,28 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load xiao log data" << std::endl;
         return EXIT_FAILURE;
       }
+      if (xiaoIsM2Log) {
+        const auto& cfg = ConfigManager::getConfig();
+        if (!configExplicitlyProvided || cfg.mode != "tracker") {
+          std::cerr << "ERROR: M2 binary flight log '" << xiaoLogFile
+                    << "' requires an explicit tracker config (-i <tracker.ini> with Mode = tracker)\n"
+                    << "       so camera intrinsics, circular FOV vignette, mount offset, and airframe\n"
+                    << "       obstruction match the flight firmware (got '" << configFile
+                    << "', Mode=" << cfg.mode << ").\n"
+                    << "       Example: " << argv[0] << " -i autoc-tracker.ini -x " << xiaoLogFile
+                    << std::endl;
+          return EXIT_FAILURE;
+        }
+        renderer.isTrackerMode_ = true;
+        std::cout << "[RENDERER] M2 xiao flight mode: camera "
+                  << cfg.cameraPixelsH << "x" << cfg.cameraPixelsV
+                  << " @ " << cfg.cameraDegPerPixel << " deg/px"
+                  << " (FOV " << (cfg.cameraPixelsH * cfg.cameraDegPerPixel)
+                  << "x" << (cfg.cameraPixelsV * cfg.cameraDegPerPixel)
+                  << " deg, maxHalf=" << cfg.cameraMaxHalfAngleDeg
+                  << " deg, obstruction=" << cfg.airframeObstructionEnabled
+                  << ") from " << configFile << std::endl;
+      }
       if (!blackboxAircraftStates.empty()) {
         std::cout << "Xiao log data loaded: " << blackboxAircraftStates.size() << " states" << std::endl;
         renderer.inXiaoMode = true;
@@ -2424,6 +2452,10 @@ int main(int argc, char** argv) {
       std::cout << "  Home / End   Jump to start / end" << std::endl;
       std::cout << "  F            Rapid-finish" << std::endl;
       std::cout << "  f            Focus mode" << std::endl;
+      if (renderer.isTrackerMode_) {
+        std::cout << "  d            Toggle tracker detail overlays (3D FOV dome + wingtip beacons)" << std::endl;
+        std::cout << "  [ / ]        Previous / next perception or hull-contact event" << std::endl;
+      }
       std::cout << "  q            Quit" << std::endl;
 
       // Start the interactor
@@ -3102,6 +3134,7 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
   uint16_t numInputs = 0;
   uint16_t numOutputs = 0;
   bool isM2Log = false;
+  xiaoIsM2Log = false;
   std::vector<float> scales;
   int posBase = 0;
   int velBase = 0;
@@ -3180,6 +3213,7 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
                   << " sig=0x" << std::hex << laySig << std::dec << ")" << std::endl;
         return false;
       }
+      xiaoIsM2Log = isM2Log;
 
       const int numScaled = static_cast<int>(numInputs) + static_cast<int>(numOutputs) + 10;
       const size_t namesOff = pos + kPrefixBytes;
@@ -3322,7 +3356,11 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
       uint16_t rcSent[3] = {1500, 1500, 1500};
       readLE(p, rcSent, 6); p += 6;
       p += 3;  // state_valid + step_score
-      if (fmtVer >= 7) p += 8;  // inav_timestamp_us + status_flags
+      uint32_t tickStatusFlags = 0;
+      if (fmtVer >= 7) {
+        p += 4;  // inav_timestamp_us
+        readLE(p, &tickStatusFlags, 4); p += 4;
+      }
 
       quat targetQuat(1.0f, 0.0f, 0.0f, 0.0f);
       if (fmtVer >= 9) {
@@ -3365,6 +3403,40 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
           TimestampedVec tv(world, (unsigned long)(tickTimestampMs - spanStartTimeMs) * 1000UL);
           currentSpanData.vecs.push_back(tv);
           allVecPoints.push_back(tv);
+
+          // Synthesize per-tick CameraViewSample from logged NN beacon inputs +
+          // active tracker camera config (xiaoblesense_m2_sim runs PERFECT mode
+          // with identity mount_orientation_body).
+          CameraViewSample cv{};
+          const auto& cfg = ConfigManager::getConfig();
+          const vec3 mountOffset(static_cast<scalar>(cfg.cameraMountOffsetX),
+                                 static_cast<scalar>(cfg.cameraMountOffsetY),
+                                 static_cast<scalar>(cfg.cameraMountOffsetZ));
+          vec3 chasePosShifted = virtualPosition;
+          chasePosShifted[2] += SIM_INITIAL_ALTITUDE;
+          cv.camera_pose_world_pos = chasePosShifted + earthToBody * mountOffset;
+          cv.camera_pose_world_orient = earthToBody;
+          cv.camera_fov_h_deg = static_cast<float>(cfg.cameraPixelsH * cfg.cameraDegPerPixel);
+          cv.camera_fov_v_deg = static_cast<float>(cfg.cameraPixelsV * cfg.cameraDegPerPixel);
+
+          cv.beacon_left.bearing_x_rad = in[static_cast<int>(TrackerInput::BEACON_L_X_NOW)];
+          cv.beacon_left.bearing_y_rad = in[static_cast<int>(TrackerInput::BEACON_L_Y_NOW)];
+          cv.beacon_left.cep = in[static_cast<int>(TrackerInput::BEACON_L_CEP_NOW)];
+          cv.beacon_left.lock_state =
+              (cv.beacon_left.cep < autoc::eval::kCepSentinelThreshold) ? 2 : 0;
+          cv.beacon_left.raw_margin = 0.0f;
+
+          cv.beacon_right.bearing_x_rad = in[static_cast<int>(TrackerInput::BEACON_R_X_NOW)];
+          cv.beacon_right.bearing_y_rad = in[static_cast<int>(TrackerInput::BEACON_R_Y_NOW)];
+          cv.beacon_right.cep = in[static_cast<int>(TrackerInput::BEACON_R_CEP_NOW)];
+          cv.beacon_right.lock_state =
+              (cv.beacon_right.cep < autoc::eval::kCepSentinelThreshold) ? 2 : 0;
+          cv.beacon_right.raw_margin = 0.0f;
+
+          currentSpanData.cameraViews.push_back(cv);
+          currentSpanData.chaseQuats.push_back(earthToBody);
+          currentSpanData.virtualHullContacts.push_back(
+              (tickStatusFlags & kStatusVirtualHullContact) != 0);
         } else {
           scalar tx = in[static_cast<int>(PathgenInput::TARGET_X_NOW)];
           scalar ty = in[static_cast<int>(PathgenInput::TARGET_Y_NOW)];
@@ -4170,62 +4242,98 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
     hideAll();
     return;
   }
-  if (arenaIndex < 0 ||
-      arenaIndex >= static_cast<int>(camsByScenario.size())) {
-    hideAll();
-    return;
-  }
-  const auto& camList = camsByScenario[arenaIndex];
-  if (camList.empty()) {
-    hideAll();
-    return;
-  }
 
-  // Find the current tick from the state timestamps, then convert to a CAMERA
-  // index.
-  //
-  // ⚠️ 041 T024 — THIS CONVERSION WAS MISSING, and single-stepping is where it
-  // shows. The old comment here claimed "cameraViewList is index-parallel per
-  // M8b contract"; the mountQ block further down says in detail why that is
-  // false — `statesByScenario` carries the pre-loop initial state at slot 0, so
-  //
-  //     cams[j]  <->  states[j + 1]
-  //
-  // The loop below picks a STATE index, and the result was then used directly
-  // to index `camList`. That displayed the camera view from ONE TICK LATER than
-  // the aircraft state being drawn beside it: step forward a frame and the HUD
-  // moved before the aircraft did. Harmless in continuous playback at 20 Hz,
-  // plainly visible when stepping tick by tick.
-  //
-  // mountQ's `stateIdx = camIdx + 1` below is unchanged and stays correct: it
-  // wants the state matching the camera it is drawing, which is exactly the
-  // relationship above.
-  //
-  // ⚠️ VERIFIED BY EYE ONLY. Every display surface — this HUD, the tape
-  // geometry, the stopwatch tick readout (a THIRD, independent derivation:
-  // currentTime / tickSec), the controls and the streak overlay — resolves its
-  // own index from `currentTime` separately, so there is no single answer to
-  // "which tick is on screen" to be right or wrong against. Making that
-  // analytic is filed in specs/BACKLOG.md ("Make 'is every renderer surface on
-  // the same tick?' ANALYTIC instead of visual").
-  size_t stateIdx = 0;
-  if (arenaIndex < static_cast<int>(statesByScenario.size())) {
-    const auto& states = statesByScenario[arenaIndex];
-    for (size_t i = 0; i < states.size(); ++i) {
-      gp_scalar t = static_cast<gp_scalar>(states[i].getSimTimeMsec()) /
-                    static_cast<gp_scalar>(1000.0f);
-      if (t > currentTime) break;
-      stateIdx = i;
+  const CameraViewSample* camPtr = nullptr;
+  size_t camIdx = 0;
+  bool isXiaoM2Panel = false;
+  int panelCacheKey = arenaIndex;
+  gp_quat xiaoChaseQuat = gp_quat::Identity();
+
+  if (inXiaoOnlyMode) {
+    if (showingFullFlight ||
+        currentTestIndex < 0 ||
+        currentTestIndex >= static_cast<int>(xiaoSpanData.size())) {
+      hideAll();
+      return;
     }
+    const SpanData& sp = xiaoSpanData[currentTestIndex];
+    if (!sp.isM2 || sp.cameraViews.empty() ||
+        sp.rabbitTimesMs.size() != sp.cameraViews.size()) {
+      hideAll();
+      return;
+    }
+    const scalar tMs = currentTime * static_cast<scalar>(1000.0f);
+    size_t idx = 0;
+    for (size_t k = 0; k < sp.rabbitTimesMs.size(); ++k) {
+      if (static_cast<scalar>(sp.rabbitTimesMs[k]) > tMs) break;
+      idx = k;
+    }
+    camIdx = idx;
+    camPtr = &sp.cameraViews[camIdx];
+    if (camIdx < sp.chaseQuats.size()) {
+      xiaoChaseQuat = sp.chaseQuats[camIdx];
+    }
+    isXiaoM2Panel = true;
+    panelCacheKey = -1000 - currentTestIndex;
   } else {
-    stateIdx = camList.size();   // clamps to the last camera below
-  }
-  // state index -> camera index. Slot 0 is the pre-loop state and has no view,
-  // so it maps to the first one.
-  size_t camIdx = (stateIdx > 0) ? stateIdx - 1 : 0;
-  if (camIdx >= camList.size()) camIdx = camList.size() - 1;
+    if (arenaIndex < 0 ||
+        arenaIndex >= static_cast<int>(camsByScenario.size())) {
+      hideAll();
+      return;
+    }
+    const auto& camList = camsByScenario[arenaIndex];
+    if (camList.empty()) {
+      hideAll();
+      return;
+    }
 
-  const CameraViewSample& cam = camList[camIdx];
+    // Find the current tick from the state timestamps, then convert to a CAMERA
+    // index.
+    //
+    // ⚠️ 041 T024 — THIS CONVERSION WAS MISSING, and single-stepping is where it
+    // shows. The old comment here claimed "cameraViewList is index-parallel per
+    // M8b contract"; the mountQ block further down says in detail why that is
+    // false — `statesByScenario` carries the pre-loop initial state at slot 0, so
+    //
+    //     cams[j]  <->  states[j + 1]
+    //
+    // The loop below picks a STATE index, and the result was then used directly
+    // to index `camList`. That displayed the camera view from ONE TICK LATER than
+    // the aircraft state being drawn beside it: step forward a frame and the HUD
+    // moved before the aircraft did. Harmless in continuous playback at 20 Hz,
+    // plainly visible when stepping tick by tick.
+    //
+    // mountQ's `stateIdx = camIdx + 1` below is unchanged and stays correct: it
+    // wants the state matching the camera it is drawing, which is exactly the
+    // relationship above.
+    //
+    // ⚠️ VERIFIED BY EYE ONLY. Every display surface — this HUD, the tape
+    // geometry, the stopwatch tick readout (a THIRD, independent derivation:
+    // currentTime / tickSec), the controls and the streak overlay — resolves its
+    // own index from `currentTime` separately, so there is no single answer to
+    // "which tick is on screen" to be right or wrong against. Making that
+    // analytic is filed in specs/BACKLOG.md ("Make 'is every renderer surface on
+    // the same tick?' ANALYTIC instead of visual").
+    size_t stateIdx = 0;
+    if (arenaIndex < static_cast<int>(statesByScenario.size())) {
+      const auto& states = statesByScenario[arenaIndex];
+      for (size_t i = 0; i < states.size(); ++i) {
+        gp_scalar t = static_cast<gp_scalar>(states[i].getSimTimeMsec()) /
+                      static_cast<gp_scalar>(1000.0f);
+        if (t > currentTime) break;
+        stateIdx = i;
+      }
+    } else {
+      stateIdx = camList.size();   // clamps to the last camera below
+    }
+    // state index -> camera index. Slot 0 is the pre-loop state and has no view,
+    // so it maps to the first one.
+    camIdx = (stateIdx > 0) ? stateIdx - 1 : 0;
+    if (camIdx >= camList.size()) camIdx = camList.size() - 1;
+    camPtr = &camList[camIdx];
+  }
+
+  const CameraViewSample& cam = *camPtr;
 
   // Window-coord rectangle. Top-left area, away from the right-side
   // existing HUD (clock/stick/throttle/attitude/velocity bar).
@@ -4311,9 +4419,13 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   // is honest about the rest.
   // =========================================================================
 
-  // 046 — single-sourced from camera_config.h / beacon_config.h (no local literals).
-  constexpr scalar kCamOffsetY = static_cast<scalar>(autoc::eval::kCameraMountOffsetY);
-  constexpr scalar kCamOffsetZ = static_cast<scalar>(autoc::eval::kCameraMountOffsetZ);
+  // 046 — single-sourced from active tracker config (falling back to camera_config.h / beacon_config.h).
+  const scalar kCamOffsetY = ConfigManager::isInitialized()
+      ? static_cast<scalar>(ConfigManager::getConfig().cameraMountOffsetY)
+      : static_cast<scalar>(autoc::eval::kCameraMountOffsetY);
+  const scalar kCamOffsetZ = ConfigManager::isInitialized()
+      ? static_cast<scalar>(ConfigManager::getConfig().cameraMountOffsetZ)
+      : static_cast<scalar>(autoc::eval::kCameraMountOffsetZ);
   constexpr scalar kBeaconSepM = static_cast<scalar>(2.0f) * static_cast<scalar>(autoc::eval::kBeaconMountY);
 
   const scalar half_h_rad_panel = fov_h * static_cast<scalar>(M_PI / 360.0);
@@ -4375,15 +4487,17 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   static uint64_t cachedGpHash = 0;
   static gp_quat cachedMountQ = gp_quat::Identity();
   gp_quat mountQ = gp_quat::Identity();
-  {
+  if (isXiaoM2Panel) {
+    mountQ = (xiaoChaseQuat.inverse() * cam.camera_pose_world_orient).normalized();
+  } else {
     const auto& states = statesByScenario[arenaIndex];
     const size_t stateIdx = camIdx + 1;  // the +1 is the offset above
-    if (arenaIndex == cachedArena && evalResults.gpHash == cachedGpHash) {
+    if (panelCacheKey == cachedArena && evalResults.gpHash == cachedGpHash) {
       mountQ = cachedMountQ;
     } else if (stateIdx < states.size()) {
       mountQ = states[stateIdx].getOrientation().inverse() * cam.camera_pose_world_orient;
       mountQ.normalize();
-      cachedArena = arenaIndex;
+      cachedArena = panelCacheKey;
       cachedGpHash = evalResults.gpHash;
       cachedMountQ = mountQ;
     }
@@ -4543,19 +4657,40 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
     static std::vector<HatchCell> hatch;
     static int hatchArena = -1;
     static uint64_t hatchGpHash = 0;
-    if (arenaIndex != hatchArena || evalResults.gpHash != hatchGpHash) {
-      hatchArena = arenaIndex;
+    if (panelCacheKey != hatchArena || evalResults.gpHash != hatchGpHash) {
+      hatchArena = panelCacheKey;
       hatchGpHash = evalResults.gpHash;
       hatch.clear();
-      // ⚠️ Compiled-in defaults: the dmp carries no airframe/camera config (the
-      // standing self-describing-dmp backlog item). Correct for every 040-era
-      // dmp; an older replay would draw the current airframe over someone
-      // else's flight. Mount translation and wing thickness are likewise not
-      // recoverable — see the frame note at the top of this block.
-      const autoc::eval::AirframeObstruction airframe =
+      autoc::eval::AirframeObstruction airframe =
           autoc::eval::hb1AirframeObstruction();
-      const autoc::eval::CameraConfig ccfg{};
-      const gp_vec3 mount = ccfg.mount_offset_body;
+      autoc::eval::CameraConfig ccfg{};
+      gp_vec3 mount = ccfg.mount_offset_body;
+      if (ConfigManager::isInitialized()) {
+        const auto& cfg = ConfigManager::getConfig();
+        ccfg.pixels_h = cfg.cameraPixelsH;
+        ccfg.pixels_v = cfg.cameraPixelsV;
+        airframe.enabled = (cfg.airframeObstructionEnabled != 0);
+        airframe.wing_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMinX),
+                                    static_cast<gp_scalar>(cfg.airframeWingMinY),
+                                    static_cast<gp_scalar>(cfg.airframeWingMinZ));
+        airframe.wing_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMaxX),
+                                    static_cast<gp_scalar>(cfg.airframeWingMaxY),
+                                    static_cast<gp_scalar>(cfg.airframeWingMaxZ));
+        airframe.nose_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMinX),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMinY),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMinZ));
+        airframe.nose_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMaxX),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMaxY),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMaxZ));
+        airframe.prop_plane_x = static_cast<gp_scalar>(cfg.airframePropPlaneX);
+        airframe.prop_axis_y = static_cast<gp_scalar>(cfg.airframePropAxisY);
+        airframe.prop_axis_z = static_cast<gp_scalar>(cfg.airframePropAxisZ);
+        airframe.prop_radius = static_cast<gp_scalar>(cfg.airframePropRadius);
+        airframe.prop_attenuation = static_cast<gp_scalar>(cfg.airframePropAttenuation);
+        mount = gp_vec3(static_cast<gp_scalar>(cfg.cameraMountOffsetX),
+                        static_cast<gp_scalar>(cfg.cameraMountOffsetY),
+                        static_cast<gp_scalar>(cfg.cameraMountOffsetZ));
+      }
       // 046 fix: derive pixel angular pitch from the dmp's ACTUAL recorded FOV
       // (e.g. 175.4 deg H -> 0.548 deg/px for the 1.26 mm optic), NOT ccfg's
       // stale 0.304 deg/px default (which stopped sampling at +/-48.6 deg and
@@ -4569,28 +4704,30 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
       const gp_scalar max_half_rad = ConfigManager::isInitialized()
           ? static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg * M_PI / 180.0)
           : static_cast<gp_scalar>(M_PI / 2.0);
-      constexpr int kStride = 6;  // coarse: a legend, not an integral
-      for (int iy = 0; iy < ccfg.pixels_v; iy += kStride) {
-        for (int ix = 0; ix < ccfg.pixels_h; ix += kStride) {
-          const gp_scalar bxr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(ix), ccfg.pixels_h, rad_px_h);
-          const gp_scalar byr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(iy), ccfg.pixels_v, rad_px_v);
-          // CAMERA-frame ray for this panel cell...
-          const gp_scalar th = std::sqrt(bxr * bxr + byr * byr);
-          if (th > max_half_rad) continue;  // clip to circular lens image circle
-          const gp_scalar sn = (th < static_cast<gp_scalar>(1e-9))
-                                   ? static_cast<gp_scalar>(1)
-                                   : std::sin(th) / th;
-          const gp_vec3 d_cam(std::cos(th), sn * bxr, sn * byr);
-          // ...re-expressed in BODY frame, where the airframe actually lives.
-          const gp_vec3 d_body = mountQ * d_cam;
-          const autoc::eval::ObstructionResult r = autoc::eval::testObstruction(
-              mount, mount + d_body * static_cast<gp_scalar>(10), airframe);
-          if (r.blocked) {
-            hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), true});
-          } else if (r.attenuation < static_cast<gp_scalar>(1)) {
-            hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), false});
+      if (airframe.enabled) {
+        constexpr int kStride = 6;  // coarse: a legend, not an integral
+        for (int iy = 0; iy < ccfg.pixels_v; iy += kStride) {
+          for (int ix = 0; ix < ccfg.pixels_h; ix += kStride) {
+            const gp_scalar bxr = autoc::eval::pixelToBearing(
+                static_cast<int16_t>(ix), ccfg.pixels_h, rad_px_h);
+            const gp_scalar byr = autoc::eval::pixelToBearing(
+                static_cast<int16_t>(iy), ccfg.pixels_v, rad_px_v);
+            // CAMERA-frame ray for this panel cell...
+            const gp_scalar th = std::sqrt(bxr * bxr + byr * byr);
+            if (th > max_half_rad) continue;  // clip to circular lens image circle
+            const gp_scalar sn = (th < static_cast<gp_scalar>(1e-9))
+                                     ? static_cast<gp_scalar>(1)
+                                     : std::sin(th) / th;
+            const gp_vec3 d_cam(std::cos(th), sn * bxr, sn * byr);
+            // ...re-expressed in BODY frame, where the airframe actually lives.
+            const gp_vec3 d_body = mountQ * d_cam;
+            const autoc::eval::ObstructionResult r = autoc::eval::testObstruction(
+                mount, mount + d_body * static_cast<gp_scalar>(10), airframe);
+            if (r.blocked) {
+              hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), true});
+            } else if (r.attenuation < static_cast<gp_scalar>(1)) {
+              hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), false});
+            }
           }
         }
       }
@@ -4781,9 +4918,15 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   };
   if (cameraPOVStatusActor) {
     char st[96];
-    snprintf(st, sizeof(st), "L %s q%d   R %s q%d",
-             lockName(cam.beacon_left.lock_state), qOf(cam.beacon_left),
-             lockName(cam.beacon_right.lock_state), qOf(cam.beacon_right));
+    if (isXiaoM2Panel) {
+      snprintf(st, sizeof(st), "L %s  R %s  [PERFECT]",
+               lockName(cam.beacon_left.lock_state),
+               lockName(cam.beacon_right.lock_state));
+    } else {
+      snprintf(st, sizeof(st), "L %s q%d   R %s q%d",
+               lockName(cam.beacon_left.lock_state), qOf(cam.beacon_left),
+               lockName(cam.beacon_right.lock_state), qOf(cam.beacon_right));
+    }
     cameraPOVStatusActor->SetInput(st);
     cameraPOVStatusActor->SetPosition(xLeft, yBottom - 16);
     cameraPOVStatusActor->SetVisibility(1);
@@ -5801,6 +5944,10 @@ void Renderer::hideStopwatch() {
     if (scoreValueActor) scoreValueActor->VisibilityOff();
     if (multValueActor)  multValueActor->VisibilityOff();
     if (chasePlaneActor) chasePlaneActor->VisibilityOff();
+    if (cameraPOVPanelOutline) cameraPOVPanelOutline->SetVisibility(0);
+    if (cameraPOVBeaconLeftDot) cameraPOVBeaconLeftDot->SetVisibility(0);
+    if (cameraPOVBeaconRightDot) cameraPOVBeaconRightDot->SetVisibility(0);
+    if (cameraPOVStatusActor) cameraPOVStatusActor->SetVisibility(0);
     stopwatchVisible = false;
     controlsVisible = false;
   }
@@ -6214,7 +6361,19 @@ void Renderer::updatePlaybackAnimation() {
       if (a_bb.size() >= 2) {
 
         if (inXiaoMode && !testSpans.empty() && !showingFullFlight) {
-          this->blackboxTapes->AddInputData(createTapeSet(blackboxOffset, a_bb, stateToOrientation(blackboxAircraftStates), blackboxProgress));
+          // Exact timestamp filter so chase tape tip stays 1:1 locked to M2
+          // target ribbon, 3D FOV dome apex, and FPV HUD at every tick/step.
+          std::vector<AircraftState> visibleSpanBbStates;
+          const scalar bbStartSec = static_cast<scalar>(blackboxAircraftStates.front().getSimTimeMsec()) / static_cast<scalar>(1000000.0f);
+          for (const auto& st : blackboxAircraftStates) {
+            const scalar relSec = static_cast<scalar>(st.getSimTimeMsec()) / static_cast<scalar>(1000000.0f) - bbStartSec;
+            if (relSec <= currentSimTime) {
+              visibleSpanBbStates.push_back(st);
+            }
+          }
+          if (visibleSpanBbStates.size() >= 2) {
+            this->blackboxTapes->AddInputData(createTapeSet(blackboxOffset, stateToVector(visibleSpanBbStates), stateToOrientation(visibleSpanBbStates)));
+          }
           blackboxActor->GetProperty()->SetOpacity(1.0);
           blackboxActor->GetBackfaceProperty()->SetOpacity(1.0);
         } else if (inXiaoMode && showingFullFlight && !testSpans.empty()) {
@@ -6342,25 +6501,70 @@ void Renderer::updatePlaybackAnimation() {
         }
       } else if (inXiaoOnlyMode && currentTestIndex >= 0 && currentTestIndex < static_cast<int>(xiaoSpanData.size())) {
         // SINGLE SPAN MODE: Render current test span only
-        const std::vector<vec3>& rabbitPoints = xiaoSpanData[currentTestIndex].rabbitPoints;
+        const SpanData& sp = xiaoSpanData[currentTestIndex];
+        const std::vector<vec3>& rabbitPoints = sp.rabbitPoints;
+        const std::vector<unsigned long>& rabbitTimes = sp.rabbitTimesMs;
         if (!rabbitPoints.empty()) {
-          // Animate goal path with time progress (similar to blackbox)
-          size_t numPointsToShow = static_cast<size_t>(rabbitPoints.size() * blackboxProgress);
-          if (numPointsToShow == 0 && blackboxProgress > 0.0f) numPointsToShow = 1;
-          if (numPointsToShow > rabbitPoints.size()) numPointsToShow = rabbitPoints.size();
+          // Match tick count by timestamp when available so target ribbon,
+          // wingtip beacons, 3D FOV dome, error bars, and FPV HUD stay locked
+          // to the exact same tick (falls back to blackboxProgress if no times).
+          size_t numPointsToShow = 0;
+          if (rabbitTimes.size() == rabbitPoints.size()) {
+            const scalar tMs = currentSimTime * static_cast<scalar>(1000.0f);
+            for (size_t k = 0; k < rabbitTimes.size(); ++k) {
+              if (static_cast<scalar>(rabbitTimes[k]) > tMs) break;
+              numPointsToShow = k + 1;
+            }
+            if (numPointsToShow == 0) numPointsToShow = 1;
+          } else {
+            numPointsToShow = static_cast<size_t>(rabbitPoints.size() * blackboxProgress);
+            if (numPointsToShow == 0 && blackboxProgress > 0.0f) numPointsToShow = 1;
+            if (numPointsToShow > rabbitPoints.size()) numPointsToShow = rabbitPoints.size();
+          }
 
           std::vector<vec3> visibleRabbitPoints(rabbitPoints.begin(), rabbitPoints.begin() + numPointsToShow);
-          this->paths->AddInputData(createPointSet(blackboxOffset, visibleRabbitPoints));
 
-          // Render direct rabbit positions as large magenta points
-          // Ground truth from rabbit=[x,y,z] — cross-check against projected red path
-          if (currentTestIndex >= 0 && currentTestIndex < static_cast<int>(xiaoSpanData.size())) {
-            const std::vector<vec3>& directPts = xiaoSpanData[currentTestIndex].directRabbitPoints;
+          if (sp.isM2 && sp.directRabbitPoints.size() >= 2 &&
+              sp.targetQuats.size() == sp.directRabbitPoints.size()) {
+            // 047 M2 live playback: virtual target ribbon + wingtip beacons +
+            // 3D camera FOV dome (toggled by 'd') in lockstep with FPV HUD.
+            const size_t nVis = std::min(numPointsToShow, sp.directRabbitPoints.size());
+            std::vector<vec3> visTargetPts(sp.directRabbitPoints.begin(),
+                                           sp.directRabbitPoints.begin() + nVis);
+            std::vector<vec3> targetOrients;
+            std::vector<vec3> beaconLeftPts;
+            std::vector<vec3> beaconRightPts;
+            targetOrients.reserve(nVis);
+            beaconLeftPts.reserve(nVis);
+            beaconRightPts.reserve(nVis);
+            for (size_t k = 0; k < nVis; ++k) {
+              const quat& q = sp.targetQuats[k];
+              targetOrients.push_back(q * vec3(0.0f, 1.0f, 0.0f));
+              beaconLeftPts.push_back(visTargetPts[k] + q * kBeaconLeftMountBody);
+              beaconRightPts.push_back(visTargetPts[k] + q * kBeaconRightMountBody);
+            }
+            if (visTargetPts.size() >= 2) {
+              this->targetActuals->AddInputData(
+                  createTapeSet(blackboxOffset, visTargetPts, targetOrients));
+            }
+            if (!beaconLeftPts.empty()) {
+              this->targetBeaconsLeft->AddInputData(createPointSet(blackboxOffset, beaconLeftPts));
+              this->targetBeaconsRight->AddInputData(createPointSet(blackboxOffset, beaconRightPts));
+            }
+            if (!sp.cameraViews.empty() && sp.chaseQuats.size() == sp.cameraViews.size()) {
+              const size_t camIdx = std::min(nVis > 0 ? nVis - 1 : 0, sp.cameraViews.size() - 1);
+              this->chaseCameraFov->AddInputData(
+                  createFovPyramidLines(blackboxOffset, sp.cameraViews[camIdx],
+                                        static_cast<gp_scalar>(10.0f), &sp.chaseQuats[camIdx]));
+            }
+          } else {
+            this->paths->AddInputData(createPointSet(blackboxOffset, visibleRabbitPoints));
+
+            // Render direct rabbit positions as large magenta points
+            // Ground truth from rabbit=[x,y,z] — cross-check against projected red path
+            const std::vector<vec3>& directPts = sp.directRabbitPoints;
             if (!directPts.empty()) {
-              size_t numDirectToShow = static_cast<size_t>(directPts.size() * blackboxProgress);
-              if (numDirectToShow == 0 && blackboxProgress > 0.0f) numDirectToShow = 1;
-              if (numDirectToShow > directPts.size()) numDirectToShow = directPts.size();
-
+              size_t numDirectToShow = std::min(numPointsToShow, directPts.size());
               vtkSmartPointer<vtkPoints> directPoints = vtkSmartPointer<vtkPoints>::New();
               vtkSmartPointer<vtkCellArray> directVerts = vtkSmartPointer<vtkCellArray>::New();
               for (size_t di = 0; di < numDirectToShow; di++) {
@@ -6383,8 +6587,6 @@ void Renderer::updatePlaybackAnimation() {
           // coincident-point filter at line ~1955 — on stationary-ish data
           // (bench, hover) many Nav States get dropped, so state-index pairing
           // desyncs from rabbit-index pairing; timestamp pairing stays correct.
-          const std::vector<unsigned long>& rabbitTimes =
-              xiaoSpanData[currentTestIndex].rabbitTimesMs;
           if (numPointsToShow > 0 && !blackboxAircraftStates.empty() &&
               rabbitTimes.size() == rabbitPoints.size()) {
             vtkSmartPointer<vtkPolyData> segmentData = vtkSmartPointer<vtkPolyData>::New();
@@ -6721,6 +6923,32 @@ std::vector<gp_scalar> Renderer::perceptionEventTimes() const {
   // because each is by definition a state transition. Hull strikes are folded
   // in from the target trajectory.
   std::vector<gp_scalar> out;
+  if (inXiaoOnlyMode) {
+    if (showingFullFlight ||
+        currentTestIndex < 0 ||
+        currentTestIndex >= static_cast<int>(xiaoSpanData.size())) {
+      return out;
+    }
+    const SpanData& sp = xiaoSpanData[currentTestIndex];
+    if (!sp.isM2 || sp.cameraViews.size() != sp.rabbitTimesMs.size()) {
+      return out;
+    }
+    for (size_t k = 1; k < sp.cameraViews.size(); ++k) {
+      const bool changed =
+          sp.cameraViews[k].beacon_left.lock_state != sp.cameraViews[k - 1].beacon_left.lock_state ||
+          sp.cameraViews[k].beacon_right.lock_state != sp.cameraViews[k - 1].beacon_right.lock_state;
+      const bool hullEntered =
+          k < sp.virtualHullContacts.size() &&
+          sp.virtualHullContacts[k] && !sp.virtualHullContacts[k - 1];
+      if (changed || hullEntered) {
+        out.push_back(static_cast<gp_scalar>(sp.rabbitTimesMs[k]) /
+                      static_cast<gp_scalar>(1000.0f));
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
   // Same arena selection updateCameraPOVMiniPanel uses, so the events you jump
   // to are the events shown on the panel.
   const int arena = focusMode ? focusArenaIndex : 0;
@@ -7107,6 +7335,12 @@ void Renderer::renderFullScene() {
           this->targetActuals->AddInputData(createTapeSet(blackboxOffset, directPts, targetOrients));
           this->targetBeaconsLeft->AddInputData(createPointSet(blackboxOffset, beaconLeftPts));
           this->targetBeaconsRight->AddInputData(createPointSet(blackboxOffset, beaconRightPts));
+          if (!sp.cameraViews.empty() && sp.chaseQuats.size() == sp.cameraViews.size()) {
+            const size_t lastCamIdx = sp.cameraViews.size() - 1;
+            this->chaseCameraFov->AddInputData(
+                createFovPyramidLines(blackboxOffset, sp.cameraViews[lastCamIdx],
+                                      static_cast<gp_scalar>(10.0f), &sp.chaseQuats[lastCamIdx]));
+          }
         } else {
           if (!rabbitPoints.empty()) {
             this->paths->AddInputData(createPointSet(blackboxOffset, rabbitPoints));

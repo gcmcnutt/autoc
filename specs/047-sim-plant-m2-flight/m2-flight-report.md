@@ -16,7 +16,7 @@ The first real-air autonomous M2 pursuit sortie — flying purely off onboard sy
 - **Reliability & Loop Health:** `0` overruns, `0` resyncs, `0` dropped ticks, `0` sequence gaps, `0` NaNs, `0` failsafes, `0` virtual hull contacts (`< 1.0 m`, closest pass `2.72 m`).
 - **Onboard CPU/Pipeline Headroom:** `dwtEvalCycles = 48,741` (`0.76 ms` @ 64 MHz for unrolled `70→32→16r→3` forward pass); full tick `eval = 1.0 / 1.4 / 8.2 ms` (unpack + synthetic camera + airframe occlusion + ring + gather + NN), `total = 13.4 / 21.5 / 33.4 ms` (~57% headroom under the 50 ms 20 Hz budget).
 - **LOITER → AUTOC Wind Latch:** Latched fresh (`flags = 0x07`) on all 3 spans, converging cleanly onto the reported `320° @ 5G9 kt` wind (`3.5 kt @ 326°`, `6.3 kt @ 334°`, `6.4 kt @ 300°`).
-- **Self-Contained v9 Replay:** `build/renderer -x` loaded all `3,231` states (`1,127` ticks, `3` spans) and rendered the chase + virtual-target craft ribbon directly from `TickRecord.rabbit` + `TickRecord.target_quat` with zero S3 lookups.
+- **Self-Contained v9 Replay:** `build/renderer -i autoc-tracker.ini -x` loaded all `3,231` states (`1,127` ticks, `3` spans) and rendered the chase + virtual-target craft ribbon, live FPV camera-POV HUD (exact logged beacon bearings/CEP, circular vignette, parallax locus, airframe occlusion hatch), and `'d'` 3D FOV dome with zero S3 lookups (requiring `-i <tracker.ini>` until v10 log header embeds camera/beacon metadata).
 
 ---
 
@@ -65,5 +65,5 @@ The first real-air autonomous M2 pursuit sortie — flying purely off onboard sy
 
 ```bash
 python3 src/analytics/flightlog_decode.py flight-results/flight-20261222/flight_log_2026-12-22_flight_001.bin -o flight-results/flight-20261222/flight_001.csv
-./build/renderer -x flight-results/flight-20261222/flight_log_2026-12-22_flight_001.bin
+./build/renderer -i autoc-tracker.ini -x flight-results/flight-20261222/flight_log_2026-12-22_flight_001.bin
 ```

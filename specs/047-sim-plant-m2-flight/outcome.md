@@ -39,7 +39,7 @@ Spec of record: [spec.md](spec.md) · Plan: [plan.md](plan.md) · Tasks: [tasks.
 | **SC-003** Improved M1 bake & Article 1 Flight 5 | ✅ PASS | `047-m1-v2 g800` `11/11` tiers + PIO stress PASS; Flight 5 `3/3` `PATH COMPLETE` (`1,397` ticks), `p23 = 14.1 °/s`, `r35 = 14.8 °/s` (−52%), `5.6×` fewer idle chops ([m1-flight-report.md](m1-flight-report.md)) |
 | **SC-004** Big `PERFECT`-vision M2 bake & clearance | ✅ PASS | `047-m2-perfect g800`: `-27,464.55`, `293/294`, `0` hull strikes, `146/147` (99.3%) unseen 7×7, PIO stress `293/294` (`p23 = 22.2 °/s`), slick Art1 `293/294` (`rngMed = 10.1 m`), pinned `retain=keep` |
 | **SC-005** Dual Xiao M2 build, MCO parity & bench | ✅ PASS | `62/62` CTest PASS (`nn2cpp_m2_export_tests`, `xiao_m2_synthetic_cam_tests ≤ 1e-5`, `flightlog_roundtrip_m2_tests`); M1 `53.7%` RAM / `46.2%` Flash, M2 `40.6%` RAM / `52.2%` Flash; bench rig `MAMBAF722_2022A e681e629` + Xiao M2 verified `125` ticks `0` faults |
-| **SC-006** First real-air virtual-target M2 flight | ✅ PASS | Flight 6 (`2026-12-22`, `320@5G9`): `3/3` spans (`1,127` ticks), `0` overruns/drops/failsafes/hull contacts, `83.4–93.7%` vis, `10.1–16.7 m` med range, `p23 = 11.2–15.9 °/s` on Spans 2–3, wind latch `3.5–6.4 kt @ 300–334°`, self-contained `renderer -x` v9 replay ([m2-flight-report.md](m2-flight-report.md)) |
+| **SC-006** First real-air virtual-target M2 flight | ✅ PASS | Flight 6 (`2026-12-22`, `320@5G9`): `3/3` spans (`1,127` ticks), `0` overruns/drops/failsafes/hull contacts, `83.4–93.7%` vis, `10.1–16.7 m` med range, `p23 = 11.2–15.9 °/s` on Spans 2–3, wind latch `3.5–6.4 kt @ 300–334°`, v9 `renderer -i autoc-tracker.ini -x` replay with FPV HUD + 3D FOV dome ([m2-flight-report.md](m2-flight-report.md)) |
 
 ---
 
