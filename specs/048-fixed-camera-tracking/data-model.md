@@ -77,7 +77,8 @@ recorded `.bcnr` background clip.
 | `format_version` | `int` | `1` (fail-loud on mismatch) |
 | `scenario_id` | `string` | Unique scenario label (e.g. `m1_s00_tripod35m_sky_288fps`) |
 | `background_bcnr` | `string` | Path to real recorded `.bcnr` background clip |
-| `source_dmp` | `string` | Path to M1/M2 `.dmp.zst` (or extracted `.srctraj.zst`) + `scenario_index` |
+| `source_dmp` | `string` | Path to M1/M2 `.dmp.zst` (or extracted `.srctraj.zst`) + `scenario_index` (nullable when `source_flight_bin` is set) |
+| `source_flight_bin` | `string` | Path to real recorded v9 flight log (`flight_log_*.bin`) + `span_id` (nullable when `source_dmp` is set) |
 | `camera_mode` | `enum` | `FIXED_TRIPOD` or `CHASE_MOUNTED` |
 | `tripod_pos_ned_m` | `float[3]` | Virtual tripod position in arena NED frame (for `FIXED_TRIPOD`) |
 | `tripod_look_ned_m` | `float[3]` | Virtual tripod aim point in arena NED frame |
@@ -97,6 +98,8 @@ JSON/CSV summary per `(filter_family, scenario_id)` recording:
 - `reacq_p50_ms`, `reacq_p90_ms`, `reacq_max_ms`, `never_recovered`
 - `false_track_rate`, `id_swaps`
 - `bearing_err_p50_deg`, `bearing_err_p90_deg`
+- `effective_latency_ms`, `pred_err_25ms_p50_deg`, `pred_err_25ms_p90_deg`, `pred_err_50ms_p50_deg`, `pred_err_50ms_p90_deg`
+- `slew_ceiling_stage1_lock_dps`, `slew_ceiling_stage2_pred_dps`
 - `ops_per_frame`, `wall_ms_per_frame`, `ram_bytes_total`, `sram_bytes_hot`
 
 ---
@@ -104,25 +107,27 @@ JSON/CSV summary per `(filter_family, scenario_id)` recording:
 ## 3. Field Ops, Calibration & M2 Handoff Sidecars
 
 ### `RecordingMetaSidecar` (`<clip>.meta.json`, `format_version: 1` — FR-015)
-Written at recording start without altering `.bcnr` v1:
+Written at recording start without altering `.bcnr` v1 (canonical JSON structure in `contracts/sidecar-schemas.md` §1):
 - `format_version`: `1`
 - `bcnr_file`, `build_id`, `config_hash`, `sensor_mode`, `output_mode`
 - `start_wall_utc_ms` (`int64`, NTP-synced UTC epoch ms), `ntp_synced` (`bool`), `start_sensor_t_us` (`uint64`)
-- `tripod_lat_deg`, `tripod_lon_deg`, `tripod_alt_m`, `rough_az_deg`, `rough_el_deg`
-- `flight_log_ref` (matched Xiao/INAV flight log filename), `solved_clock_offset_ms`, `solved_cam_quat_ned` (populated offline by `tripod_align.py`).
+- `tripod.lat_deg`, `tripod.lon_deg`, `tripod.alt_m`, `tripod.rough_az_deg`, `tripod.rough_el_deg`
+- `offline_fit.flight_log` (matched INAV blackbox CSV or Xiao v9 `.bin`), `offline_fit.clock_offset_ms`, `offline_fit.cam_quat_ned`, `offline_fit.fit_rms_deg`, `offline_fit.n_fit_samples` (populated offline by `tripod_align.py`; `null` at record time).
 
 ### `ThermalLogRow` (`<clip>.thermal.csv`, `format_version: 1` — FR-014)
-1 Hz sidecar logged by `beacon_record` / `beacon_trackd` (or companion sidecar):
+1 Hz sidecar logged by `beacon_record` / `beacon_trackd` (canonical CSV in `contracts/sidecar-schemas.md` §2):
 - `t_wall_utc_ms, t_mono_us, soc_temp_c, nvme_temp_c, throttled_hex, newly_throttled`
 
 ### `LensCalibration` (`lens_cal_v1.json`, `format_version: 1` — FR-012)
-- `format_version`: `1`, `image_w`, `image_h`, `model`: `"equidistant_fisheye"`
-- `cx_px`, `cy_px`, `fx_px`, `fy_px`, `k1..k4`, `max_half_angle_deg`, `reproj_rms_px`
-- `radial_lut_deg[128]` (monotone `r_px → theta_deg` LUT for integer C11 core lookup).
+Canonical JSON structure in `contracts/sidecar-schemas.md` §3:
+- `format_version`: `1`, `lens_id`, `image_w`, `image_h`, `model`: `"equidistant_fisheye"`
+- `cx_px`, `cy_px`, `fx_px`, `fy_px`, `k` (4-element distortion vector `[k1, k2, k3, k4]`), `max_half_angle_deg`, `reproj_rms_px`
+- `radial_lut_r_max_px`, `radial_lut_theta_deg` (128 monotone `r_px → theta_deg` LUT entries; used by offline `tripod_align.py`/`score_field.py` in `048`).
 
 ### `M2CalibrationHandoff` (`m2_calib_v1.json`, `format_version: 1` — FR-016)
-Maps measured `048` sim + tripod field envelopes directly onto `autoc`'s `SignalConfig` + `SignalLayerConfig` (`L1–L4`):
-- `detection_range_m_sky`, `detection_range_m_ground`
-- `cold_acq_ms_p50`, `cold_acq_ms_p90`, `warm_relock_ms_p50`, `q_fix_threshold`
-- `rate_knee_dps`, `rate_max_dps` (with and without ego-derotation)
-- `terrain_penalty_db`, `cdma_penalty_db`
+Maps measured `048` sim + tripod field envelopes directly onto `autoc`'s `SignalConfig` + `SignalLayerConfig` (`L1–L4`), plus measured physical camera/beacon mounts for post-`047` Flight Log v10 (canonical JSON structure in `contracts/sidecar-schemas.md` §4):
+- `format_version`: `1`, `source_campaign`
+- `camera_config.pixels_h`, `camera_config.pixels_v`, `camera_config.deg_per_px`, `camera_config.max_half_angle_deg`, `camera_config.mount_offset_body_m`, `camera_config.mount_orientation_body_quat`
+- `beacon_config.left_mount_body_m`, `beacon_config.right_mount_body_m`
+- `latency_budget.camera_capture_to_emit_ms_p50`, `latency_budget.camera_capture_to_emit_ms_p95`, `latency_budget.pred_err_25ms_p50_deg`, `latency_budget.pred_err_50ms_p50_deg`, `latency_budget.xiao_loop_flight6_mean_ms`
+- `signal_layers.detection_range_m_sky`, `signal_layers.detection_range_m_ground`, `signal_layers.q_fix_threshold`, `signal_layers.cold_acq_ms_p50`, `signal_layers.warm_relock_ms_p50`, `signal_layers.rate_knee_dps_fixed_288fps`, `signal_layers.rate_max_dps_fixed_288fps`, `signal_layers.rate_knee_dps_ego_derot_288fps`, `signal_layers.rate_knee_dps_projected_588fps`, `signal_layers.terrain_penalty_db`, `signal_layers.cdma_penalty_db`

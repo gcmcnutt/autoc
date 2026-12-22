@@ -6,12 +6,16 @@
 ## Summary
 
 Deliver **measured, predictable ground-to-air optical beacon acquisition and tracking out to 100 m** from
-a fixed upward-tilted tripod camera (`beaconpi5` + OV9281 + 1.26 mm + 850 nm bandpass) tracking real flight
-hardware carrying both **Code A and Code B** 300 mA wingtip beacons flying intentional passes in and out of
-the field of view.
+a fixed upward-tilted tripod camera (**M2-A**: fixed camera, moving target — `beaconpi5` + OV9281 +
+1.26 mm + 850 nm bandpass) tracking real flight hardware carrying both **Code A and Code B** 300 mA
+wingtip beacons flying intentional close-to-100 m passes in and out of the field of view, while quantifying
+the exact slew/latency performance ceiling of the current `~288 fps` camera vs future `500+ fps` sensors
+(informing **M2-B [`049`]** moving quad + fixed ground target and **M2-C [`050+`]** moving quad + moving
+article at bounded slew rates).
 
-Phase 0 quantitative research ([research.md](research.md)) against live `beaconpi5` hardware and cached
-`047` M1/M2 `.dmp.zst` flight tracks unlocked three decisive architectural findings that govern this plan:
+Phase 0 quantitative research ([research.md](research.md)) against live `beaconpi5` hardware, cached
+`047` M1/M2 `.dmp.zst` tracks, and real Flight 5 (`2026-12-20`) / Flight 6 (`2026-12-22`, first real-air
+M2) v9 flight logs unlocked four decisive architectural findings that govern this plan:
 1. **PiSP hardware `640×400 → 320×200` streaming works at `287.85 fps` with 0 drops** (solving the broken
    native `320×200` sensor mode), cutting per-frame DMA read from `~4 ms` to `~1.1 ms` and mapping 1:1 onto
    the M2 grid (`0.548°/px`, `73.5°` circular cone) so **every-frame full-field virtual event processing**
@@ -25,6 +29,12 @@ Phase 0 quantitative research ([research.md](research.md)) against live `beaconp
 3. **Sky reads `0.000 ADU` / `0.0 ev/fr` outdoors through the 850 nm filter**, giving `100 m` single-word
    coherent SNR `= 7.2` at `45 µs` (`14.4` at 4 words) and `31.9` at `200 µs` fixed skyward exposure with
    300 mA 1-die/face emitters.
+4. **Flight 6 real-air M2 (`flight-20261222`) anchors the high-slew & latency reality check:** real 7 g
+   chase slews at `p50/p95/p99 = 54.8 / 155.9 / 231.2 °/s` (`0.35 / 0.99 / 1.47 px/fr` @ 288 fps,
+   `2,053 °/s²` p95 accel) on top of a `21.5 ms` Xiao loop (`fetch 14.0 + eval 1.4 + send 6.1 ms`) —
+   making `effective_latency_ms` + `25/50 ms` `x_pred/y_pred` residual and `288 vs 500+ fps` slew ceilings
+   first-class US1/US2 metrics (plus physical `camera_mount` / `beacon_mount_m` handoff for post-`047`
+   Flight Log v10).
 
 ## Technical Context
 
@@ -156,18 +166,27 @@ framerate/ego-motion sweeps run rapidly in Python before promoting the winning f
    `bench_filters.py`, run the full manifest (`047` M1 offset tripods at `0/35/60/80 m`, `047` M2 chase
    ego-motion, sky vs sunlit ground `.bcnr` backgrounds, `288 vs 588 fps` photon trade), compare all 3 filter
    families vs the `042` baseline on accuracy + ops/SRAM, and lock the winning C11 filter design.
-2. **Phase B — US2 Base-Filter Redesign in C11 + PiSP `320×200` Capture:** Implement `sensor_mode` vs `mode`
-   in `src_libcamera.cc`, land `GlobalClock`, `event_diff` (scalar + NEON + equivalence test), always-on
-   dual-code `tbd` (per-code clash suppression, CDMA-safe), `T084` weak-track scale-ladder fix, `test_acquire`,
-   and `tools/regression.py`. Verify 100% CTest on dev + Pi 5 and zero regression on `/data/pend4.bcnr`.
+2. **Phase B — US2 Base-Filter Redesign in C11 + PiSP `320×200` Capture + Live Bench/Pendulum Gates:**
+   Implement `sensor_mode` vs `mode` in `src_libcamera.cc`, land `GlobalClock`, `event_diff` (scalar + NEON
+   + equivalence test), clean-cut dual-code `tbd` (retiring legacy `trail.c`/`acquire.c` per Constitution III),
+   `T084` weak-track scale-ladder fix, `test_acquire`, and `tools/regression.py`. Verify 100% CTest on dev +
+   Pi 5 and zero regression on `/data/pend4.bcnr`, then immediately run two live physical enhancement gates
+   on `beaconpi5` that must beat prior `042` bench/pendulum performance: (a) **static emitter UART on/off
+   gating (`'D' 31` ↔ `'R'` at arbitrary code phases + `'F'` skew + stepped short camera exposure)** to
+   measure cold/warm `GlobalClock` capture & aperture stability, and (b) **live pendulum stand tracking &
+   occlusion relock** (`ascii_scope` live visualization + recorded `320×200` benchmark clip).
 3. **Phase C — US3 Tabletop Bench Pre-Work (`beacon-bench` skill):** Implement `sidecar_meta` + `thermal_log`;
-   run `calibrate_lens.py` (`T075`), weak-SNR `'P'` attenuation ladder to 100 m-equivalent flux, deliberate
-   mirror reflection (`T055`), cluttered false-alarm check (`T058`), and dual-code / near-far bench verification
-   (`T054`/`T057`) once the second 300 mA flight emitter is ready.
-4. **Phase D — US4 Fixed-Tripod Ground-to-Air Field Campaign (100 m) & M2 Calibration Handoff:** Implement
-   `tripod_align.py` + `score_field.py`; fly intentional multi-orientation passes with both Code A + Code B
-   300 mA wingtip beacons from `15 m` to `100 m`; verify the two-tier skyward gate (`≤60 m` hard + `60–100 m`
-   envelope) and publish `m2_calib_v1.json` for M2 `REALISTIC` L1–L4 training.
+   run `calibrate_lens.py` (`T075`, offline radial LUT used by `tripod_align.py`/`score_field.py`), **phase-immune
+   weak-SNR exposure-step + indoor-range/ND attenuation ladder** down to `100 m`-equivalent flux plus close-in
+   saturation check (noting `firmware/beacon-pod/src/main.c:L17-24` `'P'` pulse-shortening aliases against
+   short camera shutters), deliberate mirror reflection (`T055`), cluttered false-alarm check (`T058`), and
+   dual-code / near-far bench verification (`T054`/`T057`) once the second 300 mA flight emitter is ready.
+4. **Phase D — US4 Fixed-Tripod Ground-to-Air Field Campaign (M2-A, 100 m) & M2 Calibration Handoff:** Implement
+   `tripod_align.py` (INAV blackbox CSV primary + optional Xiao v9 `.bin`) + `score_field.py`; fly initial
+   HB1 fixed-wing sorties (with optional Holybro quad repeatable precision passes as needed) carrying both
+   Code A + Code B 300 mA wingtip beacons from close `~10–15 m` passes out to `100 m`; verify the two-tier
+   skyward gate (`≤60 m` hard + `60–100 m` envelope) and publish `m2_calib_v1.json` for M2 `REALISTIC` L1–L4
+   training and Flight Log v10 hardware-mount metadata.
 
 ## Complexity Tracking
 

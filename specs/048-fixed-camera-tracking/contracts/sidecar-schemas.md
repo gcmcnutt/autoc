@@ -92,7 +92,21 @@ Consumed by M2 `autoc-basic-m2.ini` (`REALISTIC` mode, L1–L4) and documented i
     "pixels_h": 320,
     "pixels_v": 200,
     "deg_per_px": 0.548,
-    "max_half_angle_deg": 73.5
+    "max_half_angle_deg": 73.5,
+    "mount_offset_body_m": [0.0, 0.0, 0.0],
+    "mount_orientation_body_quat": [1.0, 0.0, 0.0, 0.0]
+  },
+  "beacon_config": {
+    "left_mount_body_m": [0.0, -0.386, 0.0],
+    "right_mount_body_m": [0.0, 0.386, 0.0],
+    "note": "Measured physical wingtip mount coordinates for post-047 Flight Log v10 self-containment"
+  },
+  "latency_budget": {
+    "camera_capture_to_emit_ms_p50": 15.0,
+    "camera_capture_to_emit_ms_p95": 25.0,
+    "pred_err_25ms_p50_deg": 0.4,
+    "pred_err_50ms_p50_deg": 1.5,
+    "xiao_loop_flight6_mean_ms": 21.5
   },
   "signal_layers": {
     "detection_range_m_sky": 100.0,
@@ -100,9 +114,10 @@ Consumed by M2 `autoc-basic-m2.ini` (`REALISTIC` mode, L1–L4) and documented i
     "q_fix_threshold": 0.75,
     "cold_acq_ms_p50": 350.0,
     "warm_relock_ms_p50": 100.0,
-    "rate_knee_dps_fixed": 45.0,
-    "rate_max_dps_fixed": 75.0,
-    "rate_knee_dps_ego_derot": 40.0,
+    "rate_knee_dps_fixed_288fps": 45.0,
+    "rate_max_dps_fixed_288fps": 75.0,
+    "rate_knee_dps_ego_derot_288fps": 40.0,
+    "rate_knee_dps_projected_588fps": 90.0,
     "terrain_penalty_db": 12.0,
     "cdma_penalty_db": 3.0
   }

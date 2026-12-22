@@ -57,8 +57,8 @@ runs at `~288 fps` with `0` drops and `<0.1%` deadline misses.
 
 1. **Lens calibration (`T075`):** Capture `targets/checkerboard_8x11sq_20mm_inner7x10.png` across the
    147° cone on `beaconpi5`, run `tools/calibrate_lens.py` → `lens_cal_v1.json` (`reproj_rms_px < 0.5`).
-2. **Weak-SNR `'P'` ladder:** Verify PSU (`4.200 V`), step emitter `'P'` attenuation at range (or ND
-   filter) down to `Δ ≈ 2–10 ADU` (`100 m`-equivalent skyward flux), verify lock floor matches US1 sim.
+2. **Static UART on/off gating & phase-immune weak-SNR ladder:** Verify PSU (`4.200 V`), toggle emitter `'D' 31` ↔ `'R'` at varied blind durations (`0.3 s`–`65 s`) + `'F'` skew to verify `GlobalClock` phase capture and warm re-entry; step OV9281 camera `exposure_us` down (and/or add ND attenuation / indoor hallway range) to `Δ ≈ 2–10 ADU` (`100 m`-equivalent flux, avoiding `'P'` pulse-width shutter-beating per `firmware/beacon-pod/src/main.c:L17-24`), plus verify close-in saturation under `150–200 µs` exposure.
+3. **Live pendulum enhancement gate:** Mount beacon on the pendulum stand, stream live `320×200` through `ascii_scope.py`, record a `320×200` pendulum benchmark clip, and verify reacquisition & occlusion relock beat the prior `042` `pend4` baseline.
 3. **Real-mirror multipath (`T055`):** Place a mirror beside the bench beacon, record `.bcnr`, verify primary
    keeps `CONFIRMED` and reflection is flagged `MULTIPATH_SUSPECT`.
 4. **Clutter false-alarm (`T058`) & Two-code near-far (`T054`/`T057`):** Slew over cluttered room (`<1%`
@@ -76,11 +76,12 @@ runs at `~288 fps` with `0` drops and `<0.1%` deadline misses.
    **both** Code A + Code B 300 mA wingtip beacons on intentional passes across the FOV at varied headings,
    bank angles, and ranges from `15 m` out to `100 m`. Record continuous `320×200` `.bcnr` + `.meta.json`
    + `.thermal.csv` to NVMe `/data`.
-3. **Offline alignment & scoring:**
+3. **Offline alignment & scoring (INAV blackbox CSV primary across HB1 & Holybro; Xiao v9 `.bin` optional):**
    ```bash
    python3 firmware/beacon-receiver/tools/tripod_align.py \
      --bcnr /data/field2_pass01.bcnr --meta /data/field2_pass01.meta.json \
-     --flight-log flight-results/flight-YYYYMMDD/flight_log_*.bin \
+     --flight-log flight-results/flight-YYYYMMDD/blackbox_log_*.csv \
+     --lens-cal specs/048-fixed-camera-tracking/results/lens_cal_v1.json \
      --out-truth /data/field2_pass01_truth.csv
    python3 firmware/beacon-receiver/tools/score_field.py \
      --track /data/field2_pass01_track.json --truth /data/field2_pass01_truth.csv \

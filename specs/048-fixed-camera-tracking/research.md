@@ -105,4 +105,23 @@ scenarios) flight trajectories conducted during Phase 0 planning.
 ## R7 — Wide-Angle 1.26 mm Lens Radial Calibration (`T075`)
 
 - **Decision:** Calibrate the 1.26 mm fisheye lens using OpenCV's `cv2.fisheye.calibrate` (equidistant `k1..k4` distortion model on `320×200` / `640×400` checkerboard captures from `targets/checkerboard_8x11sq_20mm_inner7x10.png`), exporting a versioned `lens_cal_v1.json` (camera matrix `K`, distortion `D`, and a 128-entry radial lookup table `r_px → theta_rad` for integer-only C11 core lookup with zero trig/float overhead).
-- **Rationale:** Equidistant `f·θ` matches `camera_projection.h` natively; a precomputed LUT keeps `core/` strictly integer (R2) and lets both `beacon_trackd` and offline field scorers report honest off-axis bearings and `°/s` across the full `73.5°` half-angle cone.
+- **Rationale:** Equidistant `f·θ` matches `camera_projection.h` natively; in `048`, `.bcn1` keeps sensor-grid coordinates while `lens_cal_v1.json`'s radial LUT drives offline off-axis bearing and angular-rate scoring in `tripod_align.py` and `score_field.py` (precomputed 128-entry LUT stays ready for integer C11 runtime consumption in `049`).
+
+---
+
+## R7. Real-Air Flight 5 (M1) & Flight 6 (First Real-Air M2) Optics, Slew & Latency Reality Check (Added 2026-12-22 after `origin/main` Merge)
+
+Decoded [flight_log_2026-12-22_flight_001.bin](../../flight-results/flight-20261222/flight_log_2026-12-22_flight_001.bin) (`3` M2 spans / `1,127` ticks, `both_vis = 87.6%`, `blind = 1.4–2.1 s`, `range p50/p95/max = 14.4 / 33.1 / 41.4 m`) and [flight_log_2026-12-20_flight_001.bin](../../flight-results/flight-20261220/flight_log_2026-12-20_flight_001.bin) (`3` M1 spans / `1,397` ticks), verified exact radian bearings against `src/eval/camera_projection.cc`:
+
+1. **Real-air M2 chase slew (`flight-20261222`, `320×200 @ 0.548°/px`):**
+   - **Raw image-plane slew (with 7 g ACRO chase ego rotation):** `p50 = 54.8 °/s` (`0.35 px/fr` @ 288 fps), `p90 = 128.4 °/s` (`0.81 px/fr`), `p95 = 155.9 °/s` (`0.99 px/fr`), `p99 = 231.2 °/s` (`1.47 px/fr`), `max = 412.8 °/s` (`2.62 px/fr`).
+   - **Chase gyro `|ω|`:** `p50 = 111.3 °/s`, `p95 = 214.7 °/s`, `max = 363.1 °/s`.
+   - **Derotated inertial LOS slew:** `p50 = 40.3 °/s`, `p95 = 146.9 °/s`, `p99 = 215.0 °/s`, `max = 396.6 °/s` — even with perfect ego-derotation, close-in `10–15 m` turning passes still cross `1.0–1.5 px/fr` at `288 fps` with image-plane acceleration `p50 = 590 °/s²`, `p95 = 2,053 °/s²`, `p99 = 3,236 °/s²`.
+   - **Takeaway for M2-A / M2-B / M2-C roadmap:** Full close-in 7 g M2 pursuit will likely need a `500+ fps` sensor to cut per-frame smear and integration latency in half, while `048` (**M2-A**, fixed camera / moving target) characterizes and predicts the exact operating envelope of the current `~288 fps` OV9281 hardware (which also sets the bounded-slew ceiling for **M2-C** moving-quad + real-article trials).
+2. **Real-air latency & `x_pred, y_pred` prediction error (`flight-20261222`):**
+   - Xiao airborne loop: `fetch 14.0 + eval 1.4 + send 6.1 = 21.5 ms` mean (`max 33.4 ms`, `dt` `51.0 ms` med). Adding `beacon_trackd` capture-to-emit latency (`~10–25 ms`) gives `~35–55 ms` total vision-to-actuator latency.
+   - At Flight 6's `p50/p95 = 54.8/155.9 °/s`, uncompensated `25 ms` lag shifts bearing by `1.4° / 3.9°` (`50 ms` → `2.7° / 7.8°`); constant-velocity prediction (`x_pred, y_pred`) cuts `25 ms` error to **`0.4°` p50 / `1.3°` p95** and `50 ms` error to **`1.5°` p50 / `5.1°` p95**.
+3. **Real Flight 5 & Flight 6 seen from a fixed tripod (`M2-A` altitude contrast):**
+   - Actual Baylands flight altitude (`~85 m AGL`, `origin_ned.z = -78..-98 m`) puts slant range at `95–119 m` with gentle slew (`8.9–9.7 °/s` p50, `15.9–17.1 °/s` p95) and **`100%` of ticks having `<1 px` wingtip separation (`p50 = 0.61 px`)**.
+   - Intentional M2-A close passes (`15–50 m` slant range) will be **much closer** than the 85 m AGL flight logs, driving higher angular slew (`18–93 °/s`) and `>40×` higher optical flux (`~2,500×` dynamic range across `10–100 m`).
+- **Decision:** Add real v9 flight-log ingest (`--flight-bin`), widen US1 ego-motion slew sweep to `0–250+ °/s`, score `effective_latency_ms` + `25/50 ms` `x_pred/y_pred` residuals, and include physical `camera_mount` / `beacon_mount_m` fields in `m2_calib_v1.json` (feeding post-`047` Flight Log v10 backlog).

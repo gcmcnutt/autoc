@@ -15,8 +15,9 @@ sensor_mode = 640x400
 ; 640x400 kept for replay compatibility with archived 042 clips).
 mode = 320x200
 fps = 300
-exposure_min_us = 53
-exposure_max_us = 53
+; Single pinned skyward manual exposure (~100-200 us per FR-009; indoor bench replay uses 53 us in beacon-event.ini)
+exposure_min_us = 150
+exposure_max_us = 150
 gain_min_q8 = 256
 gain_max_q8 = 256
 ```
@@ -41,10 +42,10 @@ clock_holdover_ms = 60000
 
 ## 3. `[event]` & `[tbd]` Sections (Modulation-Based Candidate Narrowing)
 
+*(Clean-cut per Constitution Principle III: replaces legacy `042` `acquire.c` / raw-brightness `trail.c` completely — no legacy fallback toggle in `core/`. US1 `baseline_042` comparisons invoke the archived `042` binary.)*
+
 ```ini
 [event]
-; 1 = enable every-frame 320x200 differential event front end; 0 = legacy 042 acquire_pass
-enable = 1
 ; Tile grid for local noise-floor estimation (sky vs horizon simultaneously)
 tile_cols = 16
 tile_rows = 10
