@@ -104,9 +104,10 @@ void advanceAcquisition(AcquisitionState& s,
         // what drives the renderer's fading HOLD ring, which is how a human
         // reads warm-coast-then-expire on playback.
         if (s.state == LockState::HOLDING && cfg.hold_max_ms > static_cast<gp_scalar>(0)) {
-            const gp_scalar frac = std::clamp(
-                static_cast<gp_scalar>(1) - s.time_in_state_ms / cfg.hold_max_ms,
-                static_cast<gp_scalar>(0), static_cast<gp_scalar>(1));
+            const gp_scalar frac = std::min(
+                static_cast<gp_scalar>(1),
+                std::max(static_cast<gp_scalar>(0),
+                         static_cast<gp_scalar>(1) - s.time_in_state_ms / cfg.hold_max_ms));
             s.q *= frac;
         } else if (s.state == LockState::SEARCHING) {
             s.q = static_cast<gp_scalar>(0);
@@ -160,8 +161,8 @@ void advanceAcquisition(AcquisitionState& s,
     // acquisition window; it gets an early, explicitly untrusted fix.
     const gp_scalar ramp =
         (required > static_cast<gp_scalar>(0))
-            ? std::clamp(s.credit_ms / required, static_cast<gp_scalar>(0),
-                         static_cast<gp_scalar>(1))
+            ? std::min(static_cast<gp_scalar>(1),
+                       std::max(static_cast<gp_scalar>(0), s.credit_ms / required))
             : static_cast<gp_scalar>(1);
     s.q = signal_q * ramp;
 }
@@ -177,8 +178,8 @@ gp_scalar qualityFromAcquisition(const AcquisitionState& s,
     if (!s.blob_present) return kCepSentinelFloat;
 
     // q (0-9, GOOD ≥ 5) → cep, linear between the two anchors.
-    const gp_scalar t = std::clamp(s.q / static_cast<gp_scalar>(9),
-                                   static_cast<gp_scalar>(0), static_cast<gp_scalar>(1));
+    const gp_scalar t = std::min(static_cast<gp_scalar>(1),
+                                 std::max(static_cast<gp_scalar>(0), s.q / static_cast<gp_scalar>(9)));
     gp_scalar cep = cfg.tentative_cep + t * (cfg.confident_cep - cfg.tentative_cep);
 
     if (identity_uncertain) {
@@ -190,7 +191,7 @@ gp_scalar qualityFromAcquisition(const AcquisitionState& s,
 
     // Must stay strictly inside the in-range band so the sentinel remains
     // distinguishable from every real value (contract §1).
-    return std::clamp(cep, static_cast<gp_scalar>(0), static_cast<gp_scalar>(1));
+    return std::min(static_cast<gp_scalar>(1), std::max(static_cast<gp_scalar>(0), cep));
 }
 
 }  // namespace autoc::eval

@@ -52,8 +52,8 @@ int16_t bearingToPixel(gp_scalar bearing_rad, int pixels, gp_scalar rad_per_px) 
         (static_cast<gp_scalar>(pixels) - static_cast<gp_scalar>(1)) /
         static_cast<gp_scalar>(2);
     const gp_scalar idx = std::round(bearing_rad / rad_per_px + centre_offset);
-    const gp_scalar clamped = std::clamp(
-        idx, static_cast<gp_scalar>(0), static_cast<gp_scalar>(pixels - 1));
+    const gp_scalar clamped = std::min(
+        static_cast<gp_scalar>(pixels - 1), std::max(static_cast<gp_scalar>(0), idx));
     return static_cast<int16_t>(clamped);
 }
 
@@ -73,7 +73,7 @@ gp_scalar pixelToBearing(int16_t px, int pixels, gp_scalar rad_per_px) {
 
 int8_t quantize_cep(float cep_in_zero_one_or_sentinel) {         // raw-ok: NN-byte-format primitive
     if (cep_in_zero_one_or_sentinel >= kCepSentinelThreshold) return INT8_MIN;
-    const float clamped = std::clamp(cep_in_zero_one_or_sentinel, 0.0f, 1.0f); // raw-ok: NN-byte-format primitive
+    const float clamped = std::min(1.0f, std::max(0.0f, cep_in_zero_one_or_sentinel)); // raw-ok: NN-byte-format primitive
     return static_cast<int8_t>(std::lround(clamped * 127.0f));
 }
 
@@ -231,10 +231,10 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
                                                   obstruction.attenuation,
                                                   /*shares_detector_element=*/false,
                                                   input.signal);
-        const gp_scalar cep_raw = std::clamp(
-            static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9),
-            static_cast<gp_scalar>(0),
-            static_cast<gp_scalar>(1));
+        const gp_scalar cep_raw = std::min(
+            static_cast<gp_scalar>(1),
+            std::max(static_cast<gp_scalar>(0),
+                     static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9)));
         obs.raw_cep_int8 = quantize_cep(static_cast<float>(cep_raw)); // raw-ok: gp_scalar→NN-byte-format boundary
         obs.cep = dequantize_cep(obs.raw_cep_int8);
         obs.raw_margin = static_cast<float>(signal.snr_db);           // raw-ok: gp_scalar→cereal byte-format boundary

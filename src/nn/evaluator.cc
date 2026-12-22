@@ -162,7 +162,7 @@ inline float32x4_t fast_tanh_neon4(float32x4_t x) {
 }
 #endif
 
-#ifdef ARDUINO
+#if defined(ARDUINO) && !defined(AUTOC_MODE_TRACKER)
 constexpr int kNNStackBufCap = 64;
 #else
 constexpr int kNNStackBufCap = 128;
@@ -684,14 +684,14 @@ void NNControllerBackend::evaluate(AircraftState& aircraftState, PathProvider& p
     aircraftState.setNNData(inputs, outputs, NN_OUTPUT_COUNT);
 }
 
+#endif  // ARDUINO — end of desktop-only NNControllerBackend
+
 // ============================================================
-// 030 M6d — Tracker mode (FR-006 + FR-016 + FR-019)
+// 030 M6d / 047 T036 — Tracker mode (FR-006 + FR-016 + FR-019 + FR-020)
 // ============================================================
-// Wrapped in #ifndef ARDUINO because xiao firmware cherry-picks this
-// .cc but doesn't need tracker-mode dispatch (xiao = pathgen-only per
-// FR-019 compile-time mode select). gather_tracker_inputs uses arena.h
-// which keeps things cereal-free but transitively pulls in the
-// FlightArena type definition; bodies are desktop-only.
+// Compiled on desktop AND on Xiao under AUTOC_MODE_TRACKER (xiaoblesense_m2_sim)
+// so desktop and onboard M2 share the exact single-source gather_tracker_inputs().
+#if !defined(ARDUINO) || defined(AUTOC_MODE_TRACKER)
 void gather_tracker_inputs(const AircraftState& chase,
                            const TrackerHistoryWindow& history,
                            const autoc::eval::FlightArena& arena,
@@ -769,7 +769,9 @@ void gather_tracker_inputs(const AircraftState& chase,
     // producer, never here.
     writeCraftCommonInputs(chase, arena, out.common);
 }
+#endif  // !defined(ARDUINO) || defined(AUTOC_MODE_TRACKER)
 
+#ifndef ARDUINO
 void NNControllerBackend::evaluateTracker(AircraftState& aircraftState,
                                           const TrackerInputs& inputs_in) {
     // 041 T049 — the tracker gather happens in the stepper, so the mask is

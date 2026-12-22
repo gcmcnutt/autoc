@@ -427,6 +427,19 @@ if(ENABLE_AUTOC_TESTS)
     AUTOC_EIGEN_INC="${EIGEN3_INCLUDE_DIR}"
     AUTOC_CEREAL_INC="${cereal_SOURCE_DIR}/include")
 
+  # 047 T033 — unified nn2cpp --mode m2 export + 6-of-294 selection + packing tests
+  add_executable(nn2cpp_m2_export_tests tests/nn2cpp_m2_export_tests.cc)
+  target_link_libraries(nn2cpp_m2_export_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_dependencies(nn2cpp_m2_export_tests nn2cpp)
+  target_compile_definitions(nn2cpp_m2_export_tests PRIVATE
+    NN2CPP_BIN="$<TARGET_FILE:nn2cpp>"
+    AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+  # 047 T034 — Mars Climate Orbiter desktop-vs-Xiao synthetic-camera parity tests
+  add_executable(xiao_m2_synthetic_cam_tests tests/xiao_m2_synthetic_cam_tests.cc)
+  target_link_libraries(xiao_m2_synthetic_cam_tests GTest::gtest GTest::gtest_main autoc_common)
+  target_include_directories(xiao_m2_synthetic_cam_tests PRIVATE xiao/include)
+
   enable_testing()
   add_test(NAME nn_evaluator_tests COMMAND nn_evaluator_tests)
   add_test(NAME nn_serialization_tests COMMAND nn_serialization_tests)
@@ -479,6 +492,8 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME ini_pair_consistency_tests COMMAND ini_pair_consistency_tests)
   add_test(NAME nn_layout_tests COMMAND nn_layout_tests)
   add_test(NAME nn2cpp_unroll_tests COMMAND nn2cpp_unroll_tests)
+  add_test(NAME nn2cpp_m2_export_tests COMMAND nn2cpp_m2_export_tests)
+  add_test(NAME xiao_m2_synthetic_cam_tests COMMAND xiao_m2_synthetic_cam_tests)
   add_test(NAME arena_recenter_tests COMMAND arena_recenter_tests)
   add_test(NAME flightlog_roundtrip_tests COMMAND flightlog_roundtrip_tests)
   add_test(NAME flightlog_roundtrip_m2_tests COMMAND flightlog_roundtrip_m2_tests)
@@ -591,6 +606,8 @@ if(ENABLE_AUTOC_TESTS)
             shared_input_block_tests
             nn_input_scaling_tests
             pathgen_unified_parity_tests
+            nn2cpp_m2_export_tests
+            xiao_m2_synthetic_cam_tests
             ${_CRRCSIM_TEST_DEPS}
     COMMAND nn_evaluator_tests --gtest_brief=1
     COMMAND nn_serialization_tests --gtest_brief=1
@@ -652,6 +669,8 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND shared_input_block_tests --gtest_brief=1
     COMMAND nn_input_scaling_tests --gtest_brief=1
     COMMAND pathgen_unified_parity_tests --gtest_brief=1
+    COMMAND nn2cpp_m2_export_tests --gtest_brief=1
+    COMMAND xiao_m2_synthetic_cam_tests --gtest_brief=1
     ${_CRRCSIM_TEST_CMD}
   )
 endif()

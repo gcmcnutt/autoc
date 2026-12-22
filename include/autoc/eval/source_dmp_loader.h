@@ -58,6 +58,15 @@ bool isSourceTrajectoryLibraryBlob(const std::string& rawBytes);
 std::vector<SourceScenarioTrajectory> loadSourceDmp(
     const std::string& path_or_key);
 
+// 047 FR-018 — load a source M1 trajectory library and also return the exact
+// raw file/object bytes (for SHA-256 source_library_id provenance) and the
+// resolved sourceRunKey. Accepts local files, "s3://bucket/key", or bare keys
+// resolved against ConfigManager::getConfig().trackerSourceBucket.
+std::vector<SourceScenarioTrajectory> loadSourceDmpWithRawBytes(
+    const std::string& path_or_key,
+    std::string& outRawBytes,
+    std::string& outSourceRunKey);
+
 // 030 M8b / 046 — Lower-level: load the raw EvalResults from S3 / local path
 // (transparently inflating .dmp.zst) without the SourceScenarioTrajectory
 // transformation. If `path_or_key` starts with "s3://bucket/key", that bucket

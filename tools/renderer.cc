@@ -145,14 +145,21 @@ struct TimestampedVec {
 struct SpanData {
   vec3 origin;
   std::vector<TimestampedVec> vecs;
-  std::vector<vec3> rabbitPoints;       // Projected rabbit (from NN body-frame inverse projection)
-  std::vector<unsigned long> rabbitTimesMs;  // Rabbit timestamps in ms, relative to span start (matches AircraftState::getSimTimeMsec after span normalization)
-  std::vector<vec3> directRabbitPoints;  // Direct rabbit position (from rabbit=[x,y,z] in log)
+  std::vector<vec3> rabbitPoints;       // Projected rabbit (from NN body-frame inverse projection, or M2 virtual target)
+  std::vector<unsigned long> rabbitTimesMs;  // Rabbit timestamps in ms, relative to span start
+  std::vector<vec3> directRabbitPoints;  // Direct rabbit / virtual target position (virtual NED + SIM_INITIAL_ALTITUDE)
+  std::vector<quat> targetQuats;         // 047 v9: virtual target body->world quaternion (M2)
+  std::vector<CameraViewSample> cameraViews;  // 047 v9: synthesized per-tick camera view (M2, 1:1 with rabbitTimesMs)
+  std::vector<quat> chaseQuats;          // 047 v9: chase body->world quaternion per tick (M2, 1:1 with cameraViews)
+  std::vector<bool> virtualHullContacts; // 047 v9: status_flags bit 25 per tick (M2)
   size_t startStateIdx;
   size_t endStateIdx;
   int pathIndex;  // Path index from Nav State (0-5), -1 if not set
+  int32_t sourceScenarioIndex;  // 047 v9: M2 virtual target scenario ID (-1 in M1)
+  bool isM2;
 
-  SpanData() : origin(0.0f, 0.0f, 0.0f), startStateIdx(0), endStateIdx(0), pathIndex(-1) {}
+  SpanData() : origin(0.0f, 0.0f, 0.0f), startStateIdx(0), endStateIdx(0),
+               pathIndex(-1), sourceScenarioIndex(-1), isM2(false) {}
 };
 
 std::vector<TimestampedVec> craftToTargetVectors;  // Vec field with timestamps (all spans combined)
@@ -163,6 +170,7 @@ std::vector<size_t> navStateLineToStateIndex;  // Map Nav State line number to a
 // 039 T032: true when -x was given a binary flight log (flight_log_format.h)
 // instead of the legacy text log; span extraction uses explicit records.
 bool xiaoBinaryLog = false;
+bool xiaoIsM2Log = false;  // 047: true when binary -x log carries M2 70-input layout
 
 // Forward declarations
 bool parseXiaoData(const std::string& xiaoLogPath);
@@ -2306,6 +2314,7 @@ int main(int argc, char** argv) {
   };
 
   std::string configFile = "autoc.ini";
+  bool configExplicitlyProvided = false;
   int option_index = 0;
   int c;
 
@@ -2319,6 +2328,7 @@ int main(int argc, char** argv) {
         break;
       case 'i':
         configFile = optarg;
+        configExplicitlyProvided = true;
         break;
       case kOptAllowS3Fetch:
         autoc::setDmpCacheAllowS3Fetch(true);
@@ -2380,6 +2390,28 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load xiao log data" << std::endl;
         return EXIT_FAILURE;
       }
+      if (xiaoIsM2Log) {
+        const auto& cfg = ConfigManager::getConfig();
+        if (!configExplicitlyProvided || cfg.mode != "tracker") {
+          std::cerr << "ERROR: M2 binary flight log '" << xiaoLogFile
+                    << "' requires an explicit tracker config (-i <tracker.ini> with Mode = tracker)\n"
+                    << "       so camera intrinsics, circular FOV vignette, mount offset, and airframe\n"
+                    << "       obstruction match the flight firmware (got '" << configFile
+                    << "', Mode=" << cfg.mode << ").\n"
+                    << "       Example: " << argv[0] << " -i autoc-tracker.ini -x " << xiaoLogFile
+                    << std::endl;
+          return EXIT_FAILURE;
+        }
+        renderer.isTrackerMode_ = true;
+        std::cout << "[RENDERER] M2 xiao flight mode: camera "
+                  << cfg.cameraPixelsH << "x" << cfg.cameraPixelsV
+                  << " @ " << cfg.cameraDegPerPixel << " deg/px"
+                  << " (FOV " << (cfg.cameraPixelsH * cfg.cameraDegPerPixel)
+                  << "x" << (cfg.cameraPixelsV * cfg.cameraDegPerPixel)
+                  << " deg, maxHalf=" << cfg.cameraMaxHalfAngleDeg
+                  << " deg, obstruction=" << cfg.airframeObstructionEnabled
+                  << ") from " << configFile << std::endl;
+      }
       if (!blackboxAircraftStates.empty()) {
         std::cout << "Xiao log data loaded: " << blackboxAircraftStates.size() << " states" << std::endl;
         renderer.inXiaoMode = true;
@@ -2420,6 +2452,10 @@ int main(int argc, char** argv) {
       std::cout << "  Home / End   Jump to start / end" << std::endl;
       std::cout << "  F            Rapid-finish" << std::endl;
       std::cout << "  f            Focus mode" << std::endl;
+      if (renderer.isTrackerMode_) {
+        std::cout << "  d            Toggle tracker detail overlays (3D FOV dome + wingtip beacons)" << std::endl;
+        std::cout << "  [ / ]        Previous / next perception or hull-contact event" << std::endl;
+      }
       std::cout << "  q            Quit" << std::endl;
 
       // Start the interactor
@@ -3067,11 +3103,10 @@ bool parseXiaoData(const std::string& xiaoLogPath) {
 }
 
 // 039 T032 — binary flight-log parse (-x with a downloaded flight_NNN.bin,
-// flight_log_format.h v2). Fills the SAME globals as the text parse; spans
-// come from explicit EngageHeader/SpanSummary records instead of console-line
-// regexes. Craft telemetry (pos/vel/rabbit) is carried per tick since v2, so
-// no INAV-blackbox join is needed. Note: TickRecords are engagement-scoped —
-// the 'a' full-flight trace shows engaged segments only.
+// 039 US3 / 047 T007 — parse binary flight log (v6..v9, BOTH M1 49-in and M2 70-in).
+// Self-describing reader: parses FileHeader prefix to determine num_inputs /
+// num_outputs / format_version and reads the scale table from the file, so
+// M1 and M2 v9 logs decode seamlessly without external S3 lookups.
 bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
   std::ifstream file(xiaoLogPath, std::ios::binary);
   if (!file.is_open()) {
@@ -3094,7 +3129,17 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
 
   using namespace flightlog;
 
-  const FileHeader* header = nullptr;
+  bool haveHeader = false;
+  uint8_t fmtVer = 0;
+  uint16_t numInputs = 0;
+  uint16_t numOutputs = 0;
+  bool isM2Log = false;
+  xiaoIsM2Log = false;
+  std::vector<float> scales;
+  int posBase = 0;
+  int velBase = 0;
+  int rabbitBase = 0;
+
   bool inSpan = false;
   unsigned long spanStartTimeMs = 0;
   unsigned long flightStartTimeMs = 0;
@@ -3108,275 +3153,418 @@ bool parseXiaoDataBinary(const std::string& xiaoLogPath) {
   auto closeSpan = [&]() {
     if (inSpan) {
       currentSpanData.endStateIdx = currentStateIdx > 0 ? currentStateIdx - 1 : 0;
-      if (!currentSpanData.vecs.empty()) {
+      if (!currentSpanData.vecs.empty() || !currentSpanData.directRabbitPoints.empty()) {
         xiaoSpanData.push_back(currentSpanData);
       }
       inSpan = false;
     }
   };
 
-  StreamWalker walker(blob.data(), blob.size());
-  RecordView v;
-  while (walker.next(v)) {
-    switch (v.type) {
-      case kFileHeader: {
-        header = v.as<FileHeader>();
-        // Loud-fail per contract: wrong version / corrupted scale table / layout
-        // mismatch is a hard error, never a best-effort render. Supports v6 & v7.
-        switch (validateFileHeader(*header, /*allow_v6=*/true)) {
-          case ValidateResult::kOk: break;
-          case ValidateResult::kBadMagic:
-            std::cerr << "flight log: bad magic — not a flight log" << std::endl;
-            return false;
-          case ValidateResult::kBadVersion:
-            std::cerr << "flight log: format_version "
-                      << (int)header->format_version << " unsupported (renderer reads v"
-                      << (int)kMinSupportedVersion << "-v" << (int)kFormatVersion << ")"
-                      << std::endl;
-            return false;
-          case ValidateResult::kBadScaleCrc:
-            std::cerr << "flight log: scale_table_crc mismatch — refusing to decode" << std::endl;
-            return false;
-          case ValidateResult::kBadLayout:
-            std::cerr << "flight log: input layout mismatch — refusing to decode" << std::endl;
-            return false;
-        }
-        break;
+  auto readLE = [&](size_t off, void* dst, size_t n) -> bool {
+    if (off + n > blob.size()) return false;
+    memcpy(dst, blob.data() + off, n);
+    return true;
+  };
+
+  size_t pos = 0;
+  while (pos < blob.size()) {
+    while (pos < blob.size() && blob[pos] == kPad) pos++;
+    if (pos >= blob.size()) break;
+    const uint8_t type = blob[pos];
+
+    if (type == kFileHeader) {
+      // Fixed v6..v9 prefix: type(1) + magic(4) + ver(1) + num_in(2) + num_out(2) + lay_ver(2) + lay_sig(8) = 20 B
+      constexpr size_t kPrefixBytes = 20;
+      if (pos + kPrefixBytes > blob.size()) {
+        std::cerr << "flight log: truncated FileHeader prefix at offset " << pos << std::endl;
+        return false;
+      }
+      uint32_t magic = 0;
+      uint16_t layVer = 0;
+      uint64_t laySig = 0;
+      readLE(pos + 1, &magic, 4);
+      fmtVer = blob[pos + 5];
+      readLE(pos + 6, &numInputs, 2);
+      readLE(pos + 8, &numOutputs, 2);
+      readLE(pos + 10, &layVer, 2);
+      readLE(pos + 12, &laySig, 8);
+
+      if (magic != kMagic) {
+        std::cerr << "flight log: bad magic — not a flight log" << std::endl;
+        return false;
+      }
+      if (fmtVer < kMinSupportedVersion || fmtVer > kFormatVersion) {
+        std::cerr << "flight log: format_version " << (int)fmtVer
+                  << " unsupported (renderer reads v" << (int)kMinSupportedVersion
+                  << "-v" << (int)kFormatVersion << ")" << std::endl;
+        return false;
+      }
+      if (numOutputs != 3 || layVer != kNNHistoryLayoutVersion) {
+        std::cerr << "flight log: unsupported outputs=" << numOutputs
+                  << " or layout_version=" << layVer << std::endl;
+        return false;
+      }
+      if (numInputs == NN_INPUT_COUNT && laySig == kNNInputLayoutSignature) {
+        isM2Log = false;
+      } else if (numInputs == TRACKER_NN_INPUT_COUNT && laySig == kTrackerInputLayoutSignature) {
+        isM2Log = true;
+      } else {
+        std::cerr << "flight log: input layout mismatch (num_inputs=" << numInputs
+                  << " sig=0x" << std::hex << laySig << std::dec << ")" << std::endl;
+        return false;
+      }
+      xiaoIsM2Log = isM2Log;
+
+      const int numScaled = static_cast<int>(numInputs) + static_cast<int>(numOutputs) + 10;
+      const size_t namesOff = pos + kPrefixBytes;
+      const size_t namesBytes = static_cast<size_t>(numInputs) * kNNSlotNameLen;
+      // After names: firmware_id(8) + weight_id(8) + program(96) + tick_ms(2) + cone(24) = 138 B
+      const size_t scalesOff = namesOff + namesBytes + 8 + 8 + 96 + 2 + 24;
+      const size_t scalesBytes = static_cast<size_t>(numScaled) * sizeof(float);
+      const size_t totalHeaderBytes = (scalesOff - pos) + scalesBytes + 4;
+      if (pos + totalHeaderBytes > blob.size()) {
+        std::cerr << "flight log: truncated FileHeader body at offset " << pos << std::endl;
+        return false;
       }
 
-      case kEngageHeader: {
-        closeSpan();
-        if (header && header->format_version <= 7) {
-          const EngageHeaderV7* eh7 = v.as<EngageHeaderV7>();
-          if (!eh7) {
-            std::cerr << "flight log: v6/v7 EngageHeader size mismatch" << std::endl;
-            return false;
-          }
-          currentOrigin = vec3(eh7->origin_ned[0], eh7->origin_ned[1], eh7->origin_ned[2]);
-          spanStartTimeMs = eh7->engage_timestamp_ms;
-          currentSpanData = SpanData();
-          currentSpanData.origin = currentOrigin;
-          currentSpanData.startStateIdx = currentStateIdx;
-          currentSpanData.pathIndex = eh7->path_index;
-        } else if (header && header->format_version == 8) {
-          const EngageHeaderV8* eh8 = v.as<EngageHeaderV8>();
-          if (!eh8) {
-            std::cerr << "flight log: v8 EngageHeader size mismatch" << std::endl;
-            return false;
-          }
-          currentOrigin = vec3(eh8->origin_ned[0], eh8->origin_ned[1], eh8->origin_ned[2]);
-          spanStartTimeMs = eh8->engage_timestamp_ms;
-          currentSpanData = SpanData();
-          currentSpanData.origin = currentOrigin;
-          currentSpanData.startStateIdx = currentStateIdx;
-          currentSpanData.pathIndex = eh8->path_index;
-        } else {
-          const EngageHeader* eh = v.as<EngageHeader>();
-          if (!eh) {
-            std::cerr << "flight log: v9 EngageHeader size mismatch" << std::endl;
-            return false;
-          }
-          currentOrigin = vec3(eh->origin_ned[0], eh->origin_ned[1], eh->origin_ned[2]);
-          spanStartTimeMs = eh->engage_timestamp_ms;
-          currentSpanData = SpanData();
-          currentSpanData.origin = currentOrigin;
-          currentSpanData.startStateIdx = currentStateIdx;
-          currentSpanData.pathIndex = eh->path_index;
+      // Verify name-table FNV-1a signature matches laySig
+      uint64_t calcSig = 0xcbf29ce484222325ull;
+      for (uint16_t i = 0; i < numInputs; ++i) {
+        const char* nm = reinterpret_cast<const char*>(blob.data() + namesOff + i * kNNSlotNameLen);
+        for (size_t k = 0; k < kNNSlotNameLen && nm[k] != '\0'; ++k) {
+          calcSig ^= static_cast<uint8_t>(nm[k]);
+          calcSig *= 0x100000001b3ull;
         }
-        inSpan = true;
-        break;
+        calcSig *= 0x100000001b3ull;
+      }
+      const uint32_t lv32 = layVer;
+      for (int b = 0; b < 4; ++b) {
+        calcSig ^= static_cast<uint8_t>((lv32 >> (8 * b)) & 0xFFu);
+        calcSig *= 0x100000001b3ull;
+      }
+      if (calcSig != laySig) {
+        std::cerr << "flight log: header name-table signature mismatch" << std::endl;
+        return false;
       }
 
-      case kTick: {
-        if (!header) {
-          std::cerr << "flight log: tick before FileHeader — corrupt stream" << std::endl;
+      scales.resize(numScaled);
+      readLE(scalesOff, scales.data(), scalesBytes);
+      uint32_t fileCrc = 0;
+      readLE(scalesOff + scalesBytes, &fileCrc, 4);
+      if (crc32(scales.data(), scalesBytes) != fileCrc) {
+        std::cerr << "flight log: scale_table_crc mismatch — refusing to decode" << std::endl;
+        return false;
+      }
+      for (float sc : scales) {
+        if (!(sc > 0.0f)) {
+          std::cerr << "flight log: incomplete scale table (zero entry)" << std::endl;
           return false;
         }
-        tickCount++;
+      }
+      posBase = static_cast<int>(numInputs) + static_cast<int>(numOutputs);
+      velBase = posBase + 3;
+      rabbitBase = velBase + 3;
+      haveHeader = true;
+      pos += totalHeaderBytes;
+      continue;
+    }
 
-        float in[kNumInputs], out[kNumOutputs], posv[3], velv[3], rabbitv[3];
-        uint32_t tickTimestampMs = 0;
-        uint16_t rcSent[3] = {1500, 1500, 1500};
-        if (header->format_version == 6) {
-          const TickRecordV6* tr6 = v.as<TickRecordV6>();
-          if (!tr6) {
-            std::cerr << "flight log: v6 TickRecord size mismatch" << std::endl;
-            return false;
-          }
-          decodeTick(*tr6, header->scales, in, out, posv, velv, rabbitv);
-          tickTimestampMs = tr6->timestamp_ms;
-          rcSent[0] = tr6->rc_sent[0];
-          rcSent[1] = tr6->rc_sent[1];
-          rcSent[2] = tr6->rc_sent[2];
-        } else if (header->format_version <= 8) {
-          const TickRecordV7* tr7 = v.as<TickRecordV7>();
-          if (!tr7) {
-            std::cerr << "flight log: v7/v8 TickRecord size mismatch" << std::endl;
-            return false;
-          }
-          decodeTick(*tr7, header->scales, in, out, posv, velv, rabbitv);
-          tickTimestampMs = tr7->timestamp_ms;
-          rcSent[0] = tr7->rc_sent[0];
-          rcSent[1] = tr7->rc_sent[1];
-          rcSent[2] = tr7->rc_sent[2];
+    if (!haveHeader) {
+      std::cerr << "flight log: record type " << (int)type << " before FileHeader" << std::endl;
+      return false;
+    }
+
+    if (type == kEngageHeader) {
+      closeSpan();
+      const size_t sz = (fmtVer <= 7) ? sizeof(EngageHeaderV7)
+                       : (fmtVer == 8) ? sizeof(EngageHeaderV8)
+                                       : sizeof(EngageHeader);
+      if (pos + sz > blob.size()) {
+        std::cerr << "flight log: truncated EngageHeader at offset " << pos << std::endl;
+        return false;
+      }
+      currentSpanData = SpanData();
+      currentSpanData.isM2 = isM2Log;
+      if (fmtVer <= 7) {
+        EngageHeaderV7 eh{};
+        readLE(pos, &eh, sizeof(eh));
+        currentOrigin = vec3(eh.origin_ned[0], eh.origin_ned[1], eh.origin_ned[2]);
+        spanStartTimeMs = eh.engage_timestamp_ms;
+        currentSpanData.pathIndex = eh.path_index;
+      } else if (fmtVer == 8) {
+        EngageHeaderV8 eh{};
+        readLE(pos, &eh, sizeof(eh));
+        currentOrigin = vec3(eh.origin_ned[0], eh.origin_ned[1], eh.origin_ned[2]);
+        spanStartTimeMs = eh.engage_timestamp_ms;
+        currentSpanData.pathIndex = eh.path_index;
+      } else {
+        EngageHeader eh{};
+        readLE(pos, &eh, sizeof(eh));
+        currentOrigin = vec3(eh.origin_ned[0], eh.origin_ned[1], eh.origin_ned[2]);
+        spanStartTimeMs = eh.engage_timestamp_ms;
+        currentSpanData.pathIndex = eh.path_index;
+        currentSpanData.sourceScenarioIndex = eh.source_scenario_index;
+      }
+      currentSpanData.origin = currentOrigin;
+      currentSpanData.startStateIdx = currentStateIdx;
+      inSpan = true;
+      pos += sz;
+      continue;
+    }
+
+    if (type == kTick) {
+      // Dynamic TickRecord layout:
+      //   type(1) + ts(4) + counter(2) + inputs(2*numInputs) + outputs(2*numOutputs)
+      //   + pos(6) + vel(6) + rabbit(6) + reset(1) + path(1) + rc_sent(6) + valid(1) + step_score(2)
+      //   [+ v7: inav_ts_us(4) + status_flags(4)]
+      //   [+ v9: target_quat(8)]
+      const size_t baseSz = 1 + 4 + 2 + 2u * numInputs + 2u * numOutputs + 18 + 1 + 1 + 6 + 1 + 2;
+      const size_t tickSz = baseSz + (fmtVer >= 7 ? 8u : 0u) + (fmtVer >= 9 ? 8u : 0u);
+      if (pos + tickSz > blob.size()) {
+        std::cerr << "flight log: truncated TickRecord at offset " << pos << std::endl;
+        return false;
+      }
+      tickCount++;
+
+      size_t p = pos + 1;
+      uint32_t tickTimestampMs = 0;
+      readLE(p, &tickTimestampMs, 4); p += 4;
+      p += 2;  // tick_counter
+
+      std::vector<float> in(numInputs);
+      for (uint16_t i = 0; i < numInputs; ++i) {
+        int16_t raw = 0;
+        readLE(p, &raw, 2); p += 2;
+        in[i] = decodeScaled(raw, scales[i]);
+      }
+      p += 2u * numOutputs;  // outputs (not needed for 3D trace)
+
+      float posv[3], velv[3], rabbitv[3];
+      for (int i = 0; i < 3; ++i) {
+        int16_t raw = 0; readLE(p, &raw, 2); p += 2;
+        posv[i] = decodeScaled(raw, scales[posBase + i]);
+      }
+      for (int i = 0; i < 3; ++i) {
+        int16_t raw = 0; readLE(p, &raw, 2); p += 2;
+        velv[i] = decodeScaled(raw, scales[velBase + i]);
+      }
+      for (int i = 0; i < 3; ++i) {
+        int16_t raw = 0; readLE(p, &raw, 2); p += 2;
+        rabbitv[i] = decodeScaled(raw, scales[rabbitBase + i]);
+      }
+      p += 2;  // recurrent_reset + path_index
+      uint16_t rcSent[3] = {1500, 1500, 1500};
+      readLE(p, rcSent, 6); p += 6;
+      p += 3;  // state_valid + step_score
+      uint32_t tickStatusFlags = 0;
+      if (fmtVer >= 7) {
+        p += 4;  // inav_timestamp_us
+        readLE(p, &tickStatusFlags, 4); p += 4;
+      }
+
+      quat targetQuat(1.0f, 0.0f, 0.0f, 0.0f);
+      if (fmtVer >= 9) {
+        int16_t tqRaw[4] = {32767, 0, 0, 0};
+        readLE(p, tqRaw, 8); p += 8;
+        targetQuat = quat(decodeScaled(tqRaw[0], kScaleUnit),
+                          decodeScaled(tqRaw[1], kScaleUnit),
+                          decodeScaled(tqRaw[2], kScaleUnit),
+                          decodeScaled(tqRaw[3], kScaleUnit));
+        if (targetQuat.norm() > 0.0f) targetQuat.normalize();
+      }
+      pos += tickSz;
+
+      if (!flightStartSet) {
+        flightStartTimeMs = tickTimestampMs;
+        flightStartSet = true;
+      }
+
+      vec3 virtualPosition(posv[0], posv[1], posv[2]);
+      vec3 position = virtualPosition + currentOrigin;  // raw NED
+      vec3 velocity_vector(velv[0], velv[1], velv[2]);
+
+      const int qWIdx = isM2Log ? static_cast<int>(TrackerInput::QUAT_W) : static_cast<int>(PathgenInput::QUAT_W);
+      const int airspeedIdx = isM2Log ? static_cast<int>(TrackerInput::AIRSPEED) : static_cast<int>(PathgenInput::AIRSPEED);
+      quat earthToBody(in[qWIdx], in[qWIdx + 1], in[qWIdx + 2], in[qWIdx + 3]);
+      if (earthToBody.norm() > 0.0f) earthToBody.normalize();
+
+      if (inSpan) {
+        vec3 directRabbit(rabbitv[0], rabbitv[1], rabbitv[2]);
+        directRabbit[2] = directRabbit[2] + SIM_INITIAL_ALTITUDE;
+        currentSpanData.directRabbitPoints.push_back(directRabbit);
+        currentSpanData.targetQuats.push_back(targetQuat);
+
+        if (isM2Log) {
+          // 047 T007: self-contained M2 virtual-target trace from TickRecord.rabbit + target_quat
+          currentSpanData.rabbitPoints.push_back(directRabbit);
+          currentSpanData.rabbitTimesMs.push_back(
+              static_cast<unsigned long>(tickTimestampMs - spanStartTimeMs));
+          vec3 world = vec3(rabbitv[0], rabbitv[1], rabbitv[2]) - virtualPosition;
+          TimestampedVec tv(world, (unsigned long)(tickTimestampMs - spanStartTimeMs) * 1000UL);
+          currentSpanData.vecs.push_back(tv);
+          allVecPoints.push_back(tv);
+
+          // Synthesize per-tick CameraViewSample from logged NN beacon inputs +
+          // active tracker camera config (xiaoblesense_m2_sim runs PERFECT mode
+          // with identity mount_orientation_body).
+          CameraViewSample cv{};
+          const auto& cfg = ConfigManager::getConfig();
+          const vec3 mountOffset(static_cast<scalar>(cfg.cameraMountOffsetX),
+                                 static_cast<scalar>(cfg.cameraMountOffsetY),
+                                 static_cast<scalar>(cfg.cameraMountOffsetZ));
+          vec3 chasePosShifted = virtualPosition;
+          chasePosShifted[2] += SIM_INITIAL_ALTITUDE;
+          cv.camera_pose_world_pos = chasePosShifted + earthToBody * mountOffset;
+          cv.camera_pose_world_orient = earthToBody;
+          cv.camera_fov_h_deg = static_cast<float>(cfg.cameraPixelsH * cfg.cameraDegPerPixel);
+          cv.camera_fov_v_deg = static_cast<float>(cfg.cameraPixelsV * cfg.cameraDegPerPixel);
+
+          cv.beacon_left.bearing_x_rad = in[static_cast<int>(TrackerInput::BEACON_L_X_NOW)];
+          cv.beacon_left.bearing_y_rad = in[static_cast<int>(TrackerInput::BEACON_L_Y_NOW)];
+          cv.beacon_left.cep = in[static_cast<int>(TrackerInput::BEACON_L_CEP_NOW)];
+          cv.beacon_left.lock_state =
+              (cv.beacon_left.cep < autoc::eval::kCepSentinelThreshold) ? 2 : 0;
+          cv.beacon_left.raw_margin = 0.0f;
+
+          cv.beacon_right.bearing_x_rad = in[static_cast<int>(TrackerInput::BEACON_R_X_NOW)];
+          cv.beacon_right.bearing_y_rad = in[static_cast<int>(TrackerInput::BEACON_R_Y_NOW)];
+          cv.beacon_right.cep = in[static_cast<int>(TrackerInput::BEACON_R_CEP_NOW)];
+          cv.beacon_right.lock_state =
+              (cv.beacon_right.cep < autoc::eval::kCepSentinelThreshold) ? 2 : 0;
+          cv.beacon_right.raw_margin = 0.0f;
+
+          currentSpanData.cameraViews.push_back(cv);
+          currentSpanData.chaseQuats.push_back(earthToBody);
+          currentSpanData.virtualHullContacts.push_back(
+              (tickStatusFlags & kStatusVirtualHullContact) != 0);
         } else {
-          const TickRecord* tr = v.as<TickRecord>();
-          if (!tr) {
-            std::cerr << "flight log: v9 TickRecord size mismatch" << std::endl;
-            return false;
-          }
-          decodeTick(*tr, header->scales, in, out, posv, velv, rabbitv);
-          tickTimestampMs = tr->timestamp_ms;
-          rcSent[0] = tr->rc_sent[0];
-          rcSent[1] = tr->rc_sent[1];
-          rcSent[2] = tr->rc_sent[2];
-        }
-
-        if (!flightStartSet) {
-          flightStartTimeMs = tickTimestampMs;
-          flightStartSet = true;
-        }
-
-        vec3 virtualPosition(posv[0], posv[1], posv[2]);
-        vec3 position = virtualPosition + currentOrigin;  // raw NED
-        vec3 velocity_vector(velv[0], velv[1], velv[2]);
-        quat earthToBody(in[static_cast<int>(PathgenInput::QUAT_W)],
-                         in[static_cast<int>(PathgenInput::QUAT_X)],
-                         in[static_cast<int>(PathgenInput::QUAT_Y)],
-                         in[static_cast<int>(PathgenInput::QUAT_Z)]);
-        if (earthToBody.norm() > 0.0f) earthToBody.normalize();
-
-        // Rabbit reconstruction from the NOW direction-cosine slot — same
-        // first-principles math as the text path (see parseXiaoData); the
-        // ground-truth rabbit fields land in directRabbitPoints.
-        if (inSpan) {
-          // ⚠️ 041 P2-8 — THE LOG STORES POST-SCALE NN UNITS, NOT PHYSICAL UNITS.
-          // Every slot the gather divides by a k*Scale constant must have that
-          // constant multiplied back in before it is used as metres or m/s.
           scalar tx = in[static_cast<int>(PathgenInput::TARGET_X_NOW)];
           scalar ty = in[static_cast<int>(PathgenInput::TARGET_Y_NOW)];
           scalar tz = in[static_cast<int>(PathgenInput::TARGET_Z_NOW)];
           scalar dist = xiaoDistToMeters(in[static_cast<int>(PathgenInput::DIST_NOW)]);
           if (dist > 0.01f) {
             vec3 body(tx * dist, ty * dist, tz * dist);
-            vec3 world = earthToBody * body;  // body→world (q_BE)
+            vec3 world = earthToBody * body;
             vec3 rabbitPos = virtualPosition + world;
             rabbitPos[2] = rabbitPos[2] + SIM_INITIAL_ALTITUDE;
             currentSpanData.rabbitPoints.push_back(rabbitPos);
             currentSpanData.rabbitTimesMs.push_back(
                 static_cast<unsigned long>(tickTimestampMs - spanStartTimeMs));
-
             TimestampedVec tv(world,
                               (unsigned long)(tickTimestampMs - spanStartTimeMs) * 1000UL);
             currentSpanData.vecs.push_back(tv);
             allVecPoints.push_back(tv);
           }
-          vec3 directRabbit(rabbitv[0], rabbitv[1], rabbitv[2]);
-          directRabbit[2] = directRabbit[2] + SIM_INITIAL_ALTITUDE;
-          currentSpanData.directRabbitPoints.push_back(directRabbit);
         }
-
-        // Same coincident-point filter as the text path.
-        bool addState = blackboxPoints.empty() ||
-                        (position - blackboxPoints.back()).norm() > static_cast<scalar>(0.01f);
-        navStateLineToStateIndex.push_back(addState ? fullBlackboxAircraftStates.size()
-                                                    : SIZE_MAX);
-        if (addState) {
-          blackboxPoints.push_back(position);
-          xiaoVirtualPositions.push_back(virtualPosition);
-
-          // 045 F-14: populate dRelVel from AIRSPEED * kCruiseSpeed_mps
-          // (not |closing_rate|), falling back to |velocity_vector| if zero.
-          scalar speed = xiaoAirspeedToMps(in[static_cast<int>(PathgenInput::AIRSPEED)]);
-          if (speed < 0.01f) speed = velocity_vector.norm();
-
-          // 045 F-14: Xiao writes inverted pitch PWM (1500 - pitch*500); negate on decode.
-          scalar rollCmd = xiaoRcToRollCmd(rcSent[0]);
-          scalar pitchCmd = xiaoRcToPitchCmd(rcSent[1]);
-          scalar throttleCmd = xiaoRcToThrottleCmd(rcSent[2]);
-
-          unsigned long absoluteTimeUs =
-              (unsigned long)(tickTimestampMs - flightStartTimeMs) * 1000UL;
-
-          AircraftState state(
-              static_cast<int>(blackboxAircraftStates.size()),
-              speed, velocity_vector, earthToBody, position,
-              pitchCmd, rollCmd, throttleCmd, absoluteTimeUs);
-          blackboxAircraftStates.push_back(state);
-          fullBlackboxAircraftStates.push_back(state);
-          currentStateIdx++;
-        }
-        break;
       }
 
-      case kEvent: {
-        const EventRecord* ev = v.as<EventRecord>();
-        if (ev->code == kEventDisengage) closeSpan();
-        break;
+      bool addState = blackboxPoints.empty() ||
+                      (position - blackboxPoints.back()).norm() > static_cast<scalar>(0.01f);
+      navStateLineToStateIndex.push_back(addState ? fullBlackboxAircraftStates.size()
+                                                  : SIZE_MAX);
+      if (addState) {
+        blackboxPoints.push_back(position);
+        xiaoVirtualPositions.push_back(virtualPosition);
+
+        scalar speed = xiaoAirspeedToMps(in[airspeedIdx]);
+        if (speed < 0.01f) speed = velocity_vector.norm();
+
+        scalar rollCmd = xiaoRcToRollCmd(rcSent[0]);
+        scalar pitchCmd = xiaoRcToPitchCmd(rcSent[1]);
+        scalar throttleCmd = xiaoRcToThrottleCmd(rcSent[2]);
+
+        unsigned long absoluteTimeUs =
+            (unsigned long)(tickTimestampMs - flightStartTimeMs) * 1000UL;
+
+        AircraftState state(
+            static_cast<int>(blackboxAircraftStates.size()),
+            speed, velocity_vector, earthToBody, position,
+            pitchCmd, rollCmd, throttleCmd, absoluteTimeUs);
+        blackboxAircraftStates.push_back(state);
+        fullBlackboxAircraftStates.push_back(state);
+        currentStateIdx++;
       }
-
-      case kSpanSummary:
-        closeSpan();
-        break;
-
-      case kFlightState: {
-        // Armed-but-not-engaged breadcrumb (raw INAV frame): the connective
-        // tissue that keeps the 'a' all-flight trace continuous between spans.
-        if (!header) {
-          std::cerr << "flight log: FlightState before FileHeader — corrupt stream" << std::endl;
-          return false;
-        }
-        const FlightStateRecord* fs = v.as<FlightStateRecord>();
-        if (!flightStartSet) {
-          flightStartTimeMs = fs->timestamp_ms;
-          flightStartSet = true;
-        }
-        vec3 position(decodeScaled(fs->pos_raw[0], header->scales[kScalePosBase]),
-                      decodeScaled(fs->pos_raw[1], header->scales[kScalePosBase + 1]),
-                      decodeScaled(fs->pos_raw[2], header->scales[kScalePosBase + 2]));
-        vec3 velocity_vector(decodeScaled(fs->vel[0], header->scales[kScaleVelBase]),
-                             decodeScaled(fs->vel[1], header->scales[kScaleVelBase + 1]),
-                             decodeScaled(fs->vel[2], header->scales[kScaleVelBase + 2]));
-        quat earthToBody(decodeScaled(fs->quat[0], kScaleUnit),
-                         decodeScaled(fs->quat[1], kScaleUnit),
-                         decodeScaled(fs->quat[2], kScaleUnit),
-                         decodeScaled(fs->quat[3], kScaleUnit));
-        if (earthToBody.norm() > 0.0f) earthToBody.normalize();
-
-        bool addState = blackboxPoints.empty() ||
-                        (position - blackboxPoints.back()).norm() > static_cast<scalar>(0.01f);
-        navStateLineToStateIndex.push_back(addState ? fullBlackboxAircraftStates.size()
-                                                    : SIZE_MAX);
-        if (addState) {
-          blackboxPoints.push_back(position);
-          xiaoVirtualPositions.push_back(position);  // no engage frame outside spans
-          unsigned long absoluteTimeUs =
-              (unsigned long)(fs->timestamp_ms - flightStartTimeMs) * 1000UL;
-          AircraftState state(
-              static_cast<int>(blackboxAircraftStates.size()),
-              velocity_vector.norm(), velocity_vector, earthToBody, position,
-              0.0f, 0.0f, 0.0f, absoluteTimeUs);
-          blackboxAircraftStates.push_back(state);
-          fullBlackboxAircraftStates.push_back(state);
-          currentStateIdx++;
-        }
-        break;
-      }
-
-      default:
-        break;
+      continue;
     }
-  }
-  if (walker.failed()) {
-    std::cerr << "flight log: parse error at offset " << walker.position()
-              << " (unknown record type or truncated record)" << std::endl;
+
+    if (type == kEvent) {
+      if (pos + sizeof(EventRecord) > blob.size()) {
+        std::cerr << "flight log: truncated EventRecord at offset " << pos << std::endl;
+        return false;
+      }
+      EventRecord ev{};
+      readLE(pos, &ev, sizeof(ev));
+      if (ev.code == kEventDisengage) closeSpan();
+      pos += sizeof(EventRecord);
+      continue;
+    }
+
+    if (type == kSpanSummary) {
+      if (pos + sizeof(SpanSummary) > blob.size()) {
+        std::cerr << "flight log: truncated SpanSummary at offset " << pos << std::endl;
+        return false;
+      }
+      closeSpan();
+      pos += sizeof(SpanSummary);
+      continue;
+    }
+
+    if (type == kFlightState) {
+      if (pos + sizeof(FlightStateRecord) > blob.size()) {
+        std::cerr << "flight log: truncated FlightStateRecord at offset " << pos << std::endl;
+        return false;
+      }
+      FlightStateRecord fs{};
+      readLE(pos, &fs, sizeof(fs));
+      pos += sizeof(FlightStateRecord);
+
+      if (!flightStartSet) {
+        flightStartTimeMs = fs.timestamp_ms;
+        flightStartSet = true;
+      }
+      vec3 position(decodeScaled(fs.pos_raw[0], scales[posBase]),
+                    decodeScaled(fs.pos_raw[1], scales[posBase + 1]),
+                    decodeScaled(fs.pos_raw[2], scales[posBase + 2]));
+      vec3 velocity_vector(decodeScaled(fs.vel[0], scales[velBase]),
+                           decodeScaled(fs.vel[1], scales[velBase + 1]),
+                           decodeScaled(fs.vel[2], scales[velBase + 2]));
+      quat earthToBody(decodeScaled(fs.quat[0], kScaleUnit),
+                       decodeScaled(fs.quat[1], kScaleUnit),
+                       decodeScaled(fs.quat[2], kScaleUnit),
+                       decodeScaled(fs.quat[3], kScaleUnit));
+      if (earthToBody.norm() > 0.0f) earthToBody.normalize();
+
+      bool addState = blackboxPoints.empty() ||
+                      (position - blackboxPoints.back()).norm() > static_cast<scalar>(0.01f);
+      navStateLineToStateIndex.push_back(addState ? fullBlackboxAircraftStates.size()
+                                                  : SIZE_MAX);
+      if (addState) {
+        blackboxPoints.push_back(position);
+        xiaoVirtualPositions.push_back(position);
+        unsigned long absoluteTimeUs =
+            (unsigned long)(fs.timestamp_ms - flightStartTimeMs) * 1000UL;
+        AircraftState state(
+            static_cast<int>(blackboxAircraftStates.size()),
+            velocity_vector.norm(), velocity_vector, earthToBody, position,
+            0.0f, 0.0f, 0.0f, absoluteTimeUs);
+        blackboxAircraftStates.push_back(state);
+        fullBlackboxAircraftStates.push_back(state);
+        currentStateIdx++;
+      }
+      continue;
+    }
+
+    std::cerr << "flight log: unknown record type 0x" << std::hex << (int)type
+              << std::dec << " at offset " << pos << std::endl;
     return false;
   }
   closeSpan();
 
   craftToTargetVectors = allVecPoints;
 
-  std::cout << "Parsed binary flight log: " << blackboxAircraftStates.size() << " states ("
+  std::cout << "Parsed binary flight log (" << (isM2Log ? "M2" : "M1")
+            << " v" << (int)fmtVer << ", " << numInputs << "-in): "
+            << blackboxAircraftStates.size() << " states ("
             << tickCount << " ticks), " << craftToTargetVectors.size() << " vecs, "
             << xiaoSpanData.size() << " spans" << std::endl;
   return !blackboxAircraftStates.empty();
@@ -4054,62 +4242,98 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
     hideAll();
     return;
   }
-  if (arenaIndex < 0 ||
-      arenaIndex >= static_cast<int>(camsByScenario.size())) {
-    hideAll();
-    return;
-  }
-  const auto& camList = camsByScenario[arenaIndex];
-  if (camList.empty()) {
-    hideAll();
-    return;
-  }
 
-  // Find the current tick from the state timestamps, then convert to a CAMERA
-  // index.
-  //
-  // ⚠️ 041 T024 — THIS CONVERSION WAS MISSING, and single-stepping is where it
-  // shows. The old comment here claimed "cameraViewList is index-parallel per
-  // M8b contract"; the mountQ block further down says in detail why that is
-  // false — `statesByScenario` carries the pre-loop initial state at slot 0, so
-  //
-  //     cams[j]  <->  states[j + 1]
-  //
-  // The loop below picks a STATE index, and the result was then used directly
-  // to index `camList`. That displayed the camera view from ONE TICK LATER than
-  // the aircraft state being drawn beside it: step forward a frame and the HUD
-  // moved before the aircraft did. Harmless in continuous playback at 20 Hz,
-  // plainly visible when stepping tick by tick.
-  //
-  // mountQ's `stateIdx = camIdx + 1` below is unchanged and stays correct: it
-  // wants the state matching the camera it is drawing, which is exactly the
-  // relationship above.
-  //
-  // ⚠️ VERIFIED BY EYE ONLY. Every display surface — this HUD, the tape
-  // geometry, the stopwatch tick readout (a THIRD, independent derivation:
-  // currentTime / tickSec), the controls and the streak overlay — resolves its
-  // own index from `currentTime` separately, so there is no single answer to
-  // "which tick is on screen" to be right or wrong against. Making that
-  // analytic is filed in specs/BACKLOG.md ("Make 'is every renderer surface on
-  // the same tick?' ANALYTIC instead of visual").
-  size_t stateIdx = 0;
-  if (arenaIndex < static_cast<int>(statesByScenario.size())) {
-    const auto& states = statesByScenario[arenaIndex];
-    for (size_t i = 0; i < states.size(); ++i) {
-      gp_scalar t = static_cast<gp_scalar>(states[i].getSimTimeMsec()) /
-                    static_cast<gp_scalar>(1000.0f);
-      if (t > currentTime) break;
-      stateIdx = i;
+  const CameraViewSample* camPtr = nullptr;
+  size_t camIdx = 0;
+  bool isXiaoM2Panel = false;
+  int panelCacheKey = arenaIndex;
+  gp_quat xiaoChaseQuat = gp_quat::Identity();
+
+  if (inXiaoOnlyMode) {
+    if (showingFullFlight ||
+        currentTestIndex < 0 ||
+        currentTestIndex >= static_cast<int>(xiaoSpanData.size())) {
+      hideAll();
+      return;
     }
+    const SpanData& sp = xiaoSpanData[currentTestIndex];
+    if (!sp.isM2 || sp.cameraViews.empty() ||
+        sp.rabbitTimesMs.size() != sp.cameraViews.size()) {
+      hideAll();
+      return;
+    }
+    const scalar tMs = currentTime * static_cast<scalar>(1000.0f);
+    size_t idx = 0;
+    for (size_t k = 0; k < sp.rabbitTimesMs.size(); ++k) {
+      if (static_cast<scalar>(sp.rabbitTimesMs[k]) > tMs) break;
+      idx = k;
+    }
+    camIdx = idx;
+    camPtr = &sp.cameraViews[camIdx];
+    if (camIdx < sp.chaseQuats.size()) {
+      xiaoChaseQuat = sp.chaseQuats[camIdx];
+    }
+    isXiaoM2Panel = true;
+    panelCacheKey = -1000 - currentTestIndex;
   } else {
-    stateIdx = camList.size();   // clamps to the last camera below
-  }
-  // state index -> camera index. Slot 0 is the pre-loop state and has no view,
-  // so it maps to the first one.
-  size_t camIdx = (stateIdx > 0) ? stateIdx - 1 : 0;
-  if (camIdx >= camList.size()) camIdx = camList.size() - 1;
+    if (arenaIndex < 0 ||
+        arenaIndex >= static_cast<int>(camsByScenario.size())) {
+      hideAll();
+      return;
+    }
+    const auto& camList = camsByScenario[arenaIndex];
+    if (camList.empty()) {
+      hideAll();
+      return;
+    }
 
-  const CameraViewSample& cam = camList[camIdx];
+    // Find the current tick from the state timestamps, then convert to a CAMERA
+    // index.
+    //
+    // ⚠️ 041 T024 — THIS CONVERSION WAS MISSING, and single-stepping is where it
+    // shows. The old comment here claimed "cameraViewList is index-parallel per
+    // M8b contract"; the mountQ block further down says in detail why that is
+    // false — `statesByScenario` carries the pre-loop initial state at slot 0, so
+    //
+    //     cams[j]  <->  states[j + 1]
+    //
+    // The loop below picks a STATE index, and the result was then used directly
+    // to index `camList`. That displayed the camera view from ONE TICK LATER than
+    // the aircraft state being drawn beside it: step forward a frame and the HUD
+    // moved before the aircraft did. Harmless in continuous playback at 20 Hz,
+    // plainly visible when stepping tick by tick.
+    //
+    // mountQ's `stateIdx = camIdx + 1` below is unchanged and stays correct: it
+    // wants the state matching the camera it is drawing, which is exactly the
+    // relationship above.
+    //
+    // ⚠️ VERIFIED BY EYE ONLY. Every display surface — this HUD, the tape
+    // geometry, the stopwatch tick readout (a THIRD, independent derivation:
+    // currentTime / tickSec), the controls and the streak overlay — resolves its
+    // own index from `currentTime` separately, so there is no single answer to
+    // "which tick is on screen" to be right or wrong against. Making that
+    // analytic is filed in specs/BACKLOG.md ("Make 'is every renderer surface on
+    // the same tick?' ANALYTIC instead of visual").
+    size_t stateIdx = 0;
+    if (arenaIndex < static_cast<int>(statesByScenario.size())) {
+      const auto& states = statesByScenario[arenaIndex];
+      for (size_t i = 0; i < states.size(); ++i) {
+        gp_scalar t = static_cast<gp_scalar>(states[i].getSimTimeMsec()) /
+                      static_cast<gp_scalar>(1000.0f);
+        if (t > currentTime) break;
+        stateIdx = i;
+      }
+    } else {
+      stateIdx = camList.size();   // clamps to the last camera below
+    }
+    // state index -> camera index. Slot 0 is the pre-loop state and has no view,
+    // so it maps to the first one.
+    camIdx = (stateIdx > 0) ? stateIdx - 1 : 0;
+    if (camIdx >= camList.size()) camIdx = camList.size() - 1;
+    camPtr = &camList[camIdx];
+  }
+
+  const CameraViewSample& cam = *camPtr;
 
   // Window-coord rectangle. Top-left area, away from the right-side
   // existing HUD (clock/stick/throttle/attitude/velocity bar).
@@ -4195,9 +4419,13 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   // is honest about the rest.
   // =========================================================================
 
-  // 046 — single-sourced from camera_config.h / beacon_config.h (no local literals).
-  constexpr scalar kCamOffsetY = static_cast<scalar>(autoc::eval::kCameraMountOffsetY);
-  constexpr scalar kCamOffsetZ = static_cast<scalar>(autoc::eval::kCameraMountOffsetZ);
+  // 046 — single-sourced from active tracker config (falling back to camera_config.h / beacon_config.h).
+  const scalar kCamOffsetY = ConfigManager::isInitialized()
+      ? static_cast<scalar>(ConfigManager::getConfig().cameraMountOffsetY)
+      : static_cast<scalar>(autoc::eval::kCameraMountOffsetY);
+  const scalar kCamOffsetZ = ConfigManager::isInitialized()
+      ? static_cast<scalar>(ConfigManager::getConfig().cameraMountOffsetZ)
+      : static_cast<scalar>(autoc::eval::kCameraMountOffsetZ);
   constexpr scalar kBeaconSepM = static_cast<scalar>(2.0f) * static_cast<scalar>(autoc::eval::kBeaconMountY);
 
   const scalar half_h_rad_panel = fov_h * static_cast<scalar>(M_PI / 360.0);
@@ -4259,15 +4487,17 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   static uint64_t cachedGpHash = 0;
   static gp_quat cachedMountQ = gp_quat::Identity();
   gp_quat mountQ = gp_quat::Identity();
-  {
+  if (isXiaoM2Panel) {
+    mountQ = (xiaoChaseQuat.inverse() * cam.camera_pose_world_orient).normalized();
+  } else {
     const auto& states = statesByScenario[arenaIndex];
     const size_t stateIdx = camIdx + 1;  // the +1 is the offset above
-    if (arenaIndex == cachedArena && evalResults.gpHash == cachedGpHash) {
+    if (panelCacheKey == cachedArena && evalResults.gpHash == cachedGpHash) {
       mountQ = cachedMountQ;
     } else if (stateIdx < states.size()) {
       mountQ = states[stateIdx].getOrientation().inverse() * cam.camera_pose_world_orient;
       mountQ.normalize();
-      cachedArena = arenaIndex;
+      cachedArena = panelCacheKey;
       cachedGpHash = evalResults.gpHash;
       cachedMountQ = mountQ;
     }
@@ -4427,19 +4657,40 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
     static std::vector<HatchCell> hatch;
     static int hatchArena = -1;
     static uint64_t hatchGpHash = 0;
-    if (arenaIndex != hatchArena || evalResults.gpHash != hatchGpHash) {
-      hatchArena = arenaIndex;
+    if (panelCacheKey != hatchArena || evalResults.gpHash != hatchGpHash) {
+      hatchArena = panelCacheKey;
       hatchGpHash = evalResults.gpHash;
       hatch.clear();
-      // ⚠️ Compiled-in defaults: the dmp carries no airframe/camera config (the
-      // standing self-describing-dmp backlog item). Correct for every 040-era
-      // dmp; an older replay would draw the current airframe over someone
-      // else's flight. Mount translation and wing thickness are likewise not
-      // recoverable — see the frame note at the top of this block.
-      const autoc::eval::AirframeObstruction airframe =
+      autoc::eval::AirframeObstruction airframe =
           autoc::eval::hb1AirframeObstruction();
-      const autoc::eval::CameraConfig ccfg{};
-      const gp_vec3 mount = ccfg.mount_offset_body;
+      autoc::eval::CameraConfig ccfg{};
+      gp_vec3 mount = ccfg.mount_offset_body;
+      if (ConfigManager::isInitialized()) {
+        const auto& cfg = ConfigManager::getConfig();
+        ccfg.pixels_h = cfg.cameraPixelsH;
+        ccfg.pixels_v = cfg.cameraPixelsV;
+        airframe.enabled = (cfg.airframeObstructionEnabled != 0);
+        airframe.wing_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMinX),
+                                    static_cast<gp_scalar>(cfg.airframeWingMinY),
+                                    static_cast<gp_scalar>(cfg.airframeWingMinZ));
+        airframe.wing_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeWingMaxX),
+                                    static_cast<gp_scalar>(cfg.airframeWingMaxY),
+                                    static_cast<gp_scalar>(cfg.airframeWingMaxZ));
+        airframe.nose_min = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMinX),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMinY),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMinZ));
+        airframe.nose_max = gp_vec3(static_cast<gp_scalar>(cfg.airframeNoseMaxX),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMaxY),
+                                    static_cast<gp_scalar>(cfg.airframeNoseMaxZ));
+        airframe.prop_plane_x = static_cast<gp_scalar>(cfg.airframePropPlaneX);
+        airframe.prop_axis_y = static_cast<gp_scalar>(cfg.airframePropAxisY);
+        airframe.prop_axis_z = static_cast<gp_scalar>(cfg.airframePropAxisZ);
+        airframe.prop_radius = static_cast<gp_scalar>(cfg.airframePropRadius);
+        airframe.prop_attenuation = static_cast<gp_scalar>(cfg.airframePropAttenuation);
+        mount = gp_vec3(static_cast<gp_scalar>(cfg.cameraMountOffsetX),
+                        static_cast<gp_scalar>(cfg.cameraMountOffsetY),
+                        static_cast<gp_scalar>(cfg.cameraMountOffsetZ));
+      }
       // 046 fix: derive pixel angular pitch from the dmp's ACTUAL recorded FOV
       // (e.g. 175.4 deg H -> 0.548 deg/px for the 1.26 mm optic), NOT ccfg's
       // stale 0.304 deg/px default (which stopped sampling at +/-48.6 deg and
@@ -4453,28 +4704,30 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
       const gp_scalar max_half_rad = ConfigManager::isInitialized()
           ? static_cast<gp_scalar>(ConfigManager::getConfig().cameraMaxHalfAngleDeg * M_PI / 180.0)
           : static_cast<gp_scalar>(M_PI / 2.0);
-      constexpr int kStride = 6;  // coarse: a legend, not an integral
-      for (int iy = 0; iy < ccfg.pixels_v; iy += kStride) {
-        for (int ix = 0; ix < ccfg.pixels_h; ix += kStride) {
-          const gp_scalar bxr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(ix), ccfg.pixels_h, rad_px_h);
-          const gp_scalar byr = autoc::eval::pixelToBearing(
-              static_cast<int16_t>(iy), ccfg.pixels_v, rad_px_v);
-          // CAMERA-frame ray for this panel cell...
-          const gp_scalar th = std::sqrt(bxr * bxr + byr * byr);
-          if (th > max_half_rad) continue;  // clip to circular lens image circle
-          const gp_scalar sn = (th < static_cast<gp_scalar>(1e-9))
-                                   ? static_cast<gp_scalar>(1)
-                                   : std::sin(th) / th;
-          const gp_vec3 d_cam(std::cos(th), sn * bxr, sn * byr);
-          // ...re-expressed in BODY frame, where the airframe actually lives.
-          const gp_vec3 d_body = mountQ * d_cam;
-          const autoc::eval::ObstructionResult r = autoc::eval::testObstruction(
-              mount, mount + d_body * static_cast<gp_scalar>(10), airframe);
-          if (r.blocked) {
-            hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), true});
-          } else if (r.attenuation < static_cast<gp_scalar>(1)) {
-            hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), false});
+      if (airframe.enabled) {
+        constexpr int kStride = 6;  // coarse: a legend, not an integral
+        for (int iy = 0; iy < ccfg.pixels_v; iy += kStride) {
+          for (int ix = 0; ix < ccfg.pixels_h; ix += kStride) {
+            const gp_scalar bxr = autoc::eval::pixelToBearing(
+                static_cast<int16_t>(ix), ccfg.pixels_h, rad_px_h);
+            const gp_scalar byr = autoc::eval::pixelToBearing(
+                static_cast<int16_t>(iy), ccfg.pixels_v, rad_px_v);
+            // CAMERA-frame ray for this panel cell...
+            const gp_scalar th = std::sqrt(bxr * bxr + byr * byr);
+            if (th > max_half_rad) continue;  // clip to circular lens image circle
+            const gp_scalar sn = (th < static_cast<gp_scalar>(1e-9))
+                                     ? static_cast<gp_scalar>(1)
+                                     : std::sin(th) / th;
+            const gp_vec3 d_cam(std::cos(th), sn * bxr, sn * byr);
+            // ...re-expressed in BODY frame, where the airframe actually lives.
+            const gp_vec3 d_body = mountQ * d_cam;
+            const autoc::eval::ObstructionResult r = autoc::eval::testObstruction(
+                mount, mount + d_body * static_cast<gp_scalar>(10), airframe);
+            if (r.blocked) {
+              hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), true});
+            } else if (r.attenuation < static_cast<gp_scalar>(1)) {
+              hatch.push_back({static_cast<scalar>(bxr), static_cast<scalar>(byr), false});
+            }
           }
         }
       }
@@ -4665,9 +4918,15 @@ void Renderer::updateCameraPOVMiniPanel(gp_scalar currentTime, int arenaIndex) {
   };
   if (cameraPOVStatusActor) {
     char st[96];
-    snprintf(st, sizeof(st), "L %s q%d   R %s q%d",
-             lockName(cam.beacon_left.lock_state), qOf(cam.beacon_left),
-             lockName(cam.beacon_right.lock_state), qOf(cam.beacon_right));
+    if (isXiaoM2Panel) {
+      snprintf(st, sizeof(st), "L %s  R %s  [PERFECT]",
+               lockName(cam.beacon_left.lock_state),
+               lockName(cam.beacon_right.lock_state));
+    } else {
+      snprintf(st, sizeof(st), "L %s q%d   R %s q%d",
+               lockName(cam.beacon_left.lock_state), qOf(cam.beacon_left),
+               lockName(cam.beacon_right.lock_state), qOf(cam.beacon_right));
+    }
     cameraPOVStatusActor->SetInput(st);
     cameraPOVStatusActor->SetPosition(xLeft, yBottom - 16);
     cameraPOVStatusActor->SetVisibility(1);
@@ -5685,6 +5944,10 @@ void Renderer::hideStopwatch() {
     if (scoreValueActor) scoreValueActor->VisibilityOff();
     if (multValueActor)  multValueActor->VisibilityOff();
     if (chasePlaneActor) chasePlaneActor->VisibilityOff();
+    if (cameraPOVPanelOutline) cameraPOVPanelOutline->SetVisibility(0);
+    if (cameraPOVBeaconLeftDot) cameraPOVBeaconLeftDot->SetVisibility(0);
+    if (cameraPOVBeaconRightDot) cameraPOVBeaconRightDot->SetVisibility(0);
+    if (cameraPOVStatusActor) cameraPOVStatusActor->SetVisibility(0);
     stopwatchVisible = false;
     controlsVisible = false;
   }
@@ -6098,7 +6361,19 @@ void Renderer::updatePlaybackAnimation() {
       if (a_bb.size() >= 2) {
 
         if (inXiaoMode && !testSpans.empty() && !showingFullFlight) {
-          this->blackboxTapes->AddInputData(createTapeSet(blackboxOffset, a_bb, stateToOrientation(blackboxAircraftStates), blackboxProgress));
+          // Exact timestamp filter so chase tape tip stays 1:1 locked to M2
+          // target ribbon, 3D FOV dome apex, and FPV HUD at every tick/step.
+          std::vector<AircraftState> visibleSpanBbStates;
+          const scalar bbStartSec = static_cast<scalar>(blackboxAircraftStates.front().getSimTimeMsec()) / static_cast<scalar>(1000000.0f);
+          for (const auto& st : blackboxAircraftStates) {
+            const scalar relSec = static_cast<scalar>(st.getSimTimeMsec()) / static_cast<scalar>(1000000.0f) - bbStartSec;
+            if (relSec <= currentSimTime) {
+              visibleSpanBbStates.push_back(st);
+            }
+          }
+          if (visibleSpanBbStates.size() >= 2) {
+            this->blackboxTapes->AddInputData(createTapeSet(blackboxOffset, stateToVector(visibleSpanBbStates), stateToOrientation(visibleSpanBbStates)));
+          }
           blackboxActor->GetProperty()->SetOpacity(1.0);
           blackboxActor->GetBackfaceProperty()->SetOpacity(1.0);
         } else if (inXiaoMode && showingFullFlight && !testSpans.empty()) {
@@ -6226,25 +6501,70 @@ void Renderer::updatePlaybackAnimation() {
         }
       } else if (inXiaoOnlyMode && currentTestIndex >= 0 && currentTestIndex < static_cast<int>(xiaoSpanData.size())) {
         // SINGLE SPAN MODE: Render current test span only
-        const std::vector<vec3>& rabbitPoints = xiaoSpanData[currentTestIndex].rabbitPoints;
+        const SpanData& sp = xiaoSpanData[currentTestIndex];
+        const std::vector<vec3>& rabbitPoints = sp.rabbitPoints;
+        const std::vector<unsigned long>& rabbitTimes = sp.rabbitTimesMs;
         if (!rabbitPoints.empty()) {
-          // Animate goal path with time progress (similar to blackbox)
-          size_t numPointsToShow = static_cast<size_t>(rabbitPoints.size() * blackboxProgress);
-          if (numPointsToShow == 0 && blackboxProgress > 0.0f) numPointsToShow = 1;
-          if (numPointsToShow > rabbitPoints.size()) numPointsToShow = rabbitPoints.size();
+          // Match tick count by timestamp when available so target ribbon,
+          // wingtip beacons, 3D FOV dome, error bars, and FPV HUD stay locked
+          // to the exact same tick (falls back to blackboxProgress if no times).
+          size_t numPointsToShow = 0;
+          if (rabbitTimes.size() == rabbitPoints.size()) {
+            const scalar tMs = currentSimTime * static_cast<scalar>(1000.0f);
+            for (size_t k = 0; k < rabbitTimes.size(); ++k) {
+              if (static_cast<scalar>(rabbitTimes[k]) > tMs) break;
+              numPointsToShow = k + 1;
+            }
+            if (numPointsToShow == 0) numPointsToShow = 1;
+          } else {
+            numPointsToShow = static_cast<size_t>(rabbitPoints.size() * blackboxProgress);
+            if (numPointsToShow == 0 && blackboxProgress > 0.0f) numPointsToShow = 1;
+            if (numPointsToShow > rabbitPoints.size()) numPointsToShow = rabbitPoints.size();
+          }
 
           std::vector<vec3> visibleRabbitPoints(rabbitPoints.begin(), rabbitPoints.begin() + numPointsToShow);
-          this->paths->AddInputData(createPointSet(blackboxOffset, visibleRabbitPoints));
 
-          // Render direct rabbit positions as large magenta points
-          // Ground truth from rabbit=[x,y,z] — cross-check against projected red path
-          if (currentTestIndex >= 0 && currentTestIndex < static_cast<int>(xiaoSpanData.size())) {
-            const std::vector<vec3>& directPts = xiaoSpanData[currentTestIndex].directRabbitPoints;
+          if (sp.isM2 && sp.directRabbitPoints.size() >= 2 &&
+              sp.targetQuats.size() == sp.directRabbitPoints.size()) {
+            // 047 M2 live playback: virtual target ribbon + wingtip beacons +
+            // 3D camera FOV dome (toggled by 'd') in lockstep with FPV HUD.
+            const size_t nVis = std::min(numPointsToShow, sp.directRabbitPoints.size());
+            std::vector<vec3> visTargetPts(sp.directRabbitPoints.begin(),
+                                           sp.directRabbitPoints.begin() + nVis);
+            std::vector<vec3> targetOrients;
+            std::vector<vec3> beaconLeftPts;
+            std::vector<vec3> beaconRightPts;
+            targetOrients.reserve(nVis);
+            beaconLeftPts.reserve(nVis);
+            beaconRightPts.reserve(nVis);
+            for (size_t k = 0; k < nVis; ++k) {
+              const quat& q = sp.targetQuats[k];
+              targetOrients.push_back(q * vec3(0.0f, 1.0f, 0.0f));
+              beaconLeftPts.push_back(visTargetPts[k] + q * kBeaconLeftMountBody);
+              beaconRightPts.push_back(visTargetPts[k] + q * kBeaconRightMountBody);
+            }
+            if (visTargetPts.size() >= 2) {
+              this->targetActuals->AddInputData(
+                  createTapeSet(blackboxOffset, visTargetPts, targetOrients));
+            }
+            if (!beaconLeftPts.empty()) {
+              this->targetBeaconsLeft->AddInputData(createPointSet(blackboxOffset, beaconLeftPts));
+              this->targetBeaconsRight->AddInputData(createPointSet(blackboxOffset, beaconRightPts));
+            }
+            if (!sp.cameraViews.empty() && sp.chaseQuats.size() == sp.cameraViews.size()) {
+              const size_t camIdx = std::min(nVis > 0 ? nVis - 1 : 0, sp.cameraViews.size() - 1);
+              this->chaseCameraFov->AddInputData(
+                  createFovPyramidLines(blackboxOffset, sp.cameraViews[camIdx],
+                                        static_cast<gp_scalar>(10.0f), &sp.chaseQuats[camIdx]));
+            }
+          } else {
+            this->paths->AddInputData(createPointSet(blackboxOffset, visibleRabbitPoints));
+
+            // Render direct rabbit positions as large magenta points
+            // Ground truth from rabbit=[x,y,z] — cross-check against projected red path
+            const std::vector<vec3>& directPts = sp.directRabbitPoints;
             if (!directPts.empty()) {
-              size_t numDirectToShow = static_cast<size_t>(directPts.size() * blackboxProgress);
-              if (numDirectToShow == 0 && blackboxProgress > 0.0f) numDirectToShow = 1;
-              if (numDirectToShow > directPts.size()) numDirectToShow = directPts.size();
-
+              size_t numDirectToShow = std::min(numPointsToShow, directPts.size());
               vtkSmartPointer<vtkPoints> directPoints = vtkSmartPointer<vtkPoints>::New();
               vtkSmartPointer<vtkCellArray> directVerts = vtkSmartPointer<vtkCellArray>::New();
               for (size_t di = 0; di < numDirectToShow; di++) {
@@ -6267,8 +6587,6 @@ void Renderer::updatePlaybackAnimation() {
           // coincident-point filter at line ~1955 — on stationary-ish data
           // (bench, hover) many Nav States get dropped, so state-index pairing
           // desyncs from rabbit-index pairing; timestamp pairing stays correct.
-          const std::vector<unsigned long>& rabbitTimes =
-              xiaoSpanData[currentTestIndex].rabbitTimesMs;
           if (numPointsToShow > 0 && !blackboxAircraftStates.empty() &&
               rabbitTimes.size() == rabbitPoints.size()) {
             vtkSmartPointer<vtkPolyData> segmentData = vtkSmartPointer<vtkPolyData>::New();
@@ -6605,6 +6923,32 @@ std::vector<gp_scalar> Renderer::perceptionEventTimes() const {
   // because each is by definition a state transition. Hull strikes are folded
   // in from the target trajectory.
   std::vector<gp_scalar> out;
+  if (inXiaoOnlyMode) {
+    if (showingFullFlight ||
+        currentTestIndex < 0 ||
+        currentTestIndex >= static_cast<int>(xiaoSpanData.size())) {
+      return out;
+    }
+    const SpanData& sp = xiaoSpanData[currentTestIndex];
+    if (!sp.isM2 || sp.cameraViews.size() != sp.rabbitTimesMs.size()) {
+      return out;
+    }
+    for (size_t k = 1; k < sp.cameraViews.size(); ++k) {
+      const bool changed =
+          sp.cameraViews[k].beacon_left.lock_state != sp.cameraViews[k - 1].beacon_left.lock_state ||
+          sp.cameraViews[k].beacon_right.lock_state != sp.cameraViews[k - 1].beacon_right.lock_state;
+      const bool hullEntered =
+          k < sp.virtualHullContacts.size() &&
+          sp.virtualHullContacts[k] && !sp.virtualHullContacts[k - 1];
+      if (changed || hullEntered) {
+        out.push_back(static_cast<gp_scalar>(sp.rabbitTimesMs[k]) /
+                      static_cast<gp_scalar>(1000.0f));
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
   // Same arena selection updateCameraPOVMiniPanel uses, so the events you jump
   // to are the events shown on the panel.
   const int arena = focusMode ? focusArenaIndex : 0;
@@ -6967,27 +7311,55 @@ void Renderer::renderFullScene() {
         blackboxActor->GetBackfaceProperty()->SetOpacity(1.0);
       }
 
-      // Render goal path from rabbit points (red projected path)
+      // Render goal path (M1) or self-contained virtual target ribbon (M2 v9)
       if (currentTestIndex >= 0 && currentTestIndex < static_cast<int>(xiaoSpanData.size())) {
-        const std::vector<vec3>& rabbitPoints = xiaoSpanData[currentTestIndex].rabbitPoints;
-        if (!rabbitPoints.empty()) {
-          this->paths->AddInputData(createPointSet(blackboxOffset, rabbitPoints));
-        }
+        const SpanData& sp = xiaoSpanData[currentTestIndex];
+        const std::vector<vec3>& rabbitPoints = sp.rabbitPoints;
+        const std::vector<vec3>& directPts = sp.directRabbitPoints;
 
-        // Render direct rabbit as magenta spheres (ground truth cross-check)
-        const std::vector<vec3>& directPts = xiaoSpanData[currentTestIndex].directRabbitPoints;
-        if (!directPts.empty()) {
-          vtkSmartPointer<vtkPoints> dpts = vtkSmartPointer<vtkPoints>::New();
-          vtkSmartPointer<vtkCellArray> dverts = vtkSmartPointer<vtkCellArray>::New();
-          for (const auto& pt : directPts) {
-            vec3 p = pt + blackboxOffset;
-            vtkIdType pid = dpts->InsertNextPoint(p[0], p[1], p[2]);
-            dverts->InsertNextCell(1, &pid);
+        if (sp.isM2 && directPts.size() >= 2 && sp.targetQuats.size() == directPts.size()) {
+          // 047 T007: render virtual target craft ribbon + wingtip beacons from v9
+          // TickRecord.rabbit + TickRecord.target_quat with zero S3 lookups.
+          std::vector<vec3> targetOrients;
+          std::vector<vec3> beaconLeftPts;
+          std::vector<vec3> beaconRightPts;
+          targetOrients.reserve(directPts.size());
+          beaconLeftPts.reserve(directPts.size());
+          beaconRightPts.reserve(directPts.size());
+          for (size_t k = 0; k < directPts.size(); ++k) {
+            const quat& q = sp.targetQuats[k];
+            targetOrients.push_back(q * vec3(0.0f, 1.0f, 0.0f));
+            beaconLeftPts.push_back(directPts[k] + q * kBeaconLeftMountBody);
+            beaconRightPts.push_back(directPts[k] + q * kBeaconRightMountBody);
           }
-          vtkSmartPointer<vtkPolyData> dpoly = vtkSmartPointer<vtkPolyData>::New();
-          dpoly->SetPoints(dpts);
-          dpoly->SetVerts(dverts);
-          this->directRabbitData->AddInputData(dpoly);
+          this->targetActuals->AddInputData(createTapeSet(blackboxOffset, directPts, targetOrients));
+          this->targetBeaconsLeft->AddInputData(createPointSet(blackboxOffset, beaconLeftPts));
+          this->targetBeaconsRight->AddInputData(createPointSet(blackboxOffset, beaconRightPts));
+          if (!sp.cameraViews.empty() && sp.chaseQuats.size() == sp.cameraViews.size()) {
+            const size_t lastCamIdx = sp.cameraViews.size() - 1;
+            this->chaseCameraFov->AddInputData(
+                createFovPyramidLines(blackboxOffset, sp.cameraViews[lastCamIdx],
+                                      static_cast<gp_scalar>(10.0f), &sp.chaseQuats[lastCamIdx]));
+          }
+        } else {
+          if (!rabbitPoints.empty()) {
+            this->paths->AddInputData(createPointSet(blackboxOffset, rabbitPoints));
+          }
+
+          // Render direct rabbit as magenta spheres (ground truth cross-check)
+          if (!directPts.empty()) {
+            vtkSmartPointer<vtkPoints> dpts = vtkSmartPointer<vtkPoints>::New();
+            vtkSmartPointer<vtkCellArray> dverts = vtkSmartPointer<vtkCellArray>::New();
+            for (const auto& pt : directPts) {
+              vec3 p = pt + blackboxOffset;
+              vtkIdType pid = dpts->InsertNextPoint(p[0], p[1], p[2]);
+              dverts->InsertNextCell(1, &pid);
+            }
+            vtkSmartPointer<vtkPolyData> dpoly = vtkSmartPointer<vtkPolyData>::New();
+            dpoly->SetPoints(dpts);
+            dpoly->SetVerts(dverts);
+            this->directRabbitData->AddInputData(dpoly);
+          }
         }
 
         if (!rabbitPoints.empty()) {

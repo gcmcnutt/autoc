@@ -122,9 +122,9 @@ ObstructionResult testObstruction(const gp_vec3& camera,
     // Propeller: partial, never a gate (FR-009).
     if (rayCrossesPropDisc(camera, target, airframe)) {
         out.attenuation =
-            std::clamp(static_cast<gp_scalar>(1) - airframe.prop_attenuation,
-                       static_cast<gp_scalar>(0),
-                       static_cast<gp_scalar>(1));
+            std::min(static_cast<gp_scalar>(1),
+                     std::max(static_cast<gp_scalar>(0),
+                              static_cast<gp_scalar>(1) - airframe.prop_attenuation));
     }
 
     return out;
