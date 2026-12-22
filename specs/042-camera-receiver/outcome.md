@@ -76,3 +76,31 @@ start from facts rather than assumptions:
   - Camera carried on a moving quad tracking a fixed ground beacon (sunlit grass/foliage IR clutter +
     IMU/AHRS ego-motion derotation `T071` + outdoor clutter promotion bar `T085` + thermal logging), then
     both platforms moving.
+
+---
+
+## 4. Complete 042 Open-Task Disposition (Zero Dropped Items)
+
+Every one of the 18 unchecked tasks in `specs/042-camera-receiver/tasks.md` at closeout is accounted for:
+
+| 042 Task | Description | Disposition | Where It Lives |
+|---|---|---|---|
+| **T045** | Synthetic coded point-source injector into real backgrounds | **Carry forward → `048` Pre-Work / US1** | Real-flight-track injection & filter-evaluation lab |
+| **T050** *(rem.)* | Cold moving acquisition & `>35 °/s` fast-transit filter rethink | **Carry forward → `048` US2** | Base-filter rethink (many-candidate event/differential + sync-first TBD) |
+| **T081** | Sync-first acquisition using receiver-global phase | **Carry forward → `048` US2** | Core of base-filter rethink (31× cheaper hypotheses once locked) |
+| **T080** | Accumulated `\|Δ²\|` re-ranking detector | **Fold into `048` US2** | Evaluated alongside event-differential & sync-first in US1 filter lab |
+| **T084** | Stop scale-ladder death-spiral on weak-but-located tracks | **Carry forward → `048` US2** | Required for 100 m weak-SNR tracking |
+| **T052** | Unit test `test_acquire.c` (injected track at known SNR) | **Carry forward → `048` Pre-Work / US2** | Gates every new acquisition/tracking filter |
+| **T075** | Checkerboard lens calibration pass (1.26 mm distortion) | **Carry forward → `048` Pre-Work** | Needed for honest off-axis bearing & `°/s` across the 147° cone |
+| **T054** | Code-A flight emitter (300 mA) | **Carry forward → `048` US3** | Hardware for two-code bench + tripod flight craft |
+| **T057** | Two-code simultaneous tracking & near-far verification | **Carry forward → `048` US3** | Always-on dual-code acquisition + near-far bench gate |
+| **T058** | Cluttered-background false-acquire verification | **Carry forward → `048` US3 / `049`** | Bench & sky false-alarm gate in `048`; sunlit terrain clutter in `049` |
+| **T068** | Tracker regression entry point | **Carry forward → `048` Pre-Work** | Automated replay + bench regression runner |
+| **T071** | Ego-motion registration (IMU/AHRS feed-forward) | **Sim study in `048` US1 → Hardware in `049`** | Simulated with real `046`/`047` chase flight tracks in `048`; live quad IMU in `049` |
+| **T085** *(rem.)* | Outdoor sunlit-clutter promotion bar | **Sim study in `048` US1 → Field in `049`** | Characterised on outdoor clips in `048`; primary gate for moving-quad grass clutter in `049` |
+| **T079** | Preprogrammed quad flights | **Split → `048` US4 (tripod) + `049` (moving quad)** | `048` flies real craft past fixed tripod camera; `049` mounts camera on quad |
+| **T053** | Off-thread acquisition worker | **Deferred (profile-gated)** | Current Pi 5 tick margin is 38.3 ms / 50 ms; add only if new filter exceeds budget |
+| **T073** | NEON-vectorise `mac_i16` correlator | **Deferred (profile-gated)** | 1.07 ms scalar today; ~4× reserve if `048`/`049` filter needs it |
+| **T069** | Verify WSL2 `x86_64 → aarch64` cross-build | **Deferred** | Direct Ethernet + Tailscale Pi build works cleanly; verify when field cross-build is needed |
+| **T078** | Constant-speed model-railway loop fixture | **Retired** | Superseded by real-flight-track synthetic injector (`048` US1) + pendulum + real flight sorties |
+
