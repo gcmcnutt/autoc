@@ -4,6 +4,45 @@ project(autoc)
 # Build crrcsim FDM alongside autoc (requires SDL, OpenGL, etc.)
 option(BUILD_CRRCSIM "Build CRRCSim flight dynamics model" ON)
 
+# ======================================================================================================
+# 042 camera receiver + the tiered build tree (plan.md §Build-tree principle; tasks T002 / T002a / T002b)
+#
+#   tier 0  (default)            native host targets: autoc + crrcsim, receiver core/ + tools/ + tests/
+#   tier 1  (-DWITH_EMBEDDED=ON) cross / embedded targets that still need NO HARDWARE ATTACHED — this is
+#                                the tier that catches interface drift. Receiver app/ (libcamera) lands
+#                                here; xiao (pio) and beacon-pod (avr-gcc) are retrofitted per BACKLOG.
+#   tier 2  (never automatic)    stepfpga (Diamond: Windows + licence), anything needing hardware.
+# ======================================================================================================
+option(BEACON_RECEIVER "Build the 042 camera-receiver targets" OFF)
+option(WITH_EMBEDDED   "Tier 1: also build cross/embedded targets (no hardware required)" OFF)
+option(BUILD_AUTOC     "Build the autoc + crrcsim sim/training targets" ON)
+
+# One command that builds every target and PROPAGATES FAILURE (T002b). Dependencies do the propagating:
+# a failed dependency fails the target, so `cmake --build build --target all-targets` is a real gate and
+# not a best-effort sweep. Declared here, before the early return below, so the receiver-only configure
+# on the Pi gets it too.
+add_custom_target(all-targets
+  COMMENT "tier 0 (+ tier 1 with -DWITH_EMBEDDED=ON): build every target, fail on the first that fails")
+
+# CTest must be enabled in the TOP-LEVEL directory or subdirectory tests never reach the root
+# CTestTestfile — and with BUILD_AUTOC=OFF the existing enable_testing() below is unreachable, so a
+# receiver-only build would silently report "No tests were found". Silently is the problem.
+enable_testing()
+
+if(BEACON_RECEIVER)
+  add_subdirectory(firmware/beacon-receiver)
+endif()
+
+# A receiver-only configure — the Pi 3A+ bench host and the WSL2 cross path — must not require VTK,
+# Eigen, the AWS SDK or zstd. None of them exist there and all four are find_package(REQUIRED) below, so
+# without this the Pi cannot configure the repo at all. Returning here keeps ONE build system
+# (Constitution IV) instead of growing a second one for the Pi.
+#   Pi / cross :  cmake -S . -B build -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF
+#   dev box    :  cmake -S . -B build -DBEACON_RECEIVER=ON        (unchanged — everything still builds)
+if(NOT BUILD_AUTOC)
+  return()
+endif()
+
 find_package(VTK REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(AWSSDK REQUIRED COMPONENTS core s3)
@@ -32,7 +71,18 @@ target_include_directories(inih PUBLIC ${inih_SOURCE_DIR} ${inih_SOURCE_DIR}/cpp
 # this and INIReader.cpp must agree; 4096 is ~20x the observed failure and still
 # a trivial stack frame. Pairs with T006 -- if a line ever DOES exceed this, the
 # reader now names the line instead of failing mutely.
-target_compile_definitions(inih PUBLIC INI_MAX_LINE=4096)
+# 045 config hygiene -- also strip inline '#' comments (upstream inih defaults
+# to ";" only, which silently poisoned string keys with trailing `# ...` notes).
+# Emitted via a generated header + `-include` because CMake rejects '#' in
+# target_compile_definitions.
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/inih_config.h" CONTENT
+"#ifndef AUTOC_INIH_CONFIG_H
+#define AUTOC_INIH_CONFIG_H
+#define INI_MAX_LINE 4096
+#define INI_INLINE_COMMENT_PREFIXES \";#\"
+#endif
+")
+target_compile_options(inih PUBLIC -include "${CMAKE_BINARY_DIR}/inih_config.h")
 
 # cereal serialization (header-only, replaces Boost.Serialization)
 FetchContent_Declare(
@@ -102,7 +152,6 @@ add_library(autoc_common STATIC
     src/eval/fitness_computer.cc
     src/eval/fitness_decomposition.cc
     src/eval/selection.cc
-    src/eval/eval_logger.cc
     src/eval/source_dmp_loader.cc
     src/eval/camera_projection.cc
     src/eval/arena.cc
@@ -134,6 +183,7 @@ add_executable(nnextractor tools/nnextractor.cc)
 add_executable(nn2cpp tools/nn2cpp.cc)
 add_executable(source_dmp_inspect tools/source_dmp_inspect.cc)
 add_executable(tracker_dmp_inspect tools/tracker_dmp_inspect.cc)
+add_executable(extract-source-traj tools/extract_source_traj.cc)  # 046 FR-005a
 add_executable(dmp-dump tools/dmp_dump.cc)  # 035 FR-P02/P06
 
 target_link_libraries(autoc autoc_common)
@@ -145,6 +195,14 @@ target_link_libraries(dmp-dump autoc_common)
 target_link_libraries(nn2cpp autoc_common)
 target_link_libraries(source_dmp_inspect autoc_common)
 target_link_libraries(tracker_dmp_inspect autoc_common)
+target_link_libraries(extract-source-traj autoc_common)
+
+# CRRCSim flight dynamics model (optional, needs SDL/OpenGL/etc.)
+# Placed before ENABLE_AUTOC_TESTS so FDM unit tests (plant_cruise_and_stall_tests)
+# can link mod_fdm/mod_cntrl/mod_math/mod_misc directly.
+if(BUILD_CRRCSIM)
+  add_subdirectory(crrcsim)
+endif()
 
 if(ENABLE_AUTOC_TESTS)
   add_executable(nn_evaluator_tests tests/nn_evaluator_tests.cc)
@@ -170,6 +228,8 @@ if(ENABLE_AUTOC_TESTS)
 
   add_executable(contract_config_tests tests/contract_config_tests.cc)
   target_link_libraries(contract_config_tests GTest::gtest GTest::gtest_main autoc_common)
+  target_compile_definitions(contract_config_tests PRIVATE
+    AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
   add_executable(contract_evolution_tests tests/contract_evolution_tests.cc)
   target_link_libraries(contract_evolution_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -198,6 +258,11 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(beacon_projection_tests tests/beacon_projection_tests.cc)
   target_link_libraries(beacon_projection_tests GTest::gtest GTest::gtest_main autoc_common)
 
+  add_executable(tracker_plumbing_parity_tests tests/tracker_plumbing_parity_tests.cc)
+  target_link_libraries(tracker_plumbing_parity_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_executable(airspeed_estimator_tests tests/airspeed_estimator_tests.cc)
+  target_link_libraries(airspeed_estimator_tests GTest::gtest GTest::gtest_main autoc_common)
+
   add_executable(signal_model_tests tests/signal_model_tests.cc)
   target_link_libraries(signal_model_tests GTest::gtest GTest::gtest_main autoc_common)
 
@@ -215,8 +280,7 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(situational_inputs_tests tests/situational_inputs_tests.cc)
   target_link_libraries(situational_inputs_tests GTest::gtest GTest::gtest_main autoc_common)
 
-  add_executable(predictor_head_tests tests/predictor_head_tests.cc)
-  target_link_libraries(predictor_head_tests GTest::gtest GTest::gtest_main autoc_common)
+  # 046 Layout v5 — predictor_head_tests retired with aux outputs[3..6].
 
   add_executable(tracker_dmp_roundtrip_tests tests/tracker_dmp_roundtrip_tests.cc)
   target_link_libraries(tracker_dmp_roundtrip_tests GTest::gtest GTest::gtest_main autoc_common)
@@ -243,6 +307,14 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(arena_path_fit_tests tests/arena_path_fit_tests.cc)
   target_link_libraries(arena_path_fit_tests GTest::gtest GTest::gtest_main autoc_common)
 
+  # 043 t4 -- wind envelope contract + aeroStandard slot-3 switch
+  add_executable(wind_variation_tests tests/wind_variation_tests.cc)
+  target_link_libraries(wind_variation_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_executable(aero_path3_tests tests/aero_path3_tests.cc)
+  target_link_libraries(aero_path3_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_executable(excess_rotation_tests tests/excess_rotation_tests.cc)
+  target_link_libraries(excess_rotation_tests GTest::gtest GTest::gtest_main autoc_common)
+
   add_executable(trail_rabbit_tests tests/trail_rabbit_tests.cc)
   target_link_libraries(trail_rabbit_tests GTest::gtest GTest::gtest_main autoc_common)
 
@@ -261,6 +333,9 @@ if(ENABLE_AUTOC_TESTS)
 
   add_executable(craft_variation_tests tests/craft_variation_tests.cc)
   target_link_libraries(craft_variation_tests GTest::gtest GTest::gtest_main autoc_common)
+  # 043 US2 — pure INAV fw-rate loop core (header-only; contract tests T028-T033a).
+  add_executable(inav_fw_rate_tests tests/inav_fw_rate_tests.cc)
+  target_link_libraries(inav_fw_rate_tests GTest::gtest GTest::gtest_main autoc_common)
 
   # 034 US3 — run-id prefix routing test (T034).
   add_executable(run_id_prefix_tests tests/run_id_prefix_tests.cc)
@@ -300,7 +375,7 @@ if(ENABLE_AUTOC_TESTS)
   # 041 — training/eval ini agreement. Reads the production inis, so it runs
   # from the repo root (WORKING_DIRECTORY below), not the build dir.
   add_executable(ini_pair_consistency_tests tests/ini_pair_consistency_tests.cc)
-  target_link_libraries(ini_pair_consistency_tests GTest::gtest GTest::gtest_main)
+  target_link_libraries(ini_pair_consistency_tests GTest::gtest GTest::gtest_main autoc_common)
   # Reads the production inis, so it needs the repo root as an ABSOLUTE path.
   # A WORKING_DIRECTORY on add_test alone would not do: the run_autoc_tests ALL
   # target runs from the build dir and shares one working directory across every
@@ -322,6 +397,24 @@ if(ENABLE_AUTOC_TESTS)
   add_executable(flightlog_roundtrip_tests tests/flightlog_roundtrip_tests.cc)
   target_link_libraries(flightlog_roundtrip_tests GTest::gtest GTest::gtest_main)
   target_include_directories(flightlog_roundtrip_tests PRIVATE xiao/include)
+  # 044 FR-016 (b) — the round trip also writes a v6 fixture that the Python
+  # decoder's ctest (flightlog_decode_py, below) must read by its header alone.
+  target_compile_definitions(flightlog_roundtrip_tests PRIVATE
+    FLIGHTLOG_FIXTURE_DIR="${CMAKE_BINARY_DIR}/fixtures")
+
+  # 047 T003 — M2 (70-input) Flight Log v9 round-trip target (-DAUTOC_MODE_TRACKER)
+  add_executable(flightlog_roundtrip_m2_tests tests/flightlog_roundtrip_tests.cc)
+  target_link_libraries(flightlog_roundtrip_m2_tests GTest::gtest GTest::gtest_main)
+  target_include_directories(flightlog_roundtrip_m2_tests PRIVATE xiao/include)
+  target_compile_definitions(flightlog_roundtrip_m2_tests PRIVATE
+    AUTOC_MODE_TRACKER=1
+    FLIGHTLOG_FIXTURE_DIR="${CMAKE_BINARY_DIR}/fixtures")
+
+  # 045 F2 T018 -- BLE download protocol v2 send window (xiao/include/ble_dl2.h, pure logic) against a simulated
+  # lossy / duplicating / reordering link; the receiver mirrors the page's rules.
+  add_executable(ble_dl2_tests tests/ble_dl2_tests.cc)
+  target_link_libraries(ble_dl2_tests GTest::gtest GTest::gtest_main)
+  target_include_directories(ble_dl2_tests PRIVATE xiao/include)
 
   # 039 T003/T004 -- nn2cpp unrolled-recurrent emission equivalence (D6).
   # Drives the real nn2cpp binary + g++ harness compiles; paths injected here.
@@ -333,6 +426,19 @@ if(ENABLE_AUTOC_TESTS)
     AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     AUTOC_EIGEN_INC="${EIGEN3_INCLUDE_DIR}"
     AUTOC_CEREAL_INC="${cereal_SOURCE_DIR}/include")
+
+  # 047 T033 — unified nn2cpp --mode m2 export + 6-of-294 selection + packing tests
+  add_executable(nn2cpp_m2_export_tests tests/nn2cpp_m2_export_tests.cc)
+  target_link_libraries(nn2cpp_m2_export_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_dependencies(nn2cpp_m2_export_tests nn2cpp)
+  target_compile_definitions(nn2cpp_m2_export_tests PRIVATE
+    NN2CPP_BIN="$<TARGET_FILE:nn2cpp>"
+    AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+  # 047 T034 — Mars Climate Orbiter desktop-vs-Xiao synthetic-camera parity tests
+  add_executable(xiao_m2_synthetic_cam_tests tests/xiao_m2_synthetic_cam_tests.cc)
+  target_link_libraries(xiao_m2_synthetic_cam_tests GTest::gtest GTest::gtest_main autoc_common)
+  target_include_directories(xiao_m2_synthetic_cam_tests PRIVATE xiao/include)
 
   enable_testing()
   add_test(NAME nn_evaluator_tests COMMAND nn_evaluator_tests)
@@ -352,22 +458,28 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME source_dmp_loading_tests COMMAND source_dmp_loading_tests)
   add_test(NAME source_dmp_s3_integration_tests COMMAND source_dmp_s3_integration_tests)
   add_test(NAME beacon_projection_tests COMMAND beacon_projection_tests)
+  add_test(NAME tracker_plumbing_parity_tests COMMAND tracker_plumbing_parity_tests)
+  add_test(NAME airspeed_estimator_tests COMMAND airspeed_estimator_tests)
   add_test(NAME signal_model_tests COMMAND signal_model_tests)
   add_test(NAME acquisition_state_tests COMMAND acquisition_state_tests)
   add_test(NAME contract_tracker_config_tests COMMAND contract_tracker_config_tests)
   add_test(NAME gather_tracker_inputs_tests COMMAND gather_tracker_inputs_tests)
   add_test(NAME situational_inputs_tests COMMAND situational_inputs_tests)
-  add_test(NAME predictor_head_tests COMMAND predictor_head_tests)
+  # 046 Layout v5 — predictor_head_tests retired.
   add_test(NAME tracker_dmp_roundtrip_tests COMMAND tracker_dmp_roundtrip_tests)
   add_test(NAME tracker_stepper_init_tests COMMAND tracker_stepper_init_tests)
   add_test(NAME arena_tests COMMAND arena_tests)
   add_test(NAME arena_path_fit_tests COMMAND arena_path_fit_tests)
+  add_test(NAME wind_variation_tests COMMAND wind_variation_tests)
+  add_test(NAME aero_path3_tests COMMAND aero_path3_tests)
+  add_test(NAME excess_rotation_tests COMMAND excess_rotation_tests)
   add_test(NAME trail_rabbit_tests COMMAND trail_rabbit_tests)
   add_test(NAME crash_hull_tests COMMAND crash_hull_tests)
   add_test(NAME derived_features_tests COMMAND derived_features_tests)
   add_test(NAME scenario_prng_tests COMMAND scenario_prng_tests)
   add_test(NAME camera_variation_tests COMMAND camera_variation_tests)
   add_test(NAME craft_variation_tests COMMAND craft_variation_tests)
+  add_test(NAME inav_fw_rate_tests COMMAND inav_fw_rate_tests)
   add_test(NAME run_id_prefix_tests COMMAND run_id_prefix_tests)
   add_test(NAME s3_run_selector_tests COMMAND s3_run_selector_tests)
   add_test(NAME dmp_dump_tests COMMAND dmp_dump_tests)
@@ -380,8 +492,61 @@ if(ENABLE_AUTOC_TESTS)
   add_test(NAME ini_pair_consistency_tests COMMAND ini_pair_consistency_tests)
   add_test(NAME nn_layout_tests COMMAND nn_layout_tests)
   add_test(NAME nn2cpp_unroll_tests COMMAND nn2cpp_unroll_tests)
+  add_test(NAME nn2cpp_m2_export_tests COMMAND nn2cpp_m2_export_tests)
+  add_test(NAME xiao_m2_synthetic_cam_tests COMMAND xiao_m2_synthetic_cam_tests)
   add_test(NAME arena_recenter_tests COMMAND arena_recenter_tests)
   add_test(NAME flightlog_roundtrip_tests COMMAND flightlog_roundtrip_tests)
+  add_test(NAME flightlog_roundtrip_m2_tests COMMAND flightlog_roundtrip_m2_tests)
+  add_test(NAME ble_dl2_tests COMMAND ble_dl2_tests)
+
+  # 044 FR-016 — the index-free layout gate. (a) No literal input index or count
+  # in any hand-written consumer: the layout lives in include/autoc/nn/nn_inputs.h
+  # and nowhere else. (b) The Python decoder builds its columns from the v6 log
+  # header (slot names, count, layout signature): it must decode the v6 fixture
+  # the C++ round trip writes AND a real v5 flight log, by header alone.
+  find_program(AUTOC_PYTHON3 python3 REQUIRED)
+  add_test(NAME input_layout_literals
+           COMMAND ${AUTOC_PYTHON3} ${CMAKE_SOURCE_DIR}/scripts/check_input_layout_literals.py
+                   --root ${CMAKE_SOURCE_DIR})
+  add_test(NAME flightlog_decode_py
+           COMMAND ${AUTOC_PYTHON3} ${CMAKE_SOURCE_DIR}/src/analytics/flightlog_decode.py --check
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v6.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v7.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v9.bin
+                   ${CMAKE_BINARY_DIR}/fixtures/flightlog_v9_m2.bin
+                   ${CMAKE_SOURCE_DIR}/flight-results/flight-20261018/flight_log_2026-10-18T19-56-02_flight_001.bin)
+  set_tests_properties(flightlog_roundtrip_tests PROPERTIES FIXTURES_SETUP flightlog_v6)
+  set_tests_properties(flightlog_roundtrip_m2_tests PROPERTIES FIXTURES_SETUP flightlog_v9_m2)
+  set_tests_properties(flightlog_decode_py PROPERTIES FIXTURES_REQUIRED "flightlog_v6;flightlog_v9_m2")
+
+  # 047 US2 — desktop vs. embedded unified AeroStandard pathgen parity test
+  add_executable(pathgen_unified_parity_tests tests/pathgen_unified_parity_tests.cc)
+  target_include_directories(pathgen_unified_parity_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/xiao/include)
+  target_link_libraries(pathgen_unified_parity_tests GTest::gtest GTest::gtest_main autoc_common)
+  add_test(NAME pathgen_unified_parity_tests COMMAND pathgen_unified_parity_tests)
+
+  # 047 US1 — direct LaRCSim throttle-sweep, Cn_r2 deep-stall, and Bode tests
+  set(_CRRCSIM_TEST_DEPS "")
+  set(_CRRCSIM_TEST_CMD "")
+  if(BUILD_CRRCSIM)
+    find_package(SDL REQUIRED)
+    add_executable(plant_cruise_and_stall_tests
+      tests/plant_cruise_and_stall_tests.cc
+      crrcsim/src/global.cpp)
+    target_include_directories(plant_cruise_and_stall_tests PRIVATE
+      ${CMAKE_SOURCE_DIR}/crrcsim/src
+      ${SDL_INCLUDE_DIR}
+      ${CMAKE_BINARY_DIR})
+    target_link_libraries(plant_cruise_and_stall_tests
+      GTest::gtest GTest::gtest_main
+      autoc_common mod_fdm mod_cntrl mod_main mod_chardevice mod_math mod_misc ${SDL_LIBRARY})
+    target_compile_definitions(plant_cruise_and_stall_tests PRIVATE
+      AUTOC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    add_test(NAME plant_cruise_and_stall_tests COMMAND plant_cruise_and_stall_tests)
+    set(_CRRCSIM_TEST_DEPS plant_cruise_and_stall_tests)
+    set(_CRRCSIM_TEST_CMD COMMAND plant_cruise_and_stall_tests --gtest_brief=1)
+  endif()
 
   # Run all tests after build
   add_custom_target(run_autoc_tests ALL
@@ -393,22 +558,27 @@ if(ENABLE_AUTOC_TESTS)
             cereal_version_anchor_tests nn_sensor_interface_tests
             source_dmp_loading_tests source_dmp_s3_integration_tests
             beacon_projection_tests
+            tracker_plumbing_parity_tests
+            airspeed_estimator_tests
             signal_model_tests
             acquisition_state_tests
             contract_tracker_config_tests
             gather_tracker_inputs_tests
             situational_inputs_tests
-            predictor_head_tests
             tracker_dmp_roundtrip_tests
             tracker_stepper_init_tests
             arena_tests
             arena_path_fit_tests
+            wind_variation_tests
+            aero_path3_tests
+            excess_rotation_tests
             trail_rabbit_tests
             crash_hull_tests
             derived_features_tests
             scenario_prng_tests
             camera_variation_tests
             craft_variation_tests
+            inav_fw_rate_tests
             run_id_prefix_tests
             s3_run_selector_tests
             dmp_dump_tests
@@ -423,6 +593,22 @@ if(ENABLE_AUTOC_TESTS)
             arena_recenter_tests
             nn2cpp_unroll_tests
             flightlog_roundtrip_tests
+            flightlog_roundtrip_m2_tests
+            ble_dl2_tests
+            # 043 T021a — these two were registered via add_executable + add_test
+            # (so ctest ran them) but were in NEITHER this DEPENDS list NOR the
+            # COMMAND chain below, so `make` (i.e. scripts/rebuild-perf.sh, the
+            # pre-run gate) never built or ran them — the same invisible-coverage
+            # failure the 040 note above records for nn_telemetry_tests. Both must
+            # be in DEPENDS *and* COMMAND. nn_input_scaling_tests covers the input
+            # constants T023 concerns; shared_input_block_tests covers the craft
+            # tail the new axes extend.
+            shared_input_block_tests
+            nn_input_scaling_tests
+            pathgen_unified_parity_tests
+            nn2cpp_m2_export_tests
+            xiao_m2_synthetic_cam_tests
+            ${_CRRCSIM_TEST_DEPS}
     COMMAND nn_evaluator_tests --gtest_brief=1
     COMMAND nn_serialization_tests --gtest_brief=1
     COMMAND nn_population_tests --gtest_brief=1
@@ -438,6 +624,8 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND arena_recenter_tests --gtest_brief=1
     COMMAND nn2cpp_unroll_tests --gtest_brief=1
     COMMAND flightlog_roundtrip_tests --gtest_brief=1
+    COMMAND flightlog_roundtrip_m2_tests --gtest_brief=1
+    COMMAND ble_dl2_tests --gtest_brief=1
     COMMAND selection_tests --gtest_brief=1
     COMMAND contract_evaluator_tests --gtest_brief=1
     COMMAND contract_config_tests --gtest_brief=1
@@ -455,12 +643,13 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND source_dmp_loading_tests --gtest_brief=1
     COMMAND source_dmp_s3_integration_tests --gtest_brief=1
     COMMAND beacon_projection_tests --gtest_brief=1
+    COMMAND tracker_plumbing_parity_tests --gtest_brief=1
+    COMMAND airspeed_estimator_tests --gtest_brief=1
     COMMAND signal_model_tests --gtest_brief=1
     COMMAND acquisition_state_tests --gtest_brief=1
     COMMAND contract_tracker_config_tests --gtest_brief=1
     COMMAND gather_tracker_inputs_tests --gtest_brief=1
     COMMAND situational_inputs_tests --gtest_brief=1
-    COMMAND predictor_head_tests --gtest_brief=1
     COMMAND tracker_dmp_roundtrip_tests --gtest_brief=1
     COMMAND tracker_stepper_init_tests --gtest_brief=1
     COMMAND arena_tests --gtest_brief=1
@@ -471,14 +660,41 @@ if(ENABLE_AUTOC_TESTS)
     COMMAND scenario_prng_tests --gtest_brief=1
     COMMAND camera_variation_tests --gtest_brief=1
     COMMAND craft_variation_tests --gtest_brief=1
+    COMMAND inav_fw_rate_tests --gtest_brief=1
     COMMAND run_id_prefix_tests --gtest_brief=1
     COMMAND s3_run_selector_tests --gtest_brief=1
     COMMAND dmp_dump_tests --gtest_brief=1
     COMMAND energy_metric_tests --gtest_brief=1
+    # 043 T021a — run the two suites that `make` previously built-but-skipped.
+    COMMAND shared_input_block_tests --gtest_brief=1
+    COMMAND nn_input_scaling_tests --gtest_brief=1
+    COMMAND pathgen_unified_parity_tests --gtest_brief=1
+    COMMAND nn2cpp_m2_export_tests --gtest_brief=1
+    COMMAND xiao_m2_synthetic_cam_tests --gtest_brief=1
+    ${_CRRCSIM_TEST_CMD}
   )
 endif()
 
-# CRRCSim flight dynamics model (optional, needs SDL/OpenGL/etc.)
-if(BUILD_CRRCSIM)
-  add_subdirectory(crrcsim)
-endif()
+# ---- T002b: wire every remaining target into `all-targets` -------------------------------------------
+# Collected recursively rather than listed, so a target added later is covered without anyone remembering
+# to update this. UTILITY/INTERFACE targets are skipped (nothing to build) as is all-targets itself.
+function(_beacon_collect_targets out_var dir)
+  get_property(_subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  get_property(_tgts DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  set(_acc ${_tgts})
+  foreach(_s IN LISTS _subs)
+    _beacon_collect_targets(_sub "${_s}")
+    list(APPEND _acc ${_sub})
+  endforeach()
+  set(${out_var} ${_acc} PARENT_SCOPE)
+endfunction()
+
+_beacon_collect_targets(_all_tgts "${CMAKE_CURRENT_SOURCE_DIR}")
+foreach(_t IN LISTS _all_tgts)
+  if(TARGET ${_t} AND NOT _t STREQUAL "all-targets")
+    get_target_property(_ty ${_t} TYPE)
+    if(NOT _ty STREQUAL "UTILITY" AND NOT _ty STREQUAL "INTERFACE_LIBRARY")
+      add_dependencies(all-targets ${_t})
+    endif()
+  endif()
+endforeach()

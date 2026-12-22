@@ -52,8 +52,8 @@ int16_t bearingToPixel(gp_scalar bearing_rad, int pixels, gp_scalar rad_per_px) 
         (static_cast<gp_scalar>(pixels) - static_cast<gp_scalar>(1)) /
         static_cast<gp_scalar>(2);
     const gp_scalar idx = std::round(bearing_rad / rad_per_px + centre_offset);
-    const gp_scalar clamped = std::clamp(
-        idx, static_cast<gp_scalar>(0), static_cast<gp_scalar>(pixels - 1));
+    const gp_scalar clamped = std::min(
+        static_cast<gp_scalar>(pixels - 1), std::max(static_cast<gp_scalar>(0), idx));
     return static_cast<int16_t>(clamped);
 }
 
@@ -73,7 +73,7 @@ gp_scalar pixelToBearing(int16_t px, int pixels, gp_scalar rad_per_px) {
 
 int8_t quantize_cep(float cep_in_zero_one_or_sentinel) {         // raw-ok: NN-byte-format primitive
     if (cep_in_zero_one_or_sentinel >= kCepSentinelThreshold) return INT8_MIN;
-    const float clamped = std::clamp(cep_in_zero_one_or_sentinel, 0.0f, 1.0f); // raw-ok: NN-byte-format primitive
+    const float clamped = std::min(1.0f, std::max(0.0f, cep_in_zero_one_or_sentinel)); // raw-ok: NN-byte-format primitive
     return static_cast<int8_t>(std::lround(clamped * 127.0f));
 }
 
@@ -123,10 +123,13 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
         input.target_orientation_world.inverse() *
         (input.chase_position_world - beacon_world);
     const gp_scalar range_m = to_chase_target_body.norm();
-    const gp_scalar emission_gain = emissionGain(
-        to_chase_target_body, input.beacon_emission_axis_target_body, input.signal);
-    if (emission_gain <= static_cast<gp_scalar>(0)) {
-        return sentinelObservation();
+    gp_scalar emission_gain = static_cast<gp_scalar>(1);
+    if (!input.skip_emission_gate) {
+        emission_gain = emissionGain(
+            to_chase_target_body, input.beacon_emission_axis_target_body, input.signal);
+        if (emission_gain <= static_cast<gp_scalar>(0)) {
+            return sentinelObservation();
+        }
     }
 
     // Step 4b2 — the DETECTION envelope (FR-033a). ASSERTED, not emergent: the
@@ -149,11 +152,7 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     if (obstruction.blocked) {
         return sentinelObservation();
     }
-    // obstruction.attenuation is computed and available but not yet consumed:
-    // it feeds the Stage-E signal budget (FR-014/015), which does not exist
-    // yet. Deliberately not folded into the placeholder CEP below — that would
-    // mix a real physical term into a geometric stand-in and make the Stage-E
-    // replacement harder to attribute.
+    // obstruction.attenuation feeds the link-budget quality calculation in Step 6 below.
 
     // Step 4d — bearing, in the equidistant (f-theta) angular plane. 038 t9
     // established the angular mapping (NDC ∝ ANGLE off the optical axis, not
@@ -174,20 +173,23 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     const gp_scalar ryz = std::sqrt(
         beacon_in_camera.y() * beacon_in_camera.y() +
         beacon_in_camera.z() * beacon_in_camera.z());
+    gp_scalar theta = static_cast<gp_scalar>(0);
     gp_scalar bearing_x = static_cast<gp_scalar>(0);
     gp_scalar bearing_y = static_cast<gp_scalar>(0);
     if (ryz > static_cast<gp_scalar>(1e-12)) {
         // x > 0 guaranteed by the Step 4a early-out ⇒ θ ∈ (0, π/2).
-        const gp_scalar theta = std::atan2(ryz, beacon_in_camera.x());
+        theta = std::atan2(ryz, beacon_in_camera.x());
         bearing_x = theta * (beacon_in_camera.y() / ryz);
         bearing_y = theta * (beacon_in_camera.z() / ryz);
     }
 
-    // Step 4e — outside the DERIVED field (FR-003). The bound comes from the
-    // grid, so field and resolution cannot disagree.
+    // Step 4e — outside the DERIVED field (FR-003) or circular lens image
+    // circle (046 FR-006: CameraMaxHalfAngleDeg, e.g. 73.5° for the 1.26 mm
+    // fisheye whose 320×200 rectangular grid corners sit at 103.4°).
     const gp_scalar half_h = input.camera.halfFovHRad();
     const gp_scalar half_v = input.camera.halfFovVRad();
-    if (std::abs(bearing_x) > half_h || std::abs(bearing_y) > half_v) {
+    if (theta > input.camera.maxHalfAngleRad() ||
+        std::abs(bearing_x) > half_h || std::abs(bearing_y) > half_v) {
         return sentinelObservation();
     }
 
@@ -211,23 +213,32 @@ BeaconObservation projectBeacon(const ProjectionInput& input) {
     // path refines it: `projectPerceptionTick` applies the shared-detector
     // penalty, which needs BOTH beacons, and then the acquisition state machine,
     // which needs history. Neither is knowable from one beacon on one tick.
-    const SignalResult signal = computeSignal(range_m, emission_gain,
-                                              obstruction.attenuation,
-                                              /*shares_detector_element=*/false,
-                                              input.signal);
-    const gp_scalar cep_raw = std::clamp(
-        static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9),
-        static_cast<gp_scalar>(0),
-        static_cast<gp_scalar>(1));
-
     BeaconObservation obs;
     obs.raw_px_x = px_x;
     obs.raw_px_y = px_y;
     obs.bearing_x_rad = static_cast<float>(q_bearing_x);          // raw-ok: gp_scalar→NN-byte-format boundary
     obs.bearing_y_rad = static_cast<float>(q_bearing_y);          // raw-ok: gp_scalar→NN-byte-format boundary
-    obs.raw_cep_int8 = quantize_cep(static_cast<float>(cep_raw)); // raw-ok: gp_scalar→NN-byte-format boundary
-    obs.cep = dequantize_cep(obs.raw_cep_int8);
-    obs.raw_margin = static_cast<float>(signal.snr_db);           // raw-ok: gp_scalar→cereal byte-format boundary
+    if (input.skip_emission_gate) {
+        // 046-t2 perf: in PERFECT signal mode, refinePerfect() in
+        // projectPerceptionTick() immediately sets confident CEP and saturated
+        // margin, so skipping computeSignal() avoids 2x std::log10() per tick
+        // with bit-identical output.
+        obs.raw_cep_int8 = 0;
+        obs.cep = 0.0f;
+        obs.raw_margin = static_cast<float>(input.signal.q_saturation_db);  // raw-ok: gp_scalar→cereal byte-format boundary
+    } else {
+        const SignalResult signal = computeSignal(range_m, emission_gain,
+                                                  obstruction.attenuation,
+                                                  /*shares_detector_element=*/false,
+                                                  input.signal);
+        const gp_scalar cep_raw = std::min(
+            static_cast<gp_scalar>(1),
+            std::max(static_cast<gp_scalar>(0),
+                     static_cast<gp_scalar>(1) - signal.q / static_cast<gp_scalar>(9)));
+        obs.raw_cep_int8 = quantize_cep(static_cast<float>(cep_raw)); // raw-ok: gp_scalar→NN-byte-format boundary
+        obs.cep = dequantize_cep(obs.raw_cep_int8);
+        obs.raw_margin = static_cast<float>(signal.snr_db);           // raw-ok: gp_scalar→cereal byte-format boundary
+    }
     obs.lock_state = static_cast<int8_t>(LockState::TRACKING);
     return obs;
 }
@@ -286,6 +297,9 @@ EffectiveField computeEffectiveField(const CameraConfig& camera,
 
             // Jacobian of the equidistant mapping: dΩ = (sin θ / θ) dθx dθy.
             const gp_scalar theta = std::sqrt(bx * bx + by * by);
+            if (theta > camera.maxHalfAngleRad()) {
+                continue;
+            }
             const gp_scalar jac =
                 (theta < static_cast<gp_scalar>(1e-9))
                     ? static_cast<gp_scalar>(1)
@@ -338,9 +352,10 @@ gp_scalar obstructionOnsetDeg(const CameraConfig& camera,
     // So the sweep starts at the tilt angle in BODY terms and the reported onset
     // is measured from the camera's OWN boresight, which is what a controller
     // trained on this camera would experience.
-    const gp_scalar half_field_deg =
+    const gp_scalar half_field_deg = std::min(
         std::max(camera.fovHDeg(), camera.fovVDeg()) /
-        static_cast<gp_scalar>(2);
+            static_cast<gp_scalar>(2),
+        camera.max_half_angle_deg);
 
     // 0.05° steps: an order finer than a 0.304° pixel, so the reported onset is
     // limited by the geometry rather than by the sweep.

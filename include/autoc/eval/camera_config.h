@@ -42,6 +42,12 @@
 
 namespace autoc::eval {
 
+// Single source of truth for the HB1 wing-leading-edge camera mount (metres,
+// prop-axle datum: +x forward, +y starboard, +z down; 2 mm proud of LE face).
+constexpr gp_scalar kCameraMountOffsetX = static_cast<gp_scalar>(-0.150400);
+constexpr gp_scalar kCameraMountOffsetY = static_cast<gp_scalar>(0.203200);
+constexpr gp_scalar kCameraMountOffsetZ = static_cast<gp_scalar>(-0.031750);
+
 struct CameraConfig {
     // ----- The sensor grid — the ONLY resolution inputs (040 T029, FR-003) --
     //
@@ -100,6 +106,13 @@ struct CameraConfig {
     // half, and it lands in the A1 bundle with the rest.
     gp_scalar deg_per_px = static_cast<gp_scalar>(0.304);
 
+    // 046 FR-006 — circular image-circle half-angle clip (deg, in (0, 90]).
+    // The 1.26 mm lens (0.548°/px on 320×200) has rectangular grid corners at
+    // 103.4° while the optical circle vignettes at 73.5° (147° circular FOV).
+    // Default 90.0° preserves unclipped hemisphere behavior for narrower lenses
+    // (1.8 mm @ 0.304°/px has corners at 57.4° < 90°).
+    gp_scalar max_half_angle_deg = static_cast<gp_scalar>(90.0);
+
     // ----- PRNG-varied per scenario (v1 sigmas at zero) ---------------------
     // Mount offset in chase body frame, metres, on the prop-axle datum
     // (station 0 = axle; +x forward, +y right wing, +z down).
@@ -115,7 +128,7 @@ struct CameraConfig {
     // Kept numerically identical to hb1LeadingEdgeCameraMount() — see the note
     // there on why x stands 2 mm proud of the leading-edge face rather than on
     // it (a surface touch counts as a hit).
-    gp_vec3 mount_offset_body{-0.150400f, 0.203200f, -0.031750f};
+    gp_vec3 mount_offset_body{kCameraMountOffsetX, kCameraMountOffsetY, kCameraMountOffsetZ};
 
     // Mount orientation: rotation that takes camera-frame coordinates into
     // chase-body coordinates. Identity ⇒ camera frame == body frame, i.e.
@@ -144,17 +157,32 @@ struct CameraConfig {
         return static_cast<gp_scalar>(pixels_v) * radPerPx() /
                static_cast<gp_scalar>(2);
     }
+    gp_scalar maxHalfAngleRad() const {
+        return max_half_angle_deg * kDegToRad;
+    }
 
     // 030 M6e — cereal serialize for the WorkerInit RPC carry.
+    // 046 — max_half_angle_deg appended (WorkerInit is RPC-only, never in .dmp).
     template <class Archive>
     void serialize(Archive& ar) {
         ar(pixels_h, pixels_v, deg_per_px,
-           mount_offset_body, mount_orientation_body);
+           mount_offset_body, mount_orientation_body, max_half_angle_deg);
     }
 
 private:
     static constexpr gp_scalar kDegToRad =
         static_cast<gp_scalar>(3.14159265358979323846 / 180.0);
 };
+
+// 046 FR-006 — 042 Field Session 1 flight optic (1.26 mm fisheye + 850 nm
+// bandpass on 4x-binned OV9281 320x200): 0.548 deg/px, 73.5 deg circular clip.
+inline CameraConfig hb1CameraConfig126mm() {
+    CameraConfig c;
+    c.pixels_h = 320;
+    c.pixels_v = 200;
+    c.deg_per_px = static_cast<gp_scalar>(0.548);
+    c.max_half_angle_deg = static_cast<gp_scalar>(73.5);
+    return c;
+}
 
 }  // namespace autoc::eval

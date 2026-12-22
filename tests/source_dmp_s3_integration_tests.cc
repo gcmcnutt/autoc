@@ -19,6 +19,7 @@
 
 #include "autoc/eval/source_dmp_loader.h"
 #include "autoc/util/config.h"
+#include "autoc/util/s3_run_selector.h"
 
 namespace {
 
@@ -43,6 +44,7 @@ TEST(SourceDmpS3Integration, LoadReferenceBaselineDmp) {
                         "S3 load path end-to-end.";
     }
 
+    autoc::setDmpCacheAllowS3Fetch(true);
     ConfigManager::initialize("autoc.ini");
     Aws::SDKOptions options;
     Aws::InitAPI(options);

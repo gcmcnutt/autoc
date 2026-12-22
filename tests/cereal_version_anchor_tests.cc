@@ -28,13 +28,22 @@
 // The anchor did its job: it failed the moment the bump landed and named the
 // edit to make. That is the whole reason it exists, so it is re-anchored here
 // rather than loosened.
-TEST(CerealVersionAnchor, EvalResultsAtVersion4) {
-    EXPECT_EQ(cereal::detail::Version<EvalResults>::version, 4u)
-        << "EvalResults schema version drifted from 4 (the 041 P2-4 contract-break "
-           "bump). If this is intentional, update this anchor test alongside the "
-           "CEREAL_CLASS_VERSION(EvalResults, ...) edit in protocol.h AND "
-           "EvalResults::kSchemaVersion. Do NOT bump intra-development per "
-           "Constitution V + Session 2026-05-04 Q5.";
+// 044 US2 (2026-10-19) is the 4 → 5 bump: ScenarioMetadata (serialized in every
+// dmp's scenario records) gained craftClP. 044's layout change is the next one
+// (5 → 6); each lands with artifacts on its side of it (smoke A / the bake).
+// 044 US1 (2026-10-19) is the 5 → 6 bump: the NN input vector grew 45 → 53
+// (layout v4, craft-sensor history).
+// 045 Phase 0d (2026-12-03) is the 6 → 7 bump: RecordedRunConfig gained the 10
+// Phase 0d provenance fields (Unified Surface 2 geometry, leaky streak decay,
+// INAV RC expo, control-effort tie-break, lexicographic elitism band, weight
+// decay) so every v7 dmp is self-describing with zero silent fallback defaults.
+TEST(CerealVersionAnchor, EvalResultsAtVersion7) {
+    EXPECT_EQ(cereal::detail::Version<EvalResults>::version, 7u)
+        << "EvalResults schema version drifted from 7 (the 045 Phase 0d "
+           "RecordedRunConfig provenance bump). If this is intentional, update "
+           "this anchor test alongside the CEREAL_CLASS_VERSION(EvalResults, ...) "
+           "edit in protocol.h AND EvalResults::kSchemaVersion. Do NOT bump "
+           "intra-development per Constitution V + Session 2026-05-04 Q5.";
 }
 
 // 041 T044 — the reader-side constant and the cereal registration must agree.

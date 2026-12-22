@@ -305,8 +305,8 @@ references them, and get lost; a reader can no longer see "what's next" or "what
 glance. One file keeps priority, grouping, and cross-references visible and reviewable in a single
 read.
 
-**Agent memory is not a backlog store.** Per the in-repo-authoritative-memory practice, a
-`~/.claude` memory entry for a backlog item is at most a **one-line pointer** at `specs/BACKLOG.md`
+**Agent memory is not a backlog store.** Per the in-repo-authoritative-memory practice, an
+external agent memory entry for a backlog item is at most a **one-line pointer** at `specs/BACKLOG.md`
 (or a specific section) — never the authoritative item text, and never a parallel set of
 per-item files. When a backlog thought first lands in memory, it MUST be promoted into
 `specs/BACKLOG.md` and the memory reduced to a pointer.

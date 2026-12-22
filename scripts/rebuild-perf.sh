@@ -11,7 +11,10 @@ set -euo pipefail
 #   — both non-deterministic. The load-bearing invariant is fitness
 #   reproducibility, which lives in the ScenarioScore numbers. (data.dat byte
 #   equality was the pre-035 basis; data.dat is retired per FR-P05.)
-#   The operator drives this gate; build single-threaded for FP determinism.
+#   The operator drives this gate; builds in parallel (BUILD_JOBS, default nproc)
+#   — all generated headers (inih_config.h, crrc_config.h) are created at CMake
+#   configure/generate time and every target/test dependency is explicit, so
+#   parallel compilation is race-free and produces FP-identical binaries.
 #
 # ---------------------------------------------------------------------------
 # 2026-08-02 — THREE GUARDS, each added because the failure it prevents is
@@ -46,12 +49,14 @@ if ! flock -n 9; then
   exit 1
 fi
 
+JOBS="${BUILD_JOBS:-$(nproc)}"
+
 set -x
 rm -rf build
 mkdir build
 cd build
 cmake -DPERFORMANCE_BUILD=ON ..
-make
+make -j"$JOBS"
 set +x
 
 # --- GUARD 3: prove the gate actually RAN, don't infer it from $? -----------

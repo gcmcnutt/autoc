@@ -1,5 +1,12 @@
 #include "autoc/eval/pathgen.h"
 #include "autoc/util/rng.h"
+
+// 043 T100 -- aeroStandard slot-3 option storage (see pathgen.h).
+static AeroStandardPath3 gAeroPath3 = AeroStandardPath3::FortyFiveLoop;
+static unsigned int gAeroSeedA = 12345u;
+void setAeroStandardOptions(AeroStandardPath3 path3, unsigned int seedA) { gAeroPath3 = path3; gAeroSeedA = seedA; }
+AeroStandardPath3 aeroStandardPath3() { return gAeroPath3; }
+unsigned int aeroStandardSeedA() { return gAeroSeedA; }
 #include <cmath>
 #include <iostream>
 #include <ctime>
@@ -19,14 +26,8 @@ gp_vec3 randomPointInCylinder(gp_scalar radius, gp_scalar height, gp_scalar base
   return gp_vec3(x, y, z);
 }
 
-// Function to interpolate between points using cubic splines
-gp_vec3 cubicInterpolate(const gp_vec3& p0, const gp_vec3& p1, const gp_vec3& p2, const gp_vec3& p3, gp_scalar t) {
-  const gp_scalar half = static_cast<gp_scalar>(0.5f);
-  gp_scalar x = half * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t * t + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t * t * t);
-  gp_scalar y = half * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t * t + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t * t * t);
-  gp_scalar z = half * ((2 * p1[2]) + (-p0[2] + p2[2]) * t + (2 * p0[2] - 5 * p1[2] + 4 * p2[2] - p3[2]) * t * t + (-p0[2] + 3 * p1[2] - 3 * p2[2] + p3[2]) * t * t * t);
-  return gp_vec3(x, y, z);
-}
+// cubicInterpolate() is defined inline in include/autoc/eval/pathgen_core.h
+// (047 FR-010: single canonical implementation shared with Xiao).
 
 // Function to generate a smooth random paths within a half-sphere
 std::vector<std::vector<Path>> generateSmoothPaths(const std::string& method, int numPaths, gp_scalar radius, gp_scalar height, unsigned int baseSeed) {

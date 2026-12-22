@@ -4,6 +4,7 @@
 #include <numeric>
 #include <cmath>
 #include <cassert>
+#include <stdexcept>
 
 // Selection is called serially from the main autoc thread only (see
 // population.cc::breed_population — single for-loop, no threading).
@@ -24,6 +25,14 @@ const char* selectionModeToString(SelectionMode mode) {
         case SelectionMode::LEXICASE: return "lexicase";
         default: return "sum";
     }
+}
+
+// 045 Phase 0d — telemetry counters (selection runs serially on the main thread).
+static LexicaseStats gLexStats;
+LexicaseStats drainLexicaseStats() {
+    LexicaseStats out = gLexStats;
+    gLexStats = LexicaseStats{};
+    return out;
 }
 
 // Epsilon-lexicase selection.
@@ -60,39 +69,43 @@ namespace {
 
 int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
                     int pop_size, bool use_mad_epsilon, double epsilon,
-                    bool include_prediction_axis) {
+                    bool control_effort_tiebreak,
+                    bool standalone_energy,
+                    double score_eps_scale) {
     if (pop_size <= 0) return 0;
     int num_scenarios = all_scores.empty() ? 0 : static_cast<int>(all_scores[0].size());
     if (num_scenarios == 0) {
         return std::uniform_int_distribution<int>(0, pop_size - 1)(rng::engine());
     }
+    const double eff_score_eps_scale = (std::isfinite(score_eps_scale) && score_eps_scale > 0.0)
+                                           ? score_eps_scale
+                                           : 1.0;
 
-    // Build the combined test-case pool: (scenario_idx, field, abs_epsilon_floor).
-    // All three physics-grounded dimensions use the same 0.5 absolute floor.
+    // Build the combined test-case pool: (scenario_idx, field, abs_epsilon_floor,
+    // optional primary & secondary conditional tie-break fields applied INSIDE the case).
     struct TestCase {
         int scenario;
         ScoreField field;
         double epsilon_floor;
+        double eps_scale;
+        ScoreField tiebreak;   // nullptr = none
+        ScoreField tiebreak2;  // nullptr = none (used when standalone_energy == false)
     };
-    // 038 US3 — the aux span/closure-prediction axis is added only when the
-    // caller passes include_prediction_axis (EnablePredictorHead ablation gate,
-    // threaded from the training loop; kept out of this pure function so unit
-    // tests need no ConfigManager). Separate lexicase axis — NOT scalar-
-    // composited (sidesteps the 033 collapse), per FR-003.
     std::vector<TestCase> pool;
-    pool.reserve(static_cast<size_t>(num_scenarios) * (include_prediction_axis ? 3 : 2));
+    pool.reserve(static_cast<size_t>(num_scenarios) * (standalone_energy ? 2u : 1u));
     for (int s = 0; s < num_scenarios; s++) {
-        pool.push_back({s, &ScenarioScore::score,           0.5});
-        // 035 FR-008: stability_score axis stays OFF — it's a control-amplitude
-        // whip; smoothness must EMERGE from energy via induced drag (FR-009),
-        // and it would confound the energy verdict.
-        // pool.push_back({s, &ScenarioScore::stability_score, 0.5});
-        // 035 FR-001: energy axis ON (gen-0 unconditional) — per-scenario convex
-        // throttle energy (FR-001b). Throttle is decoupled from pitch/roll, so
-        // adding this axis trivially satisfies the FR-002 axis-independence ask.
-        pool.push_back({s, &ScenarioScore::energy_score,    0.5});
-        if (include_prediction_axis) {
-            pool.push_back({s, &ScenarioScore::prediction_score, 0.5});
+        // 045 Phase 0d + 046 M2: conditional composite control-effort tie-break inside
+        // every tracking score case — only candidates surviving on tracking enter.
+        // When standalone_energy == false, energy_score also runs conditionally after
+        // control_effort (or alone if control_effort_tiebreak is off), so zero-tracking
+        // passive gliders can never win a parent slot.
+        ScoreField tb1 = control_effort_tiebreak ? &ScenarioScore::control_effort
+                                                 : (standalone_energy ? nullptr : &ScenarioScore::energy_score);
+        ScoreField tb2 = (!standalone_energy && control_effort_tiebreak) ? &ScenarioScore::energy_score : nullptr;
+        pool.push_back({s, &ScenarioScore::score, 0.5, eff_score_eps_scale, tb1, tb2});
+        if (standalone_energy) {
+            // 035 FR-001 + 045 E1a: standalone crash-safe convex throttle energy axis.
+            pool.push_back({s, &ScenarioScore::energy_score, 0.5, 1.0, nullptr, nullptr});
         }
     }
 
@@ -103,48 +116,77 @@ int lexicase_select(const std::vector<std::vector<ScenarioScore>>& all_scores,
     // Shuffled test-case order
     std::shuffle(pool.begin(), pool.end(), rng::engine());
 
-    for (const auto& tc : pool) {
-        if (candidates.size() <= 1) break;
-
-        // Find best (lowest) value among candidates on this test case
+    // One epsilon-lexicase filter on (scenario, field): the candidates within
+    // epsilon of the best (lowest) value. Constant mode: |best|·relative floored
+    // at the absolute 0.5 (bit-identical to prior runs). MAD mode (035 FR-003):
+    // per-axis MAD of the field over the alive candidate set, recomputed per
+    // call. Consumes no PRNG, so Off/Independent pools select bit-identically to
+    // the pre-t5 loop (the shuffle and the final draw are the only PRNG users).
+    auto filter = [&](const std::vector<int>& cands, int scenario, ScoreField field,
+                      double epsilon_floor, double eps_scale) {
         double best_score = 1e30;
-        for (int idx : candidates) {
+        for (int idx : cands) {
             if (idx < static_cast<int>(all_scores.size()) &&
-                tc.scenario < static_cast<int>(all_scores[idx].size())) {
-                best_score = std::min(best_score, all_scores[idx][tc.scenario].*(tc.field));
+                scenario < static_cast<int>(all_scores[idx].size())) {
+                best_score = std::min(best_score, all_scores[idx][scenario].*field);
             }
         }
-
-        // Keep candidates within epsilon of best. Constant mode: |best|·relative
-        // floored at the absolute 0.5 (bit-identical to prior runs). MAD mode
-        // (035 FR-003): per-axis MAD of the field over the alive candidate set,
-        // recomputed each test case.
         gp_fitness score_epsilon;
         if (use_mad_epsilon) {
             std::vector<gp_fitness> vals;
-            vals.reserve(candidates.size());
-            for (int idx : candidates) {
+            vals.reserve(cands.size());
+            for (int idx : cands) {
                 if (idx < static_cast<int>(all_scores.size()) &&
-                    tc.scenario < static_cast<int>(all_scores[idx].size())) {
-                    vals.push_back(all_scores[idx][tc.scenario].*(tc.field));
+                    scenario < static_cast<int>(all_scores[idx].size())) {
+                    vals.push_back(all_scores[idx][scenario].*field);
                 }
             }
-            score_epsilon = computeMAD(std::move(vals));
+            score_epsilon = computeMAD(std::move(vals)) * eps_scale;
         } else {
-            score_epsilon = std::max(tc.epsilon_floor, std::abs(best_score) * epsilon);
+            score_epsilon = std::max(epsilon_floor, std::abs(best_score) * epsilon) * eps_scale;
         }
         std::vector<int> survivors;
-        for (int idx : candidates) {
+        for (int idx : cands) {
             if (idx < static_cast<int>(all_scores.size()) &&
-                tc.scenario < static_cast<int>(all_scores[idx].size())) {
-                if (all_scores[idx][tc.scenario].*(tc.field) <= best_score + score_epsilon) {
+                scenario < static_cast<int>(all_scores[idx].size())) {
+                if (all_scores[idx][scenario].*field <= best_score + score_epsilon) {
                     survivors.push_back(idx);
                 }
             }
         }
+        return survivors;
+    };
 
+    gLexStats.selections++;
+    for (const auto& tc : pool) {
+        if (candidates.size() <= 1) break;
+        gLexStats.cases_applied++;
+
+        std::vector<int> survivors = filter(candidates, tc.scenario, tc.field, tc.epsilon_floor, tc.eps_scale);
         if (!survivors.empty()) {
             candidates = survivors;
+        }
+        // 045 Phase 0d: conditional control-effort tie-break runs INSIDE this
+        // score case, on the same scenario, over the score-survivors only. Its
+        // MAD is the spread of control_effort among genomes that track this
+        // scenario equally well — a passive flyer was already removed above.
+        if (tc.tiebreak != nullptr && candidates.size() > 1) {
+            const size_t in = candidates.size();
+            std::vector<int> tb = filter(candidates, tc.scenario, tc.tiebreak, tc.epsilon_floor, 1.0);
+            if (!tb.empty()) {
+                candidates = tb;
+            }
+            gLexStats.tiebreaks_applied++;
+            gLexStats.tiebreak_in += static_cast<long>(in);
+            gLexStats.tiebreak_out += static_cast<long>(candidates.size());
+            if (candidates.size() < in) gLexStats.tiebreaks_bit++;
+        }
+        // 046 M2: optional secondary conditional energy tie-break (when standalone_energy == false).
+        if (tc.tiebreak2 != nullptr && candidates.size() > 1) {
+            std::vector<int> tb2 = filter(candidates, tc.scenario, tc.tiebreak2, tc.epsilon_floor, 1.0);
+            if (!tb2.empty()) {
+                candidates = tb2;
+            }
         }
     }
 

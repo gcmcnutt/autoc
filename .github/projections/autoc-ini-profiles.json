@@ -1,0 +1,26 @@
+{
+  "id": "autoc-ini-profiles",
+  "title": "M1 & M2 .ini Configuration Matrix",
+  "extractor": {
+    "sources": [
+      ".github/projections/autoc-ini-profiles/extract.py"
+    ],
+    "command": [
+      "python3",
+      ".github/projections/autoc-ini-profiles/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "autoc.ini",
+      "autoc-eval.ini",
+      "autoc-tracker.ini",
+      "autoc-eval-tracker.ini",
+      "autoc-eval-tracker-visual.ini",
+      "autoc-basic-m2.ini",
+      "include/autoc/util/config.h"
+    ]
+  },
+  "renderer": "database"
+}

@@ -2,11 +2,13 @@
 #define CONFIG_MANAGER_H
 
 #include <string>
+#include <vector>
 #include <iostream>
 #include <memory>
 #include <cstdint>
 
 #include "autoc/eval/aircraft_state.h"  // SIM_TIME_STEP_MSEC (cadence master)
+#include "autoc/eval/beacon_config.h"   // kBeaconMountY (F-07 default pin)
 
 // Forward declarations
 namespace Aws { namespace S3 { class S3Client; } }
@@ -26,6 +28,7 @@ struct AutocConfig {
     double nnMutationSigma = 0.1;
     double nnCrossoverAlpha = -1.0;
     double nnSigmaFloor = 0.0;       // Minimum mutation sigma (0 = disabled)
+    double nnWeightDecay = 0.003;    // 045 Phase 0d: L2 decay applied in nn_gaussian_mutation only (never on elites)
     std::string nnWeightFile = "nn_weights.dat";
     std::string nnInitMethod = "xavier";
 
@@ -43,6 +46,12 @@ struct AutocConfig {
     // priming (workers have no ConfigManager). Per contracts/cadence-config.md
     // + research.md R6.
     int controlIntervalMsec = SIM_TIME_STEP_MSEC;
+    // 045 latency/jitter parity upgrade: end-to-end MSP+NN compute latency
+    // (Article 1 flight measured 24.3 ± 6.1 ms at 115200 baud). Safe compiled
+    // defaults (10 ms, 0 jitter) match pre-upgrade behavior; production .inis
+    // set 25 / 6.0. Threaded to workers via WorkerInit.
+    int computeLatencyMsec = 10;
+    double computeLatencyJitterSigmaMsec = 0.0;
     int simNumPathsPerGen = 1;
     std::string generatorMethod = "classic";
     int evalThreads = 1;
@@ -58,7 +67,14 @@ struct AutocConfig {
 
     // --- Scenarios ---
     int windScenarioCount = 1;
+    // 043 T008a (FR-058) — pre-run regiment gate. When > 0, autoc FATALs if
+    // paths × winds != this value, so a silent regiment bump (e.g. WindScenarios
+    // edited) cannot reach a 27 h bake. 0 = disabled (other experiments are
+    // free to vary the regiment). 043's autoc.ini pins it at 294 (6 × 49).
+    int expectedScenarioCount = 0;
     int randomPathSeedB = 67890;
+    int randomPathSeedA = 12345;                 // 043 T100 -- second random course (slot 3 when AeroStandardPath3=randomA)
+    std::string aeroStandardPath3 = "fortyFive"; // 043 T100 -- "fortyFive" (historical) | "randomA"
     // 034 FR-011 — int64_t (not int) so the operator can paste a logged
     // `effectiveMasterSeed` (uint64-surfaced, may exceed 2^31-1; `time(NULL)`
     // does after 2038) into `Seed=N` and reproduce the run without truncation.
@@ -91,6 +107,16 @@ struct AutocConfig {
     double entryRollSigma = 22.5;     // degrees: roll around body axis
     double entrySpeedSigma = 0.06;    // fraction (2.5sigma = 15% speed delta)
     double windDirectionSigma = 45.0;
+    // 043 t4 T087/T087a/T087b/T088 -- wind envelope; ALL default OFF (no change)
+    double windSpeedMinMps = -1.0;        // <0 = OFF; else per-scenario uniform [min,max] m/s, ramped
+    double windSpeedMaxMps = -1.0;
+    double windTurbIntensityMin = 1.0;    // multiplier on T_Wind::turbulence; 1/1 = OFF
+    double windTurbIntensityMax = 1.0;
+    double windGustLengthScaleMin = 1.0;  // multiplier on Dryden L_u/L_v/L_w; 1/1 = OFF
+    double windGustLengthScaleMax = 1.0;
+    double thermalStrengthScaleMin = 1.0; // multiplier on arena-thermal strength; 1/1 = OFF
+    double thermalStrengthScaleMax = 1.0;
+    int    thermalCountMax = 0;           // 0 = keep autoc_config.xml count_max
 
     // --- Entry position variations ---
     double entryPositionRadiusSigma = 0.0;
@@ -161,11 +187,25 @@ struct AutocConfig {
     int enableHullCrashPenalty = 0;
     double hullCrashPenaltyFactor = 0.5;   // rare hull strikes: factor^(K_hull·scale), scale=variationScale ramp (t14 tracker = 0.75)
     double oobCrashPenaltyWeight = 0.0;    // common OOB: smooth decay exp(−weight·scale·K_oob/N), curriculum-ramped, never clamps; 0 = off
-    // 038 US3 — auxiliary span/closure-predictor ablation gate (tracker-only).
-    // The 7-output tracker topology is compile-time; this knob toggles the
-    // prediction_score LEXICASE AXIS (isolates the objective from the topology
-    // change). 0 = baseline (aux head is dead weight, unscored); 1 = US3 bake.
-    int enablePredictorHead = 0;
+    // 046 Layout v5 — EnablePredictorHead retired with aux outputs[3..6].
+    // 045 Phase 0d — conditional composite control-effort tie-break inside every
+    // tracking lexicase case (replaces 043 EnableExcessRotationAxis /
+    // ExcessRotationAxisMode cleanly; excess_rotation stays logged in #NNGen).
+    bool controlEffortTiebreak = true;
+    double controlEffortSlewTau = 2.0;         // τ_s (τ_s² = 4.0) weighting Δy_pt² + Δy_rl² + Δu_th² (post-expo y)
+    double inavRcExpo = 65.0;                  // INAV ACRO rc_expo [0..100] % (matches hb1_streamer.xml & inav-hb1.cfg)
+    double lexicographicElitismBand = 0.005;   // 0.5% of |best_raw_score| for calm-elite tie-break
+    // 046 M2 population & calmness tuning (t5 wrap):
+    //   - lexicaseStandaloneEnergy: true = M1 legacy (50% standalone energy_score cases);
+    //     false = M2 glider-free (energy_score runs only as a conditional tie-break inside
+    //     tracking score cases, after control_effort, so zero-tracking gliders never win).
+    //   - lexicaseScoreEpsScale: multiplier on tracking-score MAD epsilon (> 0; 1.0 = legacy,
+    //     1.5 widens sparse M2 score tie-break entry so control_effort votes on ~50% of picks).
+    //   - nnMultiScaleMutation: when true, mutation-only offspring sample multi-scale sigma
+    //     (35% fine 0.35x, 50% nominal 1.0x, 15% jump 1.5x) to prevent self-adaptive sigma lock-in.
+    bool lexicaseStandaloneEnergy = true;
+    double lexicaseScoreEpsScale = 1.0;
+    bool nnMultiScaleMutation = false;
     // 038 t7 — tracker-only: derive the CHASE's per-scenario variation seed
     // from the M1 SOURCE's recorded scenarioSeed instead of a fresh M2 seed, so
     // the chase flies the SAME realized wind/thermal/gust + entry + craft +
@@ -183,6 +223,29 @@ struct AutocConfig {
     double craftRollEffSigma = 0.05;   // ±5% roll authority
     double craftServoSlewSigma = 4.0;    // /s, servo slew sigma (autoc [-1,1] units, center ≈24.2)
     double craftThrustTauSigma = 0.060;  // s, thrust lag tau sigma (center 0.150s)
+    // 043 US5 -- IMU imperfection + pitch-damping craft axes (append; draw order
+    // frozen). One sigma per GROUP; 2.5σ is the intended physical limit via the
+    // pipeline-wide nextGaussian truncation (no bespoke clips). The FDM feeds the
+    // SAME IMU to INAV's rate feedback and the policy's observation, so these
+    // rotate/scale/bias both loops consistently (contracts/craft-imu-axes.md).
+    double craftImuMisalignSigma = 2.0;  // deg;      2.5σ = ±5° foam-tape IMU mount
+    double craftGyroScaleSigma   = 0.02; // fraction; 2.5σ = ±5% gyro cal tolerance
+    double craftAccelScaleSigma  = 0.02; // fraction; 2.5σ = ±5% accel cal tolerance
+    double craftAccelBiasSigma   = 0.04; // g; from 041-t7 audit (accel_y ~1.7σ; provisional on acc_1G scale)
+    double craftCmQSigma         = 0.6;  // Cm_q width; 043 t6: center -1.0, clamp [-2.0,-0.2] (2.5σ reaches the clamps)
+    double craftClPSigma         = 0.10; // 044 FR-006: roll damping Cl_p width; center -0.36 (~3 Hz roll corner), clamp [-0.60,-0.18]
+    // 045 gyro-bias + compass-yaw parity upgrade (drawn worker-side from
+    // ClassSubSeeds::simNoise so craft PRNG stream is untouched). Safe compiled
+    // defaults (0.0, 0.0); production .inis set 0.6 deg/s and 4.0 deg.
+    double craftGyroBiasSigmaDps   = 0.0; // deg/s, 3-axis gyro zero-rate bias (NN + ACRO)
+    double craftCompassYawSigmaDeg = 0.0; // deg, world-Z heading offset (qObs only)
+
+    // --- 044 FR-011: explicit evaluation strength ---
+    // -1 = evaluate at the variation_scale stored in the weights file (the
+    // pre-044 behaviour); 0..1 overrides it, so genomes saved at different ramp
+    // steps can be judged in ONE environment. Validated at startup
+    // (evalVariationScaleValid); ignored outside eval mode.
+    double evalVariationScale    = -1.0;
 
     // --- Variation landscape ramp ---
     int variationRampStep = 0;
@@ -193,13 +256,18 @@ struct AutocConfig {
     // "mad" (MAD-relative per-scenario). Declared now; MAD impl lands in US1.
     std::string lexicaseEpsilonMode = "constant";
 
-    // --- Fitness: point-accumulation scoring (022, conical surface V4) ---
-    double fitDistScaleBehind = 7.0;     // Distance half-decay when behind rabbit (m)
-    double fitDistScaleAhead = 2.0;      // Distance half-decay when ahead of rabbit (m, sharp)
-    double fitConeAngleDeg = 45.0;       // Angular half-decay (degrees from "directly behind")
+    // --- Fitness: point-accumulation scoring (022 conical surface -> 045 Phase 0d Unified Surface 2) ---
+    double fitDistScaleBehind = 5.0;     // Distance scale around goal peak (m; S2B = 5.0, S2A = 4.5)
+    double fitDistScaleAhead = 2.0;      // Ahead-of-goal distance scale (m; S2B = 2.0, S2A = 1.0)
+    double fitConeAngleDeg = 45.0;       // Angular excess half-decay (deg; S2B = 45, S2A = 30)
+    double fitCoreRadius = 0.0;          // 045 Phase 0d: flat-top core radius d_core (m; 0 = S2B smooth dome, 1 = S2A flat ball)
+    double fitApexOffset = 0.5;          // 045 Phase 0d: apex offset a_apex ahead of rabbit/target (m, > 0)
+    double fitGoalAlong = -3.0;          // 045 Phase 0d: along-track goal peak offset a_goal (m, <= 0; -3.0 = 3 m behind)
+    double fitCoreAngleDeg = 0.0;        // 045 Phase 0d: flat-top angular core θ_core (deg; 0 = S2B, 15 = S2A)
     double fitStreakThreshold = 0.5;     // Min stepPoints to maintain streak
     double fitStreakRampSec = 5.0;       // Seconds to reach max multiplier
     double fitStreakMultiplierMax = 5.0; // Maximum streak multiplier
+    double fitStreakDecayRatio = 4.0;    // 045 Phase 0d: asymmetric leaky streak decay (-4/tick out vs +1/tick in)
 
     // --- 041 US4: envelope occupancy + specific-force inputs ---
     // Ablation gates, so the T068 matrix can turn each half off without a
@@ -287,6 +355,23 @@ struct AutocConfig {
     int cameraPixelsH = 320;      // the grid the sensor delivers (4x bin of 1280); 320 x 0.304 = 97.3 H
     int cameraPixelsV = 200;   // 041 T041a: 240 → 200 (1.6 aspect). See camera_config.h.
     double cameraDegPerPixel = 0.304;  // raw-ok: ini-loaded config-struct field — inih::GetReal returns double; cast to gp_scalar at the WorkerInit boundary
+    // 046 FR-006 — circular image-circle half-angle clip (deg, in (0, 90]).
+    // 1.26 mm flight optic = 73.5° (147° circular FOV); 1.8 mm = 90.0° (unclipped).
+    double cameraMaxHalfAngleDeg = 90.0;  // raw-ok: ini-loaded config-struct field
+
+    // 046 US3 (FR-006/FR-007) — signal fidelity mode & composable layers.
+    // Constitution VII: trackerSignalMode defaults to EMPTY STRING and MUST be
+    // set explicitly to PERFECT or REALISTIC in every Mode = tracker .ini.
+    std::string trackerSignalMode = "";
+    int signalLayerSnrQuality = 0;
+    int signalLayerAcquisition = 0;
+    int signalLayerRateSmear = 0;
+    int signalLayerBackdropClutter = 0;
+    std::string signalHoldMode = "SENTINEL";
+    double signalQFixThreshold = 0.75;      // raw-ok: ini-loaded config-struct field
+    double signalRateKneeDps = 35.0;        // raw-ok: ini-loaded config-struct field
+    double signalRateMaxDps = 60.0;         // raw-ok: ini-loaded config-struct field
+    double signalTerrainPenaltyDb = 8.0;    // raw-ok: ini-loaded config-struct field
     // 040 T017 — CameraFrameRateHz / CameraLatencyMs retired. Sensor cadence
     // follows ControlIntervalMsec (037); latency emerges from the acquisition
     // state machine (US4). See include/autoc/eval/camera_config.h.
@@ -302,10 +387,10 @@ struct AutocConfig {
     int beaconLeftWavelengthNm = 850;
     int beaconRightWavelengthNm = 940;
     double beaconLeftMountX = 0.0;
-    double beaconLeftMountY = -0.45;        // left wingtip (body -y)
+    double beaconLeftMountY = -0.386;       // left wingtip (body -y); matches -kBeaconMountY (beacon_config.h)
     double beaconLeftMountZ = 0.0;
     double beaconRightMountX = 0.0;
-    double beaconRightMountY = +0.45;       // right wingtip (body +y)
+    double beaconRightMountY = +0.386;      // right wingtip (body +y); matches +kBeaconMountY (beacon_config.h)
     double beaconRightMountZ = 0.0;
 
     // === 032 PHASE 1 — DERIVED PERCEPTUAL FEATURES =====================
@@ -415,9 +500,12 @@ struct AutocConfig {
     X(double,         nnMutationSigma,           "NNMutationSigma") \
     X(double,         nnCrossoverAlpha,          "NNCrossoverAlpha") \
     X(double,         nnSigmaFloor,              "NNSigmaFloor") \
+    X(double,         nnWeightDecay,             "NNWeightDecay") \
     X(std::string,    nnWeightFile,              "NNWeightFile") \
     X(std::string,    nnInitMethod,              "NNInitMethod") \
     X(int,            controlIntervalMsec,       "ControlIntervalMsec") \
+    X(int,            computeLatencyMsec,        "ComputeLatencyMsec") \
+    X(double,         computeLatencyJitterSigmaMsec, "ComputeLatencyJitterSigmaMsec") \
     X(int,            simNumPathsPerGen,         "SimNumPathsPerGeneration") \
     X(std::string,    generatorMethod,           "PathGeneratorMethod") \
     X(int,            evalThreads,               "EvalThreads") \
@@ -427,7 +515,10 @@ struct AutocConfig {
     X(std::string,    s3Profile,                 "S3Profile") \
     X(int,            evaluateMode,              "EvaluateMode") \
     X(int,            windScenarioCount,         "WindScenarios") \
+    X(int,            expectedScenarioCount,     "ExpectedScenarioCount") \
     X(int,            randomPathSeedB,           "RandomPathSeedB") \
+    X(int,            randomPathSeedA,           "RandomPathSeedA") \
+    X(std::string,     aeroStandardPath3,         "AeroStandardPath3") \
     X(int64_t,        seed,                      "Seed") \
     X(int,            demeticGrouping,           "DemeticGrouping") \
     X(int,            demeSize,                  "DemeSize") \
@@ -440,6 +531,15 @@ struct AutocConfig {
     X(double,         entryRollSigma,            "EntryRollSigma") \
     X(double,         entrySpeedSigma,           "EntrySpeedSigma") \
     X(double,         windDirectionSigma,        "WindDirectionSigma") \
+    X(double,         windSpeedMinMps,           "WindSpeedMinMps") \
+    X(double,         windSpeedMaxMps,           "WindSpeedMaxMps") \
+    X(double,         windTurbIntensityMin,      "WindTurbIntensityMin") \
+    X(double,         windTurbIntensityMax,      "WindTurbIntensityMax") \
+    X(double,         windGustLengthScaleMin,    "WindGustLengthScaleMin") \
+    X(double,         windGustLengthScaleMax,    "WindGustLengthScaleMax") \
+    X(double,         thermalStrengthScaleMin,   "ThermalStrengthScaleMin") \
+    X(double,         thermalStrengthScaleMax,   "ThermalStrengthScaleMax") \
+    X(int,            thermalCountMax,           "ThermalCountMax") \
     X(double,         entryPositionRadiusSigma,  "EntryPositionRadiusSigma") \
     X(double,         entryPositionAltSigma,     "EntryPositionAltSigma") \
     X(int,            enableCraftVariations,     "EnableCraftVariations") \
@@ -452,7 +552,13 @@ struct AutocConfig {
     X(double,         cameraWingThicknessSigmaM, "CameraWingThicknessSigmaM") \
     X(double,         cameraAmbientSigmaFrac,    "CameraAmbientSigmaFrac") \
     X(int,            enableHullCrashPenalty,    "EnableHullCrashPenalty") \
-    X(int,            enablePredictorHead,       "EnablePredictorHead") \
+    X(bool,           controlEffortTiebreak,     "ControlEffortTiebreak") \
+    X(double,         controlEffortSlewTau,      "ControlEffortSlewTau") \
+    X(double,         inavRcExpo,                "InavRcExpo") \
+    X(double,         lexicographicElitismBand,  "LexicographicElitismBand") \
+    X(bool,           lexicaseStandaloneEnergy,  "LexicaseStandaloneEnergy") \
+    X(double,         lexicaseScoreEpsScale,     "LexicaseScoreEpsScale") \
+    X(bool,           nnMultiScaleMutation,      "NNMultiScaleMutation") \
     X(int,            trackerChaseUseSourceScenarioSeed, "TrackerChaseUseSourceScenarioSeed") \
     X(double,         hullCrashPenaltyFactor,    "HullCrashPenaltyFactor") \
     X(double,         oobCrashPenaltyWeight,     "OobCrashPenaltyWeight") \
@@ -464,15 +570,29 @@ struct AutocConfig {
     X(double,         craftRollEffSigma,         "CraftRollEffSigma") \
     X(double,         craftServoSlewSigma,       "CraftServoSlewSigma") \
     X(double,         craftThrustTauSigma,       "CraftThrustTauSigma") \
+    X(double,         craftImuMisalignSigma,     "CraftImuMisalignSigma") \
+    X(double,         craftGyroScaleSigma,       "CraftGyroScaleSigma") \
+    X(double,         craftAccelScaleSigma,      "CraftAccelScaleSigma") \
+    X(double,         craftAccelBiasSigma,       "CraftAccelBiasSigma") \
+    X(double,         craftCmQSigma,             "CraftCmQSigma") \
+    X(double,         craftClPSigma,             "CraftClPSigma") \
+    X(double,         craftGyroBiasSigmaDps,     "CraftGyroBiasSigmaDps") \
+    X(double,         craftCompassYawSigmaDeg,   "CraftCompassYawSigmaDeg") \
+    X(double,         evalVariationScale,        "EvalVariationScale") \
     X(int,            variationRampStep,         "VariationRampStep") \
     X(std::string,    selectionMode,             "SelectionMode") \
     X(std::string,    lexicaseEpsilonMode,       "LexicaseEpsilonMode") \
     X(double,         fitDistScaleBehind,        "FitDistScaleBehind") \
     X(double,         fitDistScaleAhead,         "FitDistScaleAhead") \
     X(double,         fitConeAngleDeg,           "FitConeAngleDeg") \
+    X(double,         fitCoreRadius,             "FitCoreRadius") \
+    X(double,         fitApexOffset,             "FitApexOffset") \
+    X(double,         fitGoalAlong,              "FitGoalAlong") \
+    X(double,         fitCoreAngleDeg,           "FitCoreAngleDeg") \
     X(double,         fitStreakThreshold,        "FitStreakThreshold") \
     X(double,         fitStreakRampSec,          "FitStreakRampSec") \
     X(double,         fitStreakMultiplierMax,    "FitStreakMultiplierMax") \
+    X(double,         fitStreakDecayRatio,       "FitStreakDecayRatio") \
     X(int,            enableAccelInputs,         "EnableAccelInputs") \
     X(double,         accelScaleG,               "AccelScaleG") \
     X(double,         envelopeSpanLo,            "EnvelopeSpanLo") \
@@ -502,6 +622,17 @@ struct AutocConfig {
     X(int,            cameraPixelsH,             "CameraPixelsH") \
     X(int,            cameraPixelsV,             "CameraPixelsV") \
     X(double,         cameraDegPerPixel,         "CameraDegPerPixel") \
+    X(double,         cameraMaxHalfAngleDeg,     "CameraMaxHalfAngleDeg") \
+    X(std::string,    trackerSignalMode,         "TrackerSignalMode") \
+    X(int,            signalLayerSnrQuality,     "SignalLayerSnrQuality") \
+    X(int,            signalLayerAcquisition,    "SignalLayerAcquisition") \
+    X(int,            signalLayerRateSmear,      "SignalLayerRateSmear") \
+    X(int,            signalLayerBackdropClutter,"SignalLayerBackdropClutter") \
+    X(std::string,    signalHoldMode,            "SignalHoldMode") \
+    X(double,         signalQFixThreshold,       "SignalQFixThreshold") \
+    X(double,         signalRateKneeDps,         "SignalRateKneeDps") \
+    X(double,         signalRateMaxDps,          "SignalRateMaxDps") \
+    X(double,         signalTerrainPenaltyDb,    "SignalTerrainPenaltyDb") \
     X(double,         cameraMountOffsetX,        "CameraMountOffsetX") \
     X(double,         cameraMountOffsetY,        "CameraMountOffsetY") \
     X(double,         cameraMountOffsetZ,        "CameraMountOffsetZ") \
@@ -561,6 +692,37 @@ struct AutocConfig {
 // Split out of ConfigManager::initialize() so it is reachable from a test
 // without the exit(1) that follows it in production (T007).
 void reportIniParseError(const std::string& filename, int error, std::ostream& out);
+
+// 045 config hygiene — scan `filename` through inih and return any keys not in
+// AUTOC_CONFIG_FIELDS (case-insensitive, matching INIReader::MakeKey) or placed
+// inside an unexpected [section]. Empty vector means all keys are known.
+// Split out of ConfigManager::initialize() so tests can call it without exit(1).
+std::vector<std::string> findUnknownIniKeys(const std::string& filename);
+
+// 045 F-07 — AccelScaleG in .ini must match compile-time kAccelScale_g (nn_inputs.h).
+bool accelScaleGValid(double accelScaleG);
+
+// 044 FR-011 — EvalVariationScale is -1 (use the weights file's stored scale)
+// or a strength in [0, 1]; anything else (incl. NaN) is a startup error.
+inline bool evalVariationScaleValid(double v) {
+    return v == -1.0 || (v >= 0.0 && v <= 1.0);
+}
+
+// 045 parity upgrade — latency/jitter/gyro-bias/compass-yaw validation helpers.
+// ComputeLatencyMsec must fit within a single 50 ms frame ([0, 45] ms so the
+// single-slot gPendingCommand never overwrites); sigmas must be finite >= 0.
+bool simParityConfigValid(int computeLatencyMsec,
+                          double computeLatencyJitterSigmaMsec,
+                          double craftGyroBiasSigmaDps,
+                          double craftCompassYawSigmaDeg);
+
+// 045 Phase 0d — validate flat-top tube, leaky streak, control-effort, elitism, and weight-decay knobs.
+bool phase0dConfigValid(const AutocConfig& cfg);
+
+// 046 US3 — fail-loud validation for Mode = tracker camera + signal config
+// (Constitution VII: TrackerSignalMode must be explicitly PERFECT or REALISTIC,
+// CameraCount == 1, CameraMaxHalfAngleDeg in (0, 90], valid layer thresholds).
+bool trackerCameraAndSignalConfigValid(const AutocConfig& cfg, std::string* errOut = nullptr);
 
 class ConfigManager {
 public:

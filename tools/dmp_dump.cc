@@ -73,6 +73,7 @@ int emitObstructionReport(const AutocConfig& cfg,
   cam.pixels_h = cfg.cameraPixelsH;
   cam.pixels_v = cfg.cameraPixelsV;
   cam.deg_per_px = static_cast<gp_scalar>(cfg.cameraDegPerPixel);
+  cam.max_half_angle_deg = static_cast<gp_scalar>(cfg.cameraMaxHalfAngleDeg);
   cam.mount_offset_body = mount;
 
   std::cout << "obstruction_report:\n";
@@ -81,6 +82,7 @@ int emitObstructionReport(const AutocConfig& cfg,
             << mount.z() << "]\n";
   std::cout << "  nominal_fov_deg: [" << cam.fovHDeg() << ", " << cam.fovVDeg()
             << "]\n";
+  std::cout << "  max_half_angle_deg: " << cam.max_half_angle_deg << "\n";
 
   if (!airframe.enabled) {
     std::cout << "  note: obstruction disabled — nothing to report\n";
@@ -255,6 +257,10 @@ void printUsage(const char* prog) {
     "                 body-frame specific force sfx_g,sfy_g,sfz_g and load factor\n"
     "                 nz_g. Works on EXISTING dmps — this is a reader, not a\n"
     "                 recording change. Empty fields where no physics row matches.\n"
+    "  --allow-s3-fetch\n"
+    "                 Allow AWS S3 GET on local dmp cache miss (or set env\n"
+    "                 AUTOC_ALLOW_S3_FETCH=1). Default: fail fast on cache miss\n"
+    "                 so readers never silently incur S3 egress.\n"
     "  -h, --help     this message\n"
     "\n"
     "CSV columns (pathgen): scenario,tick,px,py,pz,qw,qx,qy,qz,vx,vy,vz,\n"
@@ -290,12 +296,15 @@ std::string readLocalFile(const std::string& path) {
 }
 
 // rampSc: the variation_scale baked into the elite genome at save time.
+// 044: NaN — not 1.0 — when the genome cannot be read (e.g. an NN01 v1 genome
+// in a pre-044-gate dmp): a plausible 1.0 would be a silent fallback
+// (Constitution VII) that reads as "full strength" in every downstream plot.
 float genomeVariationScale(const EvalResults& r) {
-  if (r.gp.empty()) return 1.0f;
+  if (r.gp.empty()) return std::nanf("");
   const auto* bytes = reinterpret_cast<const uint8_t*>(r.gp.data());
-  if (!nn_detect_format(bytes, r.gp.size())) return 1.0f;
+  if (!nn_detect_format(bytes, r.gp.size())) return std::nanf("");
   NNGenome g;
-  if (!nn_deserialize(bytes, r.gp.size(), g)) return 1.0f;
+  if (!nn_deserialize(bytes, r.gp.size(), g)) return std::nanf("");
   return g.variation_scale;
 }
 
@@ -403,7 +412,8 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
                  "path0_rollrate,path1_rollrate,path2_rollrate,path3_rollrate,"
                  "path4_rollrate,path5_rollrate,"
                  "path0_pitchrate,path1_pitchrate,path2_pitchrate,path3_pitchrate,"
-                 "path4_pitchrate,path5_pitchrate,scenarios\n";
+                 "path4_pitchrate,path5_pitchrate,scenarios,"
+                 "mean_excess_rot,rot_ratio\n";   // 043 T102 — appended
   }
   for (size_t i = 0; i < keys.size(); i += stride) {
     const std::string& k = keys[i];
@@ -415,14 +425,17 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
       std::istringstream iss(b, std::ios::binary);
       cereal::BinaryInputArchive ia(iss);
       ia(r);
+    } catch (const autoc::DmpCacheMissError&) {
+      throw;  // fail fast — never skip every gen on cache-miss guard
     } catch (const std::exception& e) {
       std::cerr << "  gen " << gen << " skipped: " << e.what() << std::endl;
       continue;
     }
     const auto sc = computeScenarioScores(r);
-    double me = 0, ms = 0, mk = 0; int cr = 0;
+    double me = 0, ms = 0, mk = 0; int cr = 0; double mcr = 0, mpr = 0;   // 043 T102
     for (const auto& s : sc) { me += s.energy_score; ms += s.stability_score;
-                               mk += s.maxStreak; if (s.crashed) cr++; }
+                               mk += s.maxStreak; if (s.crashed) cr++;
+                               mcr += s.craft_rotation; mpr += s.path_rotation; }
     const double N = sc.empty() ? 1.0 : static_cast<double>(sc.size());
     const AxisAggr ag = computeAggr(r);
     const PerPathRates pp = computePerPathRates(r);
@@ -432,7 +445,7 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
            ag.dctrl[0], ag.dctrl[1], ag.dctrl[2], ag.mag[0], ag.mag[1], ag.mag[2]);
     for (int p = 0; p < kMaxPaths; ++p) printf("%.3f,", pp.roll[p]);
     for (int p = 0; p < kMaxPaths; ++p) printf("%.3f,", pp.pitch[p]);
-    printf("%zu\n", sc.size());
+    printf("%zu,%.4f,%.4f\n", sc.size(), (mcr - mpr) / N, (mpr > 1e-9 ? mcr / mpr : 0.0));   // 043 T102
     fflush(stdout);
     if ((i / stride) % 10 == 0)
       std::cerr << "  ... gen " << gen << " (" << (i + 1) << "/" << keys.size() << ")\n";
@@ -443,6 +456,7 @@ int doRunSummary(const Aws::S3::S3Client& s3, const std::string& bucket,
 }  // namespace
 
 int main(int argc, char** argv) {
+  enum { kOptAllowS3Fetch = 1000 };
   static struct option long_options[] = {
     {"gen", required_argument, 0, 'g'},
     {"meta-only", no_argument, 0, 'm'},
@@ -453,6 +467,7 @@ int main(int argc, char** argv) {
     {"config", required_argument, 0, 'i'},
     {"obstruction-report", no_argument, 0, 'O'},
     {"physics", no_argument, 0, 'P'},          // 041 T010
+    {"allow-s3-fetch", no_argument, 0, kOptAllowS3Fetch},
     {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
   };
@@ -475,6 +490,7 @@ int main(int argc, char** argv) {
       case 'i': configFile = optarg; break;
       case 'O': obstructionReport = true; break;
       case 'P': physics = true; break;         // 041 T010
+      case kOptAllowS3Fetch: autoc::setDmpCacheAllowS3Fetch(true); break;
       case 'h': printUsage(argv[0]); return 0;
       default: printUsage(argv[0]); return 1;
     }
@@ -519,20 +535,34 @@ int main(int argc, char** argv) {
   // --- load the cereal blob (S3 or local) -----------------------------------
   std::string blob;
   std::string srcBucket, srcKey;
-  Aws::SDKOptions awsOptions;
-  bool awsInit = false;
+  // RAII guard ensures all Aws::S3::S3Client instances inside the try block
+  // are destroyed BEFORE Aws::ShutdownAPI runs on EVERY exit path (normal,
+  // --run-summary, --meta-only, or cache-miss/error).
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    bool initialized = false;
+    void init() {
+      if (!initialized) {
+        Aws::InitAPI(options);
+        initialized = true;
+      }
+    }
+    ~AwsSdkGuard() {
+      if (initialized) {
+        Aws::ShutdownAPI(options);
+        initialized = false;
+      }
+    }
+  } awsGuard;
   try {
     std::string bucket, key;
     if (parseS3Uri(input, bucket, key)) {
       ConfigManager::initialize(configFile, std::cerr);   // S3 creds + fitness params (chatter→stderr, keep stdout clean for CSV/YAML)
-      Aws::InitAPI(awsOptions);
-      awsInit = true;
+      awsGuard.init();
       auto s3 = ConfigManager::getS3Client();
       if (!s3) throw std::runtime_error("no S3 client (check ini profile/creds)");
       if (runSummary) {
-        const int rc = doRunSummary(*s3, bucket, key, stride, sinceGen);  // per-gen CSV → stdout
-        Aws::ShutdownAPI(awsOptions);
-        return rc;
+        return doRunSummary(*s3, bucket, key, stride, sinceGen);  // per-gen CSV → stdout
       }
       if (key.empty() || key.back() == '/') {
         // Resolve run + gen. Empty key = "no run given" → pick the LATEST run
@@ -557,9 +587,11 @@ int main(int argc, char** argv) {
       blob = readLocalFile(input);
       srcBucket = "(local)"; srcKey = input;
     }
+  } catch (const autoc::DmpCacheMissError& e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
   } catch (const std::exception& e) {
     std::cerr << "dmp-dump: load failed: " << e.what() << std::endl;
-    if (awsInit) Aws::ShutdownAPI(awsOptions);
     return 1;
   }
 
@@ -572,7 +604,6 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     std::cerr << "dmp-dump: cereal deserialize failed for " << srcKey
               << ": " << e.what() << std::endl;
-    if (awsInit) Aws::ShutdownAPI(awsOptions);
     return 1;
   }
 
@@ -611,6 +642,28 @@ int main(int argc, char** argv) {
       std::cout << "    up_m: " << (fa.ceiling_agl_m - arm_agl) << "\n";
       std::cout << "    down_m: " << (arm_agl - fa.floor_agl_m) << "\n";
     }
+    // 045 Phase 0d (EvalResults v7) — full self-describing run config provenance.
+    {
+      const RecordedRunConfig& rc = results.runConfig;
+      std::cout << "  schema_version: " << EvalResults::kSchemaVersion << "\n";
+      std::cout << "  run_config:\n";
+      std::cout << "    fit_dist_scale_behind: " << rc.fitDistScaleBehind << "\n";
+      std::cout << "    fit_dist_scale_ahead: " << rc.fitDistScaleAhead << "\n";
+      std::cout << "    fit_cone_angle_deg: " << rc.fitConeAngleDeg << "\n";
+      std::cout << "    fit_core_radius: " << rc.fitCoreRadius << "\n";
+      std::cout << "    fit_apex_offset: " << rc.fitApexOffset << "\n";
+      std::cout << "    fit_goal_along: " << rc.fitGoalAlong << "\n";
+      std::cout << "    fit_core_angle_deg: " << rc.fitCoreAngleDeg << "\n";
+      std::cout << "    fit_streak_threshold: " << rc.fitStreakThreshold << "\n";
+      std::cout << "    fit_streak_ramp_sec: " << rc.fitStreakRampSec << "\n";
+      std::cout << "    fit_streak_multiplier_max: " << rc.fitStreakMultiplierMax << "\n";
+      std::cout << "    fit_streak_decay_ratio: " << rc.fitStreakDecayRatio << "\n";
+      std::cout << "    inav_rc_expo: " << rc.inavRcExpo << "\n";
+      std::cout << "    control_effort_tiebreak: " << (rc.controlEffortTiebreak ? "true" : "false") << "\n";
+      std::cout << "    control_effort_slew_tau: " << rc.controlEffortSlewTau << "\n";
+      std::cout << "    lexicographic_elitism_band: " << rc.lexicographicElitismBand << "\n";
+      std::cout << "    nn_weight_decay: " << rc.nnWeightDecay << "\n";
+    }
     std::cout << "scenarios:\n";
     for (size_t i = 0; i < scores.size(); ++i) {
       const auto& s = scores[i];
@@ -638,7 +691,10 @@ int main(int argc, char** argv) {
       // not the pre-041 throttle-command integral. Different quantity, so
       // the unit is stated rather than left to the name.
       std::cout << "    energy_score_m_destroyed: " << s.energy_score << "\n";
+      std::cout << "    control_effort: " << s.control_effort << "\n";
       std::cout << "    stability_score: " << s.stability_score << "\n";
+      std::cout << "    excess_rotation_rad: " << s.excess_rotation << "  (craft " << s.craft_rotation
+                << " / path " << s.path_rotation << ")\n";   // 043 T102
       std::cout << "    max_streak: " << s.maxStreak << "\n";
       // 037 T005 — streak_steps + max_multiplier complete the per-scenario
       // reconstructability set: with these, the dmp carries everything the
@@ -650,7 +706,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (metaOnly) { if (awsInit) Aws::ShutdownAPI(awsOptions); return 0; }
+  if (metaOnly) { return 0; }
 
   // --- CSV per-tick ---------------------------------------------------------
   if (!csvOnly) std::cout << "\n---\n";
@@ -662,7 +718,10 @@ int main(int argc, char** argv) {
   // from the input vector. These are the analysis quantities (path-relative
   // decomposition for M1, target/trail positions and the aux predictor OUTPUTS
   // for M2), and they are the only hand-listed columns left.
-  if (isTracker) std::cout << ",rampSc,hull,tgX,tgY,tgZ,trX,trY,trZ,stpPt,spP1,spP2,spP3,spdR";
+  // 046 FR-016a — tracker CSV emits dist,along,mult (matching M1 column names
+  // for shared 11-panel analytics) and drops retired aux predictor outputs
+  // spP1,spP2,spP3,spdR.
+  if (isTracker) std::cout << ",dist,along,mult,rampSc,hull,tgX,tgY,tgZ,trX,trY,trZ,stpPt";
   // 041 P2-4 — pathgen gains the RABBIT's own position and its height above the
   // hard deck. `rabbitPosition` was already serialized on every recorded state
   // and had simply never been emitted, so the data existed and was unreadable.
@@ -710,12 +769,10 @@ int main(int argc, char** argv) {
   //
   //   Es_m    specific energy, METRES above the hard deck + v²/2g
   //   Ps_mps  specific excess power, dEs/dt in m/s — computed by
-  //           autoc/eval/energy_state.h, the SAME function the lexicase axis
-  //           uses, over the actual recorded tick interval. Empty on the first
-  //           tick of a scenario, where there is no interval.
+  //           autoc/eval/energy_state.h over the actual recorded tick interval.
   //   bClR_ms outward radial closure on the wall, m/s, + = toward it
-  //   sgx/sgy/sgz  ∂score/∂position, body frame, per metre, × streak multiplier
-  std::cout << ",Es_m,Ps_mps,bClR_ms,sgx,sgy,sgz";
+  // (046 Layout v5 retired sgx/sgy/sgz along with SCORE_GRAD_*.)
+  std::cout << ",Es_m,Ps_mps,bClR_ms";
   if (physics) std::cout << ",phyMs,accX,accY,accZ,odbP,odbQ,odbR,alpha,vRelWind,sfx_g,sfy_g,sfz_g,nz_g";
   std::cout << "\n";
 
@@ -737,7 +794,9 @@ int main(int argc, char** argv) {
         (si < results.pathList.size()) ? &results.pathList[si] : nullptr;
 
     FitnessComputer fc(rc.fitDistScaleBehind, rc.fitDistScaleAhead, rc.fitConeAngleDeg,
-                       rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax);
+                       rc.fitStreakThreshold, streakStepsToMax, rc.fitStreakMultiplierMax,
+                       rc.fitCoreRadius, rc.fitApexOffset, rc.fitGoalAlong,
+                       rc.fitCoreAngleDeg, rc.fitStreakDecayRatio);
     fc.resetStreak();
     gp_vec3 prevTangent = gp_vec3::UnitX();
     // 041 P2-4 — per-scenario Ps state. Reset here, per scenario, so the first
@@ -795,40 +854,32 @@ int main(int argc, char** argv) {
 
         // Target + trail-rabbit pose (0s if the trajectory list is missing/empty).
         gp_vec3 tg = gp_vec3::Zero(), tr = gp_vec3::Zero();
-        double stp = 0.0;  // in-cone step score (tracking metric)
+        double dist = 0.0, along = 0.0, stp = 0.0, mult = 1.0;
         if (target != nullptr) {
           tg = target->position;
           tr = target->trail_rabbit_position;
-          // Per-tick in-cone step score, recomputed from recorded target
-          // geometry EXACTLY as fitness_decomposition.cc's tracker branch:
-          // rabbit = trail-rabbit, tangent = target-velocity unit (prevTangent
-          // fallback when degenerate). This is the tracker counterpart to the
-          // pathgen `stpPt` column — derived, not recorded, like pathgen — so
-          // dynamics_progress et al. get a real per-tick tracking flag on M2.
+          // Per-tick in-cone step score + streak multiplier, recomputed from
+          // recorded target geometry EXACTLY as fitness_decomposition.cc's
+          // tracker branch (rabbit = trail-rabbit, tangent = target-velocity unit).
           const gp_vec3 tvel = target->velocity;
           const double vn = tvel.norm();
           gp_vec3 tangent;
           if (vn > 0.01) { tangent = tvel / vn; prevTangent = tangent; }
           else           { tangent = prevTangent; }
           const gp_vec3 offset = pos - tr;
-          const double along = offset.dot(tangent);
+          along = offset.dot(tangent);
           const double lateralDist = (offset - along * tangent).norm();
-          stp = fc.decomposeStepScore(along, lateralDist).score;
+          dist = offset.norm();
+          stp = fc.computeStepScore(along, lateralDist);
+          mult = (stp > 0.0) ? fc.applyStreak(stp) / stp : 1.0;
         }
 
-        // 041 P2-4 — spn0/dspn/blC0/brC0/tltS/tltC used to be recomputed here
-        // from the camera view. They are gone: every one of them is an NN input
-        // slot, and the slot walk below emits all of them straight from the
-        // recorded vector. Recomputing an input in the reader is the same
-        // two-computations-that-may-disagree hazard the gathers were just
-        // consolidated to remove — and here the reader had to guess the CEP
-        // gate threshold, because it is not carried in EvalResults.
         char tb[256];
         int tn = snprintf(tb, sizeof(tb),
-          ",%.4f,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.6f",
-          rampSc, hull,
+          ",%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.6f",
+          dist, along, mult, rampSc, hull,
           tg.x(), tg.y(), tg.z(), tr.x(), tr.y(), tr.z(),
-          stp, out[3], out[4], out[5], out[6]);
+          stp);
         std::cout.write(tb, tn);
       } else if (path && !path->empty()) {
         const int pIdx = std::clamp(st.getThisPathIndex(), 0,
@@ -898,19 +949,13 @@ int main(int argc, char** argv) {
           const double ps = static_cast<double>(autoc::eval::specificExcessPower(
               static_cast<gp_scalar>(esNow), static_cast<gp_scalar>(prevEs),
               static_cast<gp_scalar>(dt)));
-          en = snprintf(eb, sizeof(eb), ",%.4f,%.4f,%.4f,%.6f,%.6f,%.6f",
-                        esNow, ps, static_cast<double>(st.getBoundaryClosureRate()),
-                        static_cast<double>(st.getScoreGradBody().x()),
-                        static_cast<double>(st.getScoreGradBody().y()),
-                        static_cast<double>(st.getScoreGradBody().z()));
+          en = snprintf(eb, sizeof(eb), ",%.4f,%.4f,%.4f",
+                        esNow, ps, static_cast<double>(st.getBoundaryClosureRate()));
         } else {
           // First tick of the scenario: there is no interval, so there is no
           // rate. Empty, not zero — zero is a measurement.
-          en = snprintf(eb, sizeof(eb), ",%.4f,,%.4f,%.6f,%.6f,%.6f",
-                        esNow, static_cast<double>(st.getBoundaryClosureRate()),
-                        static_cast<double>(st.getScoreGradBody().x()),
-                        static_cast<double>(st.getScoreGradBody().y()),
-                        static_cast<double>(st.getScoreGradBody().z()));
+          en = snprintf(eb, sizeof(eb), ",%.4f,,%.4f",
+                        esNow, static_cast<double>(st.getBoundaryClosureRate()));
         }
         std::cout.write(eb, en);
         prevEs = esNow;
@@ -963,6 +1008,5 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (awsInit) Aws::ShutdownAPI(awsOptions);
   return 0;
 }

@@ -40,8 +40,8 @@ struct AircraftState;
 #define MSP_ARM_CYCLE_COUNT 0     // No delay — INAV's 790ms freshness guard is sufficient
 #define MSP_PATH_SELECT_CHANNEL 9  // INAV RC channel 10 → MSP array index 9 (6-position switch: 1000-2000 → paths 0-5)
 
-// MSP flight mode flags
-#define MSP_MODE_MSPRCOVERRIDE 30
+// 045 F-01: semantic status bits (AUTOC_STATUS_ARMED, AUTOC_STATUS_FAILSAFE_ACTIVE,
+// AUTOC_STATUS_MSPRCOVERRIDE, etc.) live in MSP.h (replaced broken box bit 30/19).
 
 // Define log levels
 enum LogLevel
@@ -91,6 +91,10 @@ void heartBeatLED();
 void blueToothSetup();
 void blueToothLoop();
 void blueToothSetEnabled(bool enabled);
+// 045 F2: USB-serial console commands (LIST, DUMP:<file>) — the wired log read; disarmed only.
+void serialConsoleLoop();
+// 045 F2: true while a BLE v2 download holds the flash (controller.cpp slows its MSP polling then).
+bool blueToothDownloadActive();
 
 // GP rabbit path following functions
 void convertMSPStateToAircraftState(AircraftState& aircraftState);

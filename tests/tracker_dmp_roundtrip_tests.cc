@@ -315,7 +315,7 @@ TEST(TrackerDmpRoundtrip, PriorVersionArtifactFailsLoudNamingBothVersions_T044) 
         // BOTH numbers, per the task: one alone leaves the reader guessing
         // which side is stale.
         EXPECT_NE(msg.find("v2"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("v4"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("v" + std::to_string(EvalResults::kSchemaVersion)), std::string::npos) << msg;
         // And it must say which direction, since the remedies are opposite.
         EXPECT_NE(msg.find("predates"), std::string::npos) << msg;
     }
@@ -336,8 +336,29 @@ TEST(TrackerDmpRoundtrip, NewerVersionArtifactFailsLoudAndSaysRebuild_T044) {
     } catch (const std::exception& e) {
         const std::string msg = e.what();
         EXPECT_NE(msg.find("v99"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("v4"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("v" + std::to_string(EvalResults::kSchemaVersion)), std::string::npos) << msg;
         EXPECT_NE(msg.find("NEWER"), std::string::npos) << msg;
+    }
+}
+
+TEST(TrackerDmpRoundtrip, V6ArtifactFailsLoudOnV7Reader_045Phase0d) {
+    // Constitution V & VII: v6 dmps lack the 10 Phase 0d RecordedRunConfig fields
+    // and MUST fail loud on a v7 reader rather than silently mis-framing or
+    // substituting compiled defaults.
+    const std::string tampered = withSchemaVersion(serializeCurrent(), 6u);
+
+    EvalResults out;
+    std::istringstream is(tampered, std::ios::binary);
+    cereal::BinaryInputArchive ia(is);
+
+    try {
+        ia(out);
+        FAIL() << "reading a v6 artifact with a v7 reader must throw";
+    } catch (const std::exception& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("v6"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("v7"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("predates"), std::string::npos) << msg;
     }
 }
 

@@ -95,7 +95,10 @@ struct TestSpan {
 class Renderer {
 public:
   void initialize();
+  void shutdown();
   bool isRunning();
+  bool loadGenerationData(int genNumber, std::string& loadedKeyName);
+  void populateGenerationScene(int genNumber, const std::string& loadedKeyName);
   bool updateGenerationDisplay(int genNumber);
   void updateTextDisplay(int generation, gp_fitness fitness);
   void jumpToNewestGeneration();
@@ -375,15 +378,16 @@ private:
       const std::vector<CopiedTargetSample>& samples,
       const gp_vec3& beacon_mount_body);
 
-  // 030 M9b.3 — Build a wireframe pyramid frustum representing the
-  // chase camera FOV at one tick's pose. Apex = camera_pose_world_pos
-  // (+ offset). Axis = camera_pose_world_orient × +x. Half-extents at
-  // distance `length` (m): tan(fov_h/2)·length on right, tan(fov_v/2)·length
-  // on down. Returns vtkPolyData with 8 line segments (4 apex→corner
-  // edges + 4 base-rectangle lines). Caller appends to chaseCameraFov.
+  // 030 M9b.3 / 047 — Build a wireframe 3D spherical-cap FOV dome (radius `length` m)
+  // matching camera_projection.cc's exact equidistant (f-theta) + circular
+  // CameraMaxHalfAngleDeg boundary at one tick's camera pose (including boresight
+  // & roll variation). Includes 8 radial ribs (4 cardinals + corners), optical
+  // boresight ray + crosshair, up-vector "T" flag, and (when chaseOrientWorld is
+  // provided) the 3D airframe obstruction contour/hatch on the cap.
   vtkSmartPointer<vtkPolyData> createFovPyramidLines(gp_vec3 offset,
       const CameraViewSample& cam,
-      gp_scalar length);
+      gp_scalar length,
+      const gp_quat* chaseOrientWorld = nullptr);
   gp_fitness extractFitnessFromGP(const std::vector<char>& gpData);
   void createHighlightedFlightTapes(gp_vec3 offset);
   void createStopwatch();

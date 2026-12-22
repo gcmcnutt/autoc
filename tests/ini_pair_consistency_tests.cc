@@ -7,9 +7,10 @@
 // fails looking exactly like a code regression, which is the expensive way to
 // discover an ini typo.
 //
-// 041 makes this sharper: EnableEnvelopeInputs / EnableAccelInputs / AccelScaleG
-// change the NN INPUT VECTOR itself. A mismatch there does not shift a number
-// slightly; it evaluates a different policy.
+// 041/045 makes this sharper: EnableAccelInputs / AccelScaleG change the NN
+// INPUT VECTOR itself, and 043/044 craft + wind-envelope + entry-dither knobs
+// change the simulated physics and environment. A mismatch there evaluates a
+// different policy or aircraft.
 //
 // ⚠️ HOW THIS DIFFERS FROM THE PINS T008 REMOVED. T008 stripped assertions on
 // production VALUES (`FitStreakThreshold == 0.5`) because an operator retuning a
@@ -25,11 +26,14 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "autoc/eval/pathgen_core.h"
 
 namespace {
 
@@ -57,6 +61,8 @@ std::map<std::string, std::string> readKeys(const std::string& relPath) {
     while (std::getline(in, line)) {
         const size_t hash = line.find('#');
         if (hash != std::string::npos) line = line.substr(0, hash);
+        const size_t semi = line.find(';');
+        if (semi != std::string::npos) line = line.substr(0, semi);
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
 
@@ -75,25 +81,44 @@ std::map<std::string, std::string> readKeys(const std::string& relPath) {
     return out;
 }
 
-// Knobs that change the NN input vector or the objective. A difference in any
-// of these makes a training/eval fitness comparison meaningless.
+// Knobs that change the NN input vector, objective, or simulated aircraft/env.
+// A difference in any of these makes a training/eval comparison meaningless.
 const std::vector<std::string> kInputAndObjectiveKeys = {
     // 041 US4 — these change the INPUT VECTOR itself.
-    "EnableEnvelopeInputs", "EnableAccelInputs", "AccelScaleG",
-    // The objective's geometry.
+    "EnableAccelInputs", "AccelScaleG",
+    // The objective's geometry & selection parity.
     "FitDistScaleBehind", "FitDistScaleAhead", "FitConeAngleDeg",
-    "FitStreakThreshold", "FitStreakRampSec",
-    // Cadence + actuation: both change what the policy experiences per tick.
-    "ControlIntervalMsec", "ServoModelEnabled",
-    // 041 T041f — the camera GEOMETRY. M2-only keys, so they are absent from
-    // both M1 inis and skipped there (absent in both is legal); on the tracker
-    // pairs they are checked. These decide the field the beacons project into,
-    // so a train/eval disagreement would evaluate a policy against a different
-    // optic than it trained on — the same class of silent mismatch as the input
-    // knobs above, and newly worth guarding now that the field traces to a
-    // physical measurement rather than to a shared default.
+    "FitCoreRadius", "FitApexOffset", "FitGoalAlong", "FitCoreAngleDeg",
+    "FitStreakThreshold", "FitStreakRampSec", "FitStreakMultiplierMax",
+    "FitStreakDecayRatio",
+    "ControlEffortTiebreak", "ControlEffortSlewTau", "InavRcExpo",
+    "LexicographicElitismBand", "NNWeightDecay",
+    "LexicaseEpsilonMode", "OobCrashPenaltyWeight", "HullCrashPenaltyFactor",
+    "VariationRampStep",
+    // Cadence + actuation + 045 compute latency/jitter: change what the policy experiences per tick.
+    "ControlIntervalMsec", "ComputeLatencyMsec", "ComputeLatencyJitterSigmaMsec", "ServoModelEnabled",
+    // 043 t4 wind envelope + 045 entry position dither.
+    "WindDirectionSigma",
+    "WindSpeedMinMps", "WindSpeedMaxMps",
+    "WindTurbIntensityMin", "WindTurbIntensityMax",
+    "WindGustLengthScaleMin", "WindGustLengthScaleMax",
+    "ThermalStrengthScaleMin", "ThermalStrengthScaleMax", "ThermalCountMax",
+    "EntryPositionRadiusSigma", "EntryPositionAltSigma",
+    // 043 US5 / 044 / 045 / 047 craft IMU, gyro-bias, compass-yaw, drag & damping variation axes.
+    "CraftDragSigma",
+    "CraftImuMisalignSigma", "CraftGyroScaleSigma",
+    "CraftAccelScaleSigma", "CraftAccelBiasSigma",
+    "CraftCmQSigma", "CraftClPSigma",
+    "CraftGyroBiasSigmaDps", "CraftCompassYawSigmaDeg",
+    // 047 US2 achievable M1 target speed envelope parity.
+    "RabbitSpeedNominal", "RabbitSpeedSigma", "RabbitSpeedMin", "RabbitSpeedMax",
+    // 043 T100 M1 path-3 switch (present in M1 full pairs, absent in basic/tracker).
+    "AeroStandardPath3",
+    // 046 Layout v5: EnablePredictorHead retired; TrailDistance present in tracker pairs.
+    "TrailDistance",
+    // 041 T041f + 046 US3 — camera GEOMETRY + signal mode (present in tracker pairs, absent in M1).
     "CameraPixelsH", "CameraPixelsV", "CameraDegPerPixel",
-    "CameraDetectionRangeM",
+    "CameraMaxHalfAngleDeg", "CameraDetectionRangeM", "TrackerSignalMode",
 };
 
 // Additionally required of a BITWISE-REPRO pair: the scenario set itself.
@@ -192,4 +217,30 @@ TEST(IniPairConsistency, M2EstimatorThresholdsAgreeAcrossTrackerInis) {
         "so a mismatch changes an input the policy reads.";
     expectAgreement("autoc-tracker.ini", "autoc-eval-tracker.ini", kEstimator, why);
     expectAgreement("autoc-tracker.ini", "autoc-eval-tracker-visual.ini", kEstimator, why);
+}
+
+// ---------------------------------------------------------------------------
+// 047 US2 (FR-008, FR-009): autoc.ini RabbitSpeedNominal MUST match the
+// single shared kDefaultRabbitSpeedMps constant consumed by Xiao flight code.
+// ---------------------------------------------------------------------------
+
+TEST(IniPairConsistency, M1RabbitSpeedNominalMatchesSharedCodeConstant_047) {
+    const auto keys = readKeys("autoc.ini");
+    ASSERT_TRUE(keys.count("RabbitSpeedNominal"));
+    ASSERT_TRUE(keys.count("RabbitSpeedSigma"));
+    ASSERT_TRUE(keys.count("RabbitSpeedMin"));
+    ASSERT_TRUE(keys.count("RabbitSpeedMax"));
+
+    const double nom   = std::stod(keys.at("RabbitSpeedNominal"));
+    const double sigma = std::stod(keys.at("RabbitSpeedSigma"));
+    const double lo    = std::stod(keys.at("RabbitSpeedMin"));
+    const double hi    = std::stod(keys.at("RabbitSpeedMax"));
+
+    EXPECT_NEAR(nom, static_cast<double>(kDefaultRabbitSpeedMps), 1e-6)
+        << "autoc.ini RabbitSpeedNominal must equal shared kDefaultRabbitSpeedMps (FR-009)";
+    EXPECT_GT(sigma, 0.0);
+    EXPECT_LT(lo, nom);
+    EXPECT_GT(hi, nom);
+    EXPECT_GE(lo, 9.0);
+    EXPECT_LE(hi, 19.0);
 }

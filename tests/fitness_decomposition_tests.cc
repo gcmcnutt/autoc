@@ -1,13 +1,17 @@
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <fstream>
 #include <sstream>
+#include <cereal/archives/binary.hpp>
 #include "autoc/rpc/protocol.h"
 #include "autoc/eval/fitness_decomposition.h"
+#include "autoc/control/inav_fw_rate.h"
 #include "autoc/eval/aircraft_state.h"
 #include "autoc/util/config.h"
 #include "autoc/eval/fitness_computer.h"
+#include "autoc/eval/envelope_state.h"
 #include <algorithm>
 
 
@@ -31,14 +35,16 @@ void fillStepScores(EvalResults& r) {
     if (rampSteps < 1) rampSteps = 1;
     FitnessComputer scorer(cfg.fitDistScaleBehind, cfg.fitDistScaleAhead,
                            cfg.fitConeAngleDeg, cfg.fitStreakThreshold,
-                           rampSteps, cfg.fitStreakMultiplierMax);
+                           rampSteps, cfg.fitStreakMultiplierMax,
+                           cfg.fitCoreRadius, cfg.fitApexOffset, cfg.fitGoalAlong,
+                           cfg.fitCoreAngleDeg, cfg.fitStreakDecayRatio);
 
     for (size_t i = 0; i < r.tickList.size(); ++i) {
         auto& ticks = r.tickList[i].ticks;
         const std::vector<Path>* path =
             (i < r.pathList.size() && !r.pathList[i].empty()) ? &r.pathList[i] : nullptr;
         gp_vec3 prevTangent = gp_vec3::UnitX();
-        double accumMsec = 0.0;
+        autoc::eval::EnvelopeState env{};
 
         for (auto& tick : ticks) {
             gp_vec3 rabbit = gp_vec3::Zero();
@@ -72,14 +78,11 @@ void fillStepScores(EvalResults& r) {
             }
             tick.stepScore = score;
 
-            if (score >= static_cast<float>(cfg.fitStreakThreshold)) {
-                accumMsec += static_cast<double>(SIM_TIME_STEP_MSEC);
-            } else {
-                accumMsec = 0.0;
-            }
-            const double rampMsec = cfg.fitStreakRampSec * 1000.0;
-            tick.envelopeSecs = (rampMsec > 0.0)
-                ? static_cast<float>(std::min(1.0, accumMsec / rampMsec)) : 0.0f;
+            env.advance(score >= static_cast<float>(cfg.fitStreakThreshold),
+                        static_cast<double>(SIM_TIME_STEP_MSEC),
+                        cfg.fitStreakRampSec,
+                        cfg.fitStreakDecayRatio);
+            tick.envelopeSecs = static_cast<float>(env.normalizedSecs(cfg.fitStreakRampSec));
         }
     }
 }
@@ -168,12 +171,12 @@ static EvalResults makeStraightPath(int numSteps, double aircraftOffsetAlong, do
 // T029: Virtual coordinate contract tests
 // ============================================================
 
-// Aircraft and path both at virtual origin (Z=0) → perfect score
+// Aircraft at Unified Surface 2 goal peak (-3 m behind rabbit, virtual Z=0) → perfect score
 TEST_F(FitnessDecomp022Test, VirtualOriginPerfectTracking) {
-    auto results = makeStraightPath(100, 0.0, 0.0);  // Z=0 for both
+    auto results = makeStraightPath(100, -3.0, 0.0);  // Z=0 for both, at goal peak
     auto scores = computeScenarioScores(results);
     ASSERT_EQ(scores.size(), 1u);
-    EXPECT_LT(scores[0].score, -100.0);  // substantial points at Z=0
+    EXPECT_LT(scores[0].score, -100.0);  // substantial points at goal peak, Z=0
 }
 
 // Aircraft at raw Z=-25 with path at virtual Z=0 → large Z offset penalizes heavily
@@ -181,8 +184,8 @@ TEST_F(FitnessDecomp022Test, VirtualOriginPerfectTracking) {
 // the 25m Z error dominates. This test ALWAYS passes (the scenario genuinely has
 // a 25m error regardless of coordinate convention).
 TEST_F(FitnessDecomp022Test, RawPositionGivesWrongScore) {
-    auto results_correct = makeStraightPath(100, 0.0, 0.0, false, -1, 0.0);  // Z=0 (virtual, correct)
-    auto results_raw = makeStraightPath(100, 0.0, 0.0, false, -1, -25.0);    // Z=-25 (raw leak)
+    auto results_correct = makeStraightPath(100, -3.0, 0.0, false, -1, 0.0);  // Z=0 (virtual, correct)
+    auto results_raw = makeStraightPath(100, -3.0, 0.0, false, -1, -25.0);    // Z=-25 (raw leak)
     auto scores_correct = computeScenarioScores(results_correct);
     auto scores_raw = computeScenarioScores(results_raw);
     // Z=-25 offset is treated as 25m lateral error → much worse score
@@ -196,9 +199,9 @@ TEST_F(FitnessDecomp022Test, RawPositionGivesWrongScore) {
 // T017: Scoring with synthetic trajectories (virtual Z=0)
 // ============================================================
 
-// Perfect tracking — aircraft at rabbit position
+// Perfect tracking — aircraft at Unified Surface 2 goal peak (-3 m behind rabbit)
 TEST_F(FitnessDecomp022Test, PerfectTracking) {
-    auto results = makeStraightPath(100, 0.0, 0.0);  // at rabbit, Z=0
+    auto results = makeStraightPath(100, -3.0, 0.0);  // at goal peak, Z=0
     auto scores = computeScenarioScores(results);
     ASSERT_EQ(scores.size(), 1u);
     EXPECT_FALSE(scores[0].crashed);
@@ -214,17 +217,16 @@ TEST_F(FitnessDecomp022Test, Behind5m) {
     auto results = makeStraightPath(100, -5.0, 0.0);  // 5m behind, Z=0
     auto scores = computeScenarioScores(results);
     ASSERT_EQ(scores.size(), 1u);
-    // stepPoints at -5m behind = 1/(1+(5/7)^2) ≈ 0.66, above streak threshold 0.5
+    // stepPoints at -5m behind (2m behind -3m goal) = 1/(1+(2/5)^2) ≈ 0.862, above streak threshold 0.5
     EXPECT_LT(scores[0].score, 0.0);
     EXPECT_GT(scores[0].maxStreak, 0);  // should be in streak
 }
 
-// Ahead 2m — poor score, no streak
+// Ahead 3m — well forward of -3 m goal peak, poor score, no streak
 TEST_F(FitnessDecomp022Test, Ahead2m) {
-    auto results = makeStraightPath(100, 2.0, 0.0);  // 2m ahead, Z=0
+    auto results = makeStraightPath(100, 3.0, 0.0);  // 3m ahead, Z=0
     auto scores = computeScenarioScores(results);
     ASSERT_EQ(scores.size(), 1u);
-    // stepPoints at +2m ahead = 1/(1+16) ≈ 0.059, below streak threshold
     EXPECT_LT(scores[0].score, 0.0);
     EXPECT_EQ(scores[0].maxStreak, 0);  // no streak (below threshold)
 }
@@ -241,8 +243,8 @@ TEST_F(FitnessDecomp022Test, AheadWorseThanBehind) {
 
 // Crash at step 50 — no crash penalty, just fewer points
 TEST_F(FitnessDecomp022Test, CrashNoExtraPenalty) {
-    auto results_full = makeStraightPath(100, 0.0, 0.0, false);
-    auto results_crash = makeStraightPath(100, 0.0, 0.0, true, 50);
+    auto results_full = makeStraightPath(100, -3.0, 0.0, false);
+    auto results_crash = makeStraightPath(100, -3.0, 0.0, true, 50);
     auto scores_full = computeScenarioScores(results_full);
     auto scores_crash = computeScenarioScores(results_crash);
     // Crash scores worse (less negative) but proportional, not 1e6 cliff
@@ -254,11 +256,11 @@ TEST_F(FitnessDecomp022Test, CrashNoExtraPenalty) {
 
 // Crash with good tracking > wandering without crash
 TEST_F(FitnessDecomp022Test, GoodCrashBetterThanBadComplete) {
-    auto results_good_crash = makeStraightPath(100, 0.0, 0.0, true, 50);  // perfect then crash at 50
-    auto results_bad_complete = makeStraightPath(100, 0.0, 20.0, false);   // 20m lateral, full flight
+    auto results_good_crash = makeStraightPath(100, -3.0, 0.0, true, 50);  // perfect then crash at 50
+    auto results_bad_complete = makeStraightPath(100, -3.0, 20.0, false);  // 20m lateral, full flight
     auto scores_gc = computeScenarioScores(results_good_crash);
     auto scores_bc = computeScenarioScores(results_bad_complete);
-    // 50 steps at rabbit with streak > 100 steps at 20m lateral (stepPoints≈0.06, no streak)
+    // 50 steps at goal peak with streak > 100 steps at 20m lateral (stepPoints≈0.05, no streak)
     EXPECT_LT(scores_gc[0].score, scores_bc[0].score);  // good crash is better
 }
 
@@ -282,11 +284,11 @@ TEST_F(FitnessDecomp022Test, ThreeShortStreaks) {
     std::vector<AircraftState> states;
     for (int i = 0; i <= totalSteps; i++) {
         double rabbit_x = -static_cast<double>(i) * 1.3;
-        // 5 close, 3 far, 5 close, 3 far, 5 close, rest far
+        // 5 close (at -3 m goal peak: +3.0 in X since path tangent is -X), 3 far (drains 5 -> 0 at -4/tick)
         bool close = (i >= 1 && i <= 5) || (i >= 9 && i <= 13) || (i >= 17 && i <= 21);
-        double offset_y = close ? 0.0 : 30.0;  // 30m = stepPoints ≈ 0.03, below threshold
+        double offset_y = close ? 0.0 : 30.0;  // 30m = stepPoints << 0.5, below threshold
         AircraftState state;
-        state.setPosition(gp_vec3(static_cast<gp_scalar>(rabbit_x), static_cast<gp_scalar>(offset_y), 0.0f));
+        state.setPosition(gp_vec3(static_cast<gp_scalar>(rabbit_x + 3.0), static_cast<gp_scalar>(offset_y), 0.0f));
         state.setOrientation(gp_quat::Identity());
         state.setThisPathIndex(i);
         state.setSimTimeMsec(static_cast<float>(i * 100.0));
@@ -430,78 +432,8 @@ static std::vector<EvalTick> zipTicks(const std::vector<AircraftState>& states,
 // before 041 was specced. Both tests below are green today and must STAY green
 // through T020-T022 -- their value now is as a regression gate on the grouped
 // record, not as evidence of a pending fix.
-TEST_F(FitnessDecomp022Test, PerfectPredictorScoresExactlyZero) {
-    constexpr int kTicks = 12;               // ticks 1..11 have camera views
-    const double dt = SIM_TIME_STEP_MSEC / 1000.0;
-
-    // cams[j] is tick j+1's view.
-    std::vector<CameraViewSample> cams;
-    for (int k = 1; k < kTicks; ++k) cams.push_back(camWithSpan(spanAtTick(k)));
-
-    // states[0] is the pre-tick initial state and carries NO NN data — exactly
-    // as the recorder produces it. states[k] is tick k.
-    std::vector<AircraftState> states(kTicks);
-    for (int k = 1; k < kTicks; ++k) {
-        float out[TRACKER_NN_OUTPUT_COUNT] = {0};
-        out[0] = out[1] = out[2] = 0.0f;  // control outputs, unused here
-        for (int h = 0; h < kNumSpanPredictHorizons; ++h) {
-            const int ticksAhead = kSpanPredictHorizonsMsec[h] / SIM_TIME_STEP_MSEC;
-            // A PERFECT forecast of the span at tick k + ticksAhead.
-            out[TRACKER_NN_CONTROL_OUTPUT_COUNT + h] =
-                static_cast<float>(spanAtTick(k + ticksAhead));
-        }
-        // ...and a perfect closure rate.
-        out[TRACKER_NN_CONTROL_OUTPUT_COUNT + kNumSpanPredictHorizons] =
-            static_cast<float>((spanAtTick(k + 1) - spanAtTick(k)) / dt);
-        states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
-    }
-
-    const gp_fitness err = computeSpanPredictionError(zipTicks(states, cams));
-    EXPECT_LT(static_cast<double>(err), 1e-4)
-        << "a perfect predictor must score ~0. A non-zero result here means the "
-           "state<->cameraView tick pairing is off, NOT that the predictor is bad.";
-}
-
-TEST_F(FitnessDecomp022Test, AOneTickShiftIsDetectable) {
-    // Teeth for the test above: prove the assertion is actually sensitive to the
-    // bug it guards, or PerfectPredictorScoresExactlyZero would have passed on
-    // the old code too.
-    //
-    // Asserted as a RATIO against the correctly-paired error rather than an
-    // absolute bar: the shift's magnitude scales with how fast span moves, so an
-    // absolute threshold would be a tuning parameter that silently goes slack on
-    // a slower-closing fixture. The ratio cannot.
-    constexpr int kTicks = 12;
-    const double dt = SIM_TIME_STEP_MSEC / 1000.0;
-
-    std::vector<CameraViewSample> aligned, shifted;
-    for (int k = 1; k < kTicks; ++k) {
-        aligned.push_back(camWithSpan(spanAtTick(k)));
-        shifted.push_back(camWithSpan(spanAtTick(k + 1)));  // one tick out
-    }
-
-    std::vector<AircraftState> states(kTicks);
-    for (int k = 1; k < kTicks; ++k) {
-        float out[TRACKER_NN_OUTPUT_COUNT] = {0};
-        for (int h = 0; h < kNumSpanPredictHorizons; ++h) {
-            const int ticksAhead = kSpanPredictHorizonsMsec[h] / SIM_TIME_STEP_MSEC;
-            out[TRACKER_NN_CONTROL_OUTPUT_COUNT + h] =
-                static_cast<float>(spanAtTick(k + ticksAhead));
-        }
-        out[TRACKER_NN_CONTROL_OUTPUT_COUNT + kNumSpanPredictHorizons] =
-            static_cast<float>((spanAtTick(k + 1) - spanAtTick(k)) / dt);
-        states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
-    }
-
-    const double good = static_cast<double>(computeSpanPredictionError(zipTicks(states, aligned)));
-    const double bad = static_cast<double>(computeSpanPredictionError(zipTicks(states, shifted)));
-
-    EXPECT_LT(good, 1e-4) << "sanity: the aligned pairing is the zero case";
-    EXPECT_GT(bad, good * 100.0)
-        << "a one-tick shift must be plainly visible in the score; if it is not, "
-           "PerfectPredictorScoresExactlyZero has no teeth. good=" << good
-           << " bad=" << bad;
-}
+// 046 Layout v5 — PerfectPredictorScoresExactlyZero & AOneTickShiftIsDetectable
+// retired with aux span-predictor outputs[3..6] (computeSpanPredictionError removed).
 
 // ===========================================================================
 // 2026-08-03 — THE OBJECTIVE'S TICK PAIRING (the sibling of SpanPrediction).
@@ -704,13 +636,19 @@ CameraViewSample blindView() {
     return cv;
 }
 
-// A target advancing steadily along -X, with its trail rabbit 3.048 m behind.
+// A target advancing steadily along -X; under Unified Surface 2 (TrailDistance=0,
+// FitGoalAlong=-3.0 m), trail_rabbit_position == target.position and the scoring peak
+// sits 3.0 m behind target at (+3.0, 0, 0).
 CopiedTargetSample targetAtTick(int tick, double stepM = 0.85) {
     CopiedTargetSample t;
     t.position = gp_vec3(static_cast<gp_scalar>(-stepM * tick), 0.0f, 0.0f);
     t.velocity = gp_vec3(static_cast<gp_scalar>(-13.0), 0.0f, 0.0f);
-    t.trail_rabbit_position = t.position + gp_vec3(static_cast<gp_scalar>(3.048), 0.0f, 0.0f);
+    t.trail_rabbit_position = t.position;
     return t;
+}
+
+gp_vec3 goalPosForTarget(const CopiedTargetSample& t) {
+    return t.position + gp_vec3(static_cast<gp_scalar>(3.0), 0.0f, 0.0f);
 }
 
 }  // namespace
@@ -718,32 +656,33 @@ CopiedTargetSample targetAtTick(int tick, double stepM = 0.85) {
 // --- T017: the M2 objective ------------------------------------------------
 
 TEST_F(FitnessDecomp022Test, T017_TrackerObjectiveScoresExactlyZeroForAPerfectTailChase) {
-    // THE ZERO CASE. A chase sitting exactly on this tick's trail rabbit, nose
-    // down the line of travel, is a perfect tail-chase: zero positional error
-    // every tick. Any non-zero error here is a PAIRING fault, not a tracking
-    // one -- there is nothing else in the fixture that could produce it.
+    // THE ZERO CASE. A chase sitting exactly at the Unified Surface 2 goal peak
+    // (3.0 m behind this tick's target), nose down the line of travel, is a perfect
+    // tail-chase: zero positional error every tick. Any non-zero error here is a
+    // PAIRING fault, not a tracking one -- there is nothing else in the fixture
+    // that could produce it.
     constexpr int kTicks = 16;
     TickFixture f(kTicks);
     for (int k = 1; k <= kTicks; ++k) {
         const auto t = targetAtTick(k);
         f.setTargetAtTick(k, t);
-        f.setChaseAtTick(k, t.trail_rabbit_position);   // exactly on the rabbit
+        f.setChaseAtTick(k, goalPosForTarget(t));   // exactly at -3.0 m goal peak
         f.setViewAtTick(k, visibleView());
     }
-    // Tick 0 is the pre-loop initial state; park it on tick 1's rabbit so it is
+    // Tick 0 is the pre-loop initial state; park it on tick 1's goal so it is
     // never the thing under test.
-    f.states[0].setPosition(targetAtTick(1).trail_rabbit_position);
+    f.states[0].setPosition(goalPosForTarget(targetAtTick(1)));
 
     EvalResults r = f.build();   // lvalue: computeScenarioScores takes a mutable ref
     const auto scores = computeScenarioScores(r);
     ASSERT_EQ(scores.size(), 1u);
 
-    // A chase sitting on the rabbit is exactly the trail distance behind the
-    // target, every tick -- so the median range is 3.048 EXACTLY. This is the
+    // A chase sitting at the -3.0 m goal peak is exactly 3.0 m behind the
+    // target, every tick -- so the median range is 3.0 EXACTLY. This is the
     // pairing-sensitive exact answer: reading a neighbouring tick's target moves
     // it by a full 0.85 m of target travel.
-    EXPECT_NEAR(static_cast<double>(scores[0].tracker_diag.range_med), 3.048, 1e-4)
-        << "a chase parked on THIS tick's rabbit is exactly the trail distance "
+    EXPECT_NEAR(static_cast<double>(scores[0].tracker_diag.range_med), 3.0, 1e-4)
+        << "a chase parked at THIS tick's -3.0 m goal peak is exactly 3.0 m "
            "behind THIS tick's target; a different value means the objective is "
            "reading another tick's target (the 030..2026-08-03 off-by-one).";
 
@@ -762,11 +701,11 @@ TEST_F(FitnessDecomp022Test, T017_TrackerObjectiveScoresExactlyZeroWhenNoCreditI
     for (int k = 1; k <= kTicks; ++k) {
         f.setTargetAtTick(k, targetAtTick(k));
         // 500 m off to the side: far outside any cone or distance term.
-        f.setChaseAtTick(k, targetAtTick(k).trail_rabbit_position
+        f.setChaseAtTick(k, goalPosForTarget(targetAtTick(k))
                             + gp_vec3(0.0f, static_cast<gp_scalar>(500.0), 0.0f));
         f.setViewAtTick(k, blindView());
     }
-    f.states[0].setPosition(targetAtTick(1).trail_rabbit_position
+    f.states[0].setPosition(goalPosForTarget(targetAtTick(1))
                             + gp_vec3(0.0f, static_cast<gp_scalar>(500.0), 0.0f));
 
     EvalResults r = f.build();
@@ -788,17 +727,17 @@ TEST_F(FitnessDecomp022Test, T017_TrackerObjectiveScoresExactlyZeroWhenNoCreditI
 }
 
 TEST_F(FitnessDecomp022Test, T017_TrackerObjectiveOneTickShiftIsVisiblyWorse) {
-    // TEETH. Same fixture, chase parked on the NEXT tick's rabbit. If the
+    // TEETH. Same fixture, chase parked on the NEXT tick's goal. If the
     // objective were reading one tick out, this would be the one scoring zero.
     constexpr int kTicks = 16;
     auto buildWithShift = [&](int shift) {
         TickFixture f(kTicks);
         for (int k = 1; k <= kTicks; ++k) {
             f.setTargetAtTick(k, targetAtTick(k));
-            f.setChaseAtTick(k, targetAtTick(k + shift).trail_rabbit_position);
+            f.setChaseAtTick(k, goalPosForTarget(targetAtTick(k + shift)));
             f.setViewAtTick(k, visibleView());
         }
-        f.states[0].setPosition(targetAtTick(1).trail_rabbit_position);
+        f.states[0].setPosition(goalPosForTarget(targetAtTick(1)));
         EvalResults r = f.build();
         return computeScenarioScores(r);
     };
@@ -810,7 +749,7 @@ TEST_F(FitnessDecomp022Test, T017_TrackerObjectiveOneTickShiftIsVisiblyWorse) {
 
     const double a = static_cast<double>(aligned[0].tracker_diag.range_med);
     const double b = static_cast<double>(shifted[0].tracker_diag.range_med);
-    EXPECT_NEAR(a, 3.048, 1e-4) << "sanity: the aligned case is the exact case";
+    EXPECT_NEAR(a, 3.0, 1e-4) << "sanity: the aligned case is the exact case";
     EXPECT_GT(std::abs(b - a), 0.5)
         << "a one-tick shift is 0.85 m of target travel and must be plainly "
            "visible; if it is not, the exact-answer test above has no teeth. "
@@ -979,4 +918,648 @@ TEST_F(FitnessDecomp022Test, T036_RecordedSeriesMatchesThePostHocReference) {
         << ". A non-zero value is not automatically a failure — the gate is "
            "'materially the same or better' — but it MUST be explained, not "
            "absorbed by widening this tolerance.";
+}
+
+// ===========================================================================
+// 045 perf #1 — EvalResultsLite in-worker scoring bitwise parity & RPC roundtrip
+// ===========================================================================
+
+namespace {
+
+void expectScenarioScoreBitwiseEqual(const ScenarioScore& a, const ScenarioScore& b) {
+    auto eqD = [](double x, double y) {
+        return std::memcmp(&x, &y, sizeof(double)) == 0;
+    };
+    auto eqF = [](float x, float y) {
+        return std::memcmp(&x, &y, sizeof(float)) == 0;
+    };
+    EXPECT_TRUE(eqD(a.score, b.score));
+    EXPECT_TRUE(eqD(a.stability_score, b.stability_score));
+    EXPECT_TRUE(eqD(a.energy_score, b.energy_score));
+    EXPECT_TRUE(eqD(a.control_effort, b.control_effort));
+    EXPECT_TRUE(eqD(a.excess_rotation, b.excess_rotation));
+    EXPECT_TRUE(eqD(a.craft_rotation, b.craft_rotation));
+    EXPECT_TRUE(eqD(a.path_rotation, b.path_rotation));
+    EXPECT_EQ(a.crashed, b.crashed);
+    EXPECT_EQ(a.crashReason, b.crashReason);
+    EXPECT_EQ(a.egress_kind, b.egress_kind);
+    EXPECT_EQ(a.steps_completed, b.steps_completed);
+    EXPECT_EQ(a.steps_total, b.steps_total);
+    EXPECT_EQ(a.maxStreak, b.maxStreak);
+    EXPECT_EQ(a.totalStreakSteps, b.totalStreakSteps);
+    EXPECT_TRUE(eqD(a.maxMultiplier, b.maxMultiplier));
+
+    const auto& da = a.tracker_diag;
+    const auto& db = b.tracker_diag;
+    EXPECT_EQ(da.loss_geom_too_far, db.loss_geom_too_far);
+    EXPECT_EQ(da.loss_geom_angle, db.loss_geom_angle);
+    EXPECT_EQ(da.loss_geom_overshoot, db.loss_geom_overshoot);
+    EXPECT_EQ(da.loss_hull, db.loss_hull);
+    EXPECT_TRUE(eqF(da.vis_frac, db.vis_frac));
+    EXPECT_TRUE(eqF(da.in_fit_ramp_frac, db.in_fit_ramp_frac));
+    EXPECT_TRUE(eqF(da.range_min, db.range_min));
+    EXPECT_TRUE(eqF(da.range_med, db.range_med));
+    EXPECT_TRUE(eqF(da.range_p95, db.range_p95));
+    EXPECT_EQ(da.closure_flips, db.closure_flips);
+    EXPECT_TRUE(eqF(da.max_closure_rate, db.max_closure_rate));
+    EXPECT_EQ(da.max_lost_sight_run, db.max_lost_sight_run);
+    EXPECT_TRUE(eqF(da.spiral_ratio, db.spiral_ratio));
+    EXPECT_TRUE(eqF(da.thrash_rate_pt, db.thrash_rate_pt));
+    EXPECT_TRUE(eqF(da.thrash_rate_rl, db.thrash_rate_rl));
+}
+
+}  // namespace
+
+TEST_F(FitnessDecomp022Test, EvalResultsLiteMatchesFullScoringBitwise_PathgenAndTracker) {
+    const AutocConfig& cfg = ConfigManager::getConfig();
+
+    // Build a WorkerInit matching ConfigManager so ScoringParams::fromWorkerInit
+    // reproduces the parent's scoring parameters identically.
+    WorkerInit init{};
+    init.fitDistScaleBehind = cfg.fitDistScaleBehind;
+    init.fitDistScaleAhead = cfg.fitDistScaleAhead;
+    init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+    init.fitCoreRadius = cfg.fitCoreRadius;
+    init.fitApexOffset = cfg.fitApexOffset;
+    init.fitGoalAlong = cfg.fitGoalAlong;
+    init.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
+    init.fitStreakThreshold = cfg.fitStreakThreshold;
+    init.fitStreakRampSec = cfg.fitStreakRampSec;
+    init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;
+    init.fitStreakDecayRatio = cfg.fitStreakDecayRatio;
+    init.controlEffortSlewTau = cfg.controlEffortSlewTau;
+    init.inavRcExpo = cfg.inavRcExpo;
+    init.rabbitSpeedMin = cfg.rabbitSpeedMin;
+    init.enableAccelInputs = cfg.enableAccelInputs;
+    init.accelScaleG = cfg.accelScaleG;
+    init.envelopeSpanLo = cfg.envelopeSpanLo;
+    init.envelopeSpanHi = cfg.envelopeSpanHi;
+    init.envelopeCentroidRadius = cfg.envelopeCentroidRadius;
+    init.flightArena.radius_m = static_cast<gp_scalar>(cfg.flightArenaRadius);
+    init.flightArena.floor_agl_m = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
+    init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+    init.computeLatencyMsec = 25;
+    init.computeLatencyJitterSigmaMsec = 6.0;
+    init.craftGyroBiasSigmaDps = 0.6;
+    init.craftCompassYawSigmaDeg = 4.0;
+
+    // Verify WorkerInit + EvalData new fields round-trip cleanly through cereal.
+    {
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        {
+            cereal::BinaryOutputArchive oa(ss);
+            oa(init);
+        }
+        WorkerInit decoded;
+        {
+            cereal::BinaryInputArchive ia(ss);
+            ia(decoded);
+        }
+        EXPECT_EQ(decoded.computeLatencyMsec, 25);
+        EXPECT_DOUBLE_EQ(decoded.computeLatencyJitterSigmaMsec, 6.0);
+        EXPECT_DOUBLE_EQ(decoded.craftGyroBiasSigmaDps, 0.6);
+        EXPECT_DOUBLE_EQ(decoded.craftCompassYawSigmaDeg, 4.0);
+        EXPECT_DOUBLE_EQ(decoded.fitCoreRadius, cfg.fitCoreRadius);
+        EXPECT_DOUBLE_EQ(decoded.fitApexOffset, cfg.fitApexOffset);
+        EXPECT_DOUBLE_EQ(decoded.fitGoalAlong, cfg.fitGoalAlong);
+        EXPECT_DOUBLE_EQ(decoded.fitCoreAngleDeg, cfg.fitCoreAngleDeg);
+        EXPECT_DOUBLE_EQ(decoded.fitStreakDecayRatio, cfg.fitStreakDecayRatio);
+        EXPECT_DOUBLE_EQ(decoded.controlEffortSlewTau, cfg.controlEffortSlewTau);
+        EXPECT_DOUBLE_EQ(decoded.inavRcExpo, cfg.inavRcExpo);
+        EXPECT_DOUBLE_EQ(decoded.rabbitSpeedMin, cfg.rabbitSpeedMin);
+    }
+    {
+        EvalData ed;
+        ed.gp = {'N', 'N', '0', '1'};
+        ed.gpHash = hashByteVector(ed.gp);
+        ed.liteResults = true;
+        std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+        {
+            cereal::BinaryOutputArchive oa(ss);
+            oa(ed);
+        }
+        EvalData decoded;
+        {
+            cereal::BinaryInputArchive ia(ss);
+            ia(decoded);
+        }
+        EXPECT_TRUE(decoded.liteResults);
+        EXPECT_EQ(decoded.gpHash, ed.gpHash);
+    }
+
+    // Build a multi-scenario EvalResults mixing pathgen (OK + Eval crash) and tracker.
+    EvalResults full = makeStraightPath(30, -2.5, 1.2, true, 22, 0.0);
+    full.runConfig.flightArena = init.flightArena;
+    // Populate NN outputs + gyro on pathgen ticks so stability/energy/rotation are non-zero.
+    for (size_t k = 0; k < full.tickList[0].ticks.size(); ++k) {
+        float out[NN_OUTPUT_COUNT] = {0.25f, -0.4f, 0.6f};
+        full.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+        full.tickList[0].ticks[k].state.setGyroRates(gp_vec3(0.1f, -0.2f, 0.05f));
+    }
+
+    // Add a tracker scenario (scenario 1) with visibility, range, and predictor outputs.
+    TickFixture tf(16);
+    for (int k = 1; k <= 16; ++k) {
+        const auto t = targetAtTick(k);
+        tf.setTargetAtTick(k, t);
+        tf.setChaseAtTick(k, t.trail_rabbit_position +
+                                 gp_vec3(0.0f, static_cast<gp_scalar>((k % 3) * 1.5), 0.0f));
+        tf.setViewAtTick(k, (k <= 10) ? visibleView() : blindView());
+        float out[TRACKER_NN_OUTPUT_COUNT] = {0.1f, -0.2f, 0.3f};
+        tf.states[k].setNNData(NNInputs{}, out, TRACKER_NN_OUTPUT_COUNT);
+        tf.states[k].setGyroRates(gp_vec3(0.2f, 0.1f, -0.15f));
+    }
+    tf.states[0].setPosition(targetAtTick(1).trail_rabbit_position);
+    EvalResults trackerRes = tf.build();
+    full.pathList.push_back(trackerRes.pathList[0]);
+    full.tickList.push_back(trackerRes.tickList[0]);
+    full.crashReasonList.push_back(CrashReason::HullStrike);
+    full.scenarioList.push_back(ScenarioMetadata());
+
+    // Full path scoring (parent-side).
+    const std::vector<ScenarioScore> fullScores = computeScenarioScores(full);
+    ASSERT_EQ(fullScores.size(), 2u);
+
+    // Lite path scoring (worker-side using ScoringParams::fromWorkerInit + cereal wire round-trip).
+    const ScoringParams sp = ScoringParams::fromWorkerInit(init);
+    EvalResultsLite liteOut;
+    liteOut.gpHash = 0x123456789abcdef0ULL;
+    liteOut.workerId = 3;
+    liteOut.workerPid = 4242;
+    liteOut.workerEvalCounter = 17;
+    for (size_t i = 0; i < full.pathList.size(); ++i) {
+        liteOut.totalTicks += full.tickList[i].ticks.size();
+        liteOut.scenarioScores.push_back(computeSingleScenarioScore(
+            full.pathList[i], full.tickList[i].ticks, full.crashReasonList[i], sp));
+    }
+
+    std::stringstream wire(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        cereal::BinaryOutputArchive oa(wire);
+        oa(liteOut);
+    }
+    EvalResultsLite liteIn;
+    {
+        cereal::BinaryInputArchive ia(wire);
+        ia(liteIn);
+    }
+
+    EXPECT_EQ(liteIn.gpHash, liteOut.gpHash);
+    EXPECT_EQ(liteIn.workerId, liteOut.workerId);
+    EXPECT_EQ(liteIn.workerPid, liteOut.workerPid);
+    EXPECT_EQ(liteIn.workerEvalCounter, liteOut.workerEvalCounter);
+    EXPECT_EQ(liteIn.totalTicks,
+              full.tickList[0].ticks.size() + full.tickList[1].ticks.size());
+    ASSERT_EQ(liteIn.scenarioScores.size(), fullScores.size());
+    for (size_t i = 0; i < fullScores.size(); ++i) {
+        expectScenarioScoreBitwiseEqual(liteIn.scenarioScores[i], fullScores[i]);
+    }
+    const double fullAgg = aggregateRawFitness(fullScores);
+    const double liteAgg = aggregateRawFitness(liteIn.scenarioScores);
+    EXPECT_EQ(std::memcmp(&fullAgg, &liteAgg, sizeof(double)), 0)
+        << "lite aggregate fitness must be bitwise identical to full aggregate fitness";
+}
+
+// ===========================================================================
+// 045 Phase 0d (T119) — Composite control_effort + E1a crash-safe energy_score
+// ===========================================================================
+
+TEST_F(FitnessDecomp022Test, ControlEffortExactFormulaAndInvertedZero_045) {
+    // 1. Inverted level flight: u_pt = 0, u_rl = 0, steady u_th = 0.4 -> exactly 0.0 effort!
+    {
+        auto res = makeStraightPath(50, 0.0, 0.0);
+        for (auto& tk : res.tickList[0].ticks) {
+            float out[NN_OUTPUT_COUNT] = {0.0f, 0.0f, 0.4f};
+            tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+        }
+        auto sc = computeScenarioScores(res);
+        ASSERT_EQ(sc.size(), 1u);
+        EXPECT_DOUBLE_EQ(sc[0].control_effort, 0.0)
+            << "steady inverted/level flight (u_pt=u_rl=0, du_th=0) must incur ZERO control effort";
+    }
+
+    // 2. Calm tracking vs Nyquist pitch/roll rail-flip (>200x ratio)
+    auto calmRes = makeStraightPath(100, 0.0, 0.0);
+    for (size_t k = 0; k < calmRes.tickList[0].ticks.size(); ++k) {
+        // Gentle sinusoid-like ramp: |u| ~ 0.25, |du| ~ 0.05 on pitch, roll = 0, steady thr = 0.3
+        const float pt = 0.20f + 0.05f * ((k % 2 == 0) ? 0.0f : 1.0f);
+        float out[NN_OUTPUT_COUNT] = {pt, 0.0f, 0.3f};
+        calmRes.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+    auto railRes = makeStraightPath(100, 0.0, 0.0);
+    for (size_t k = 0; k < railRes.tickList[0].ticks.size(); ++k) {
+        const float s = (k % 2 == 0) ? 1.0f : -1.0f;
+        float out[NN_OUTPUT_COUNT] = {s, s, 0.3f};
+        railRes.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+    const auto calmSc = computeScenarioScores(calmRes);
+    const auto railSc = computeScenarioScores(railRes);
+    // Rail flip on both axes: tick 0 has e_0 = 2.0; ticks 1..99 have e_t = 2 + 4*(4+4) = 34.0
+    const double expectedRail = (2.0 + 99.0 * 34.0) * kCadenceTickScale;
+    EXPECT_NEAR(railSc[0].control_effort, expectedRail, 1e-6);
+    EXPECT_GT(railSc[0].control_effort / calmSc[0].control_effort, 200.0)
+        << "Nyquist rail-flipping must cost >200x calm tracking";
+
+    // 3. Throttle chatter (Delta u_th^2) is explicitly priced even when pitch/roll are zero
+    auto thrChatter = makeStraightPath(50, 0.0, 0.0);
+    for (size_t k = 0; k < thrChatter.tickList[0].ticks.size(); ++k) {
+        const float th = (k % 2 == 0) ? -1.0f : 1.0f;
+        float out[NN_OUTPUT_COUNT] = {0.0f, 0.0f, th};
+        thrChatter.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+    const auto chatterSc = computeScenarioScores(thrChatter);
+    // Tick 0: e_0 = 0; ticks 1..49: e_t = 4 * (2^2) = 16.0
+    EXPECT_NEAR(chatterSc[0].control_effort, 49.0 * 16.0 * kCadenceTickScale, 1e-6);
+}
+
+TEST_F(FitnessDecomp022Test, ControlEffortCrashPaddingBeatsShortCrasher_045) {
+    // 10-tick zero-input crasher vs 300-tick calm flyer (u_pt=0.25, u_rl=0.25)
+    auto shortCrash = makeStraightPath(300, 0.0, 0.0, /*crash=*/true, /*crashAtStep=*/10);
+    for (auto& tk : shortCrash.tickList[0].ticks) {
+        float out[NN_OUTPUT_COUNT] = {0.0f, 0.0f, -1.0f};
+        tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+    auto calmFull = makeStraightPath(300, 0.0, 0.0, /*crash=*/false);
+    for (auto& tk : calmFull.tickList[0].ticks) {
+        float out[NN_OUTPUT_COUNT] = {0.25f, 0.25f, 0.0f};
+        tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+
+    const auto crashSc = computeScenarioScores(shortCrash);
+    const auto fullSc = computeScenarioScores(calmFull);
+    // Arc-length horizon for 390 m path (300 * 1.3 m) at cfg.rabbitSpeedMin (8 m/s), dt=0.05 s:
+    // ceil(390 / (8 * 0.05)) = 975 ticks -> missed = 975 - 10 = 965 ticks padded at 50.0/tick.
+    const AutocConfig& cfg = ConfigManager::getConfig();
+    const int expectedHorizon = static_cast<int>(
+        std::ceil(390.0 / (cfg.rabbitSpeedMin * (SIM_TIME_STEP_MSEC / 1000.0))));
+    const double expectedCrashEffort =
+        static_cast<double>(expectedHorizon - 10) * 50.0 * kCadenceTickScale;
+    EXPECT_NEAR(crashSc[0].control_effort, expectedCrashEffort, 1e-6);
+    EXPECT_GT(crashSc[0].control_effort, fullSc[0].control_effort * 100.0)
+        << "crash-padded short crasher must NEVER outrank a full-horizon flyer on control_effort";
+
+    // Zero-tick crash edge case also gets full worst-case padding over arc-length horizon
+    ScoringParams sp;
+    sp.rabbitSpeedMin = cfg.rabbitSpeedMin;
+    const ScenarioScore zeroTickCrash = computeSingleScenarioScore(
+        shortCrash.pathList[0], {}, CrashReason::Boot, sp);
+    EXPECT_TRUE(zeroTickCrash.crashed);
+    EXPECT_NEAR(zeroTickCrash.control_effort,
+                static_cast<double>(expectedHorizon) * 50.0 * kCadenceTickScale, 1e-6);
+    EXPECT_NEAR(zeroTickCrash.energy_score,
+                static_cast<double>(expectedHorizon) * 1.0 * kCadenceTickScale, 1e-6);
+}
+
+TEST_F(FitnessDecomp022Test, EnergyScoreCrashPaddingClosesE1aExploit_045) {
+    // E1a: 10-tick idle-throttle crasher MUST NOT beat a 300-tick calm flyer at 50% throttle!
+    auto shortCrash = makeStraightPath(300, 0.0, 0.0, /*crash=*/true, /*crashAtStep=*/10);
+    for (auto& tk : shortCrash.tickList[0].ticks) {
+        float out[NN_OUTPUT_COUNT] = {0.0f, 0.0f, -1.0f};  // idle throttle (0 energy on active ticks)
+        tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+    auto calmFull = makeStraightPath(300, 0.0, 0.0, /*crash=*/false);
+    for (auto& tk : calmFull.tickList[0].ticks) {
+        float out[NN_OUTPUT_COUNT] = {0.1f, -0.1f, 0.0f};  // 50% throttle -> 0.5^2.5 ≈ 0.17678/tick
+        tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+    }
+
+    const auto crashSc = computeScenarioScores(shortCrash);
+    const auto fullSc = computeScenarioScores(calmFull);
+    // Crasher gets missed ticks up to arc-length horizon padded at full throttle (1.0^2.5 = 1.0)
+    const AutocConfig& cfg = ConfigManager::getConfig();
+    const int expectedHorizon = static_cast<int>(
+        std::ceil(390.0 / (cfg.rabbitSpeedMin * (SIM_TIME_STEP_MSEC / 1000.0))));
+    EXPECT_NEAR(crashSc[0].energy_score,
+                static_cast<double>(expectedHorizon - 10) * 1.0 * kCadenceTickScale, 1e-6);
+    // Calm flyer gets 300 ticks at 0.5^2.5
+    EXPECT_NEAR(fullSc[0].energy_score, 300.0 * throttleEnergyStep(0.0) * kCadenceTickScale, 1e-6);
+    EXPECT_LT(fullSc[0].energy_score, crashSc[0].energy_score)
+        << "E1a: full-horizon calm flyer must beat 10-tick idle crasher on standalone energy_score";
+}
+
+// 045 Phase 0d Bug #2 regression: p3/p5-like path with 610 waypoints but long arc length
+// (500 m and 1000 m), where a late crash at tick 700 (> 610 waypoints!) MUST STILL pad
+// missed > 0 ticks on BOTH control_effort and energy_score, while non-crashed RabbitComplete
+// / TimeLimit runs are NEVER padded, and EvalResultsLite matches full EvalResults bitwise.
+TEST_F(FitnessDecomp022Test, CrashPaddingUsesArcLengthTickHorizonNotWaypointCount_045) {
+    auto buildLongArcScenario = [](int waypoints, double totalDistM, int simTicks,
+                                   CrashReason reason) {
+        EvalResults res;
+        std::vector<Path> path;
+        path.reserve(waypoints + 1);
+        const double stepM = totalDistM / static_cast<double>(waypoints);
+        for (int i = 0; i <= waypoints; ++i) {
+            const double d = static_cast<double>(i) * stepM;
+            path.emplace_back(gp_vec3(static_cast<gp_scalar>(-d), 0.0f, 0.0f),
+                              gp_vec3::UnitX(), d, 0.0);
+        }
+        res.pathList.push_back(std::move(path));
+
+        std::vector<AircraftState> states;
+        states.reserve(simTicks + 1);
+        for (int t = 0; t <= simTicks; ++t) {
+            AircraftState st;
+            const int pIdx = std::min(waypoints, (t * waypoints) / std::max(1, simTicks));
+            st.setPosition(gp_vec3(static_cast<gp_scalar>(-static_cast<double>(pIdx) * stepM),
+                                   0.0f, 0.0f));
+            st.setOrientation(gp_quat::Identity());
+            st.setThisPathIndex(pIdx);
+            st.setSimTimeMsec(static_cast<float>(t * SIM_TIME_STEP_MSEC));
+            if (t > 0) {
+                float out[NN_OUTPUT_COUNT] = {0.0f, 0.0f, -1.0f};  // idle throttle, zero pitch/roll
+                st.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+            }
+            states.push_back(st);
+        }
+        res.tickList.push_back(toScenarioTicks(states));
+        fillStepScores(res);
+        res.crashReasonList.push_back(reason);
+        res.scenarioList.push_back(ScenarioMetadata());
+        return res;
+    };
+
+    // Case 1: 610 waypoints, distanceFromStart = 1000 m, rabbitSpeedMin = 9.0 m/s, crash at tick 700 (> 610!)
+    // Raw arc_ticks = ceil(1000 / (9.0 * 0.05)) = 2223 -> capped at maxSimTicks = 2000.
+    // missed = 2000 - 700 = 1300 > 0 ticks padded on BOTH control_effort and energy_score!
+    {
+        auto resCrash = buildLongArcScenario(610, 1000.0, 700, CrashReason::Eval);
+        ScoringParams sp;
+        sp.rabbitSpeedMin = 9.0;
+        const ScenarioScore scCrash = computeSingleScenarioScore(
+            resCrash.pathList[0], resCrash.tickList[0].ticks, CrashReason::Eval, sp);
+        constexpr int kMaxSimTicks = SIM_TOTAL_TIME_MSEC / SIM_TIME_STEP_MSEC;  // 2000
+        const int expectedMissed = kMaxSimTicks - 700;                          // 1300
+        ASSERT_GT(expectedMissed, 0);
+        EXPECT_TRUE(scCrash.crashed);
+        EXPECT_EQ(scCrash.steps_completed, 700);
+        EXPECT_EQ(scCrash.steps_total, 610);
+        EXPECT_NEAR(scCrash.control_effort,
+                    static_cast<double>(expectedMissed) * controlEffortWorstPerTick(sp.controlEffortSlewTau)
+                        * kCadenceTickScale,
+                    1e-6)
+            << "late crash at tick 700 (> 610 waypoints) on 1000 m path MUST pad control_effort";
+        EXPECT_NEAR(scCrash.energy_score,
+                    static_cast<double>(expectedMissed) * throttleEnergyStep(1.0) * kCadenceTickScale,
+                    1e-6)
+            << "late crash at tick 700 (> 610 waypoints) on 1000 m path MUST pad energy_score (E1a)";
+
+        // Non-crashed RabbitComplete and TimeLimit on the exact same path/ticks MUST NOT be padded!
+        const ScenarioScore scComplete = computeSingleScenarioScore(
+            resCrash.pathList[0], resCrash.tickList[0].ticks, CrashReason::RabbitComplete, sp);
+        const ScenarioScore scTimeout = computeSingleScenarioScore(
+            resCrash.pathList[0], resCrash.tickList[0].ticks, CrashReason::TimeLimit, sp);
+        EXPECT_FALSE(scComplete.crashed);
+        EXPECT_DOUBLE_EQ(scComplete.control_effort, 0.0);
+        EXPECT_DOUBLE_EQ(scComplete.energy_score, 0.0);
+        EXPECT_FALSE(scTimeout.crashed);
+        EXPECT_DOUBLE_EQ(scTimeout.control_effort, 0.0);
+        EXPECT_DOUBLE_EQ(scTimeout.energy_score, 0.0);
+    }
+
+    // Case 2: 610 waypoints, distanceFromStart = 500 m, rabbitSpeedMin = 9.0 m/s, crash at tick 700 (> 610!)
+    // arc_ticks = ceil(500 / 0.45) = 1112 (< 2000 cap) -> missed = 1112 - 700 = 412 > 0!
+    {
+        auto resCrash500 = buildLongArcScenario(610, 500.0, 700, CrashReason::Eval);
+        ScoringParams sp;
+        sp.rabbitSpeedMin = 9.0;
+        const ScenarioScore sc = computeSingleScenarioScore(
+            resCrash500.pathList[0], resCrash500.tickList[0].ticks, CrashReason::Eval, sp);
+        const int expectedArcTicks = static_cast<int>(std::ceil(500.0 / (9.0 * 0.05)));  // 1112
+        const int expectedMissed = expectedArcTicks - 700;                               // 412
+        EXPECT_NEAR(sc.control_effort,
+                    static_cast<double>(expectedMissed) * controlEffortWorstPerTick(sp.controlEffortSlewTau)
+                        * kCadenceTickScale,
+                    1e-6);
+        EXPECT_NEAR(sc.energy_score,
+                    static_cast<double>(expectedMissed) * throttleEnergyStep(1.0) * kCadenceTickScale,
+                    1e-6);
+    }
+
+    // Case 3: Bitwise parity between WorkerInit/EvalResultsLite and parent computeScenarioScores
+    // on the 610-waypoint / 1000 m path crashing at tick 700!
+    {
+        const AutocConfig& cfg = ConfigManager::getConfig();
+        auto res = buildLongArcScenario(610, 1000.0, 700, CrashReason::Eval);
+        WorkerInit init{};
+        init.fitDistScaleBehind = cfg.fitDistScaleBehind;
+        init.fitDistScaleAhead = cfg.fitDistScaleAhead;
+        init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+        init.fitCoreRadius = cfg.fitCoreRadius;
+        init.fitApexOffset = cfg.fitApexOffset;
+        init.fitGoalAlong = cfg.fitGoalAlong;
+        init.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
+        init.fitStreakThreshold = cfg.fitStreakThreshold;
+        init.fitStreakRampSec = cfg.fitStreakRampSec;
+        init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;
+        init.fitStreakDecayRatio = cfg.fitStreakDecayRatio;
+        init.controlEffortSlewTau = cfg.controlEffortSlewTau;
+        init.inavRcExpo = cfg.inavRcExpo;
+        init.rabbitSpeedMin = cfg.rabbitSpeedMin;
+        init.flightArena.radius_m = static_cast<gp_scalar>(cfg.flightArenaRadius);
+        init.flightArena.floor_agl_m = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
+        init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+        res.runConfig.flightArena = init.flightArena;
+
+        const std::vector<ScenarioScore> fullScores = computeScenarioScores(res);
+        ASSERT_EQ(fullScores.size(), 1u);
+        const ScoringParams liteSp = ScoringParams::fromWorkerInit(init);
+        const ScenarioScore liteScore = computeSingleScenarioScore(
+            res.pathList[0], res.tickList[0].ticks, res.crashReasonList[0], liteSp);
+        expectScenarioScoreBitwiseEqual(liteScore, fullScores[0]);
+    }
+}
+
+// ===========================================================================
+// 045 Phase 0d — Mars Climate Orbiter tests for post-expo control_effort:
+//   1. Exact post-expo values at rcExpo = 65 (u = 0.50 -> y = 0.25625, y^2 = 0.0656640625)
+//   2. Strict convexity in physical rate y: e(y)/y = y strictly increasing
+//      (y=0.30 < y=0.50 < y=1.00) & slew cost 4*dy^2 invariant near y=0 vs y=0.95
+//   3. EvalResultsLite vs full EvalResults bitwise parity (Delta = 0.000000)
+// ===========================================================================
+TEST_F(FitnessDecomp022Test, ControlEffortPostExpoExactConvexityAndLiteParity_045) {
+    // Helper: invert monotone applyInavRcExpo(u, expo) = y for y in [0, 1].
+    auto invertExpo = [](double yTarget, double expoPct) -> double {
+        double lo = 0.0, hi = 1.0;
+        for (int iter = 0; iter < 80; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            if (autoc::control::applyInavRcExpo(mid, expoPct) < yTarget) lo = mid;
+            else hi = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+
+    // 1. Exact post-expo value at rcExpo = 65: u = 0.50 -> y = 0.25625, y^2 = 0.0656640625
+    //    (vs pre-expo u^2 = 0.25). Throttle remains linear (unaffected by rcExpo).
+    {
+        const double y50 = autoc::control::applyInavRcExpo(0.50, 65.0);
+        EXPECT_NEAR(y50, 0.25625, 1e-12);
+        EXPECT_NEAR(y50 * y50, 0.0656640625, 1e-12);
+
+        auto steady50 = makeStraightPath(20, 0.0, 0.0);
+        for (auto& tk : steady50.tickList[0].ticks) {
+            float out[NN_OUTPUT_COUNT] = {0.50f, 0.0f, 0.2f};
+            tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+        }
+        ScoringParams spExpo65;
+        spExpo65.controlEffortSlewTau = 2.0;
+        spExpo65.inavRcExpo = 65.0;
+        const ScenarioScore sc65 = computeSingleScenarioScore(
+            steady50.pathList[0], steady50.tickList[0].ticks, CrashReason::RabbitComplete, spExpo65);
+        EXPECT_NEAR(sc65.control_effort, 20.0 * 0.0656640625 * kCadenceTickScale, 1e-10)
+            << "u=0.50 at rcExpo=65 must score y^2 = 0.0656640625/tick (NOT pre-expo 0.25)";
+
+        ScoringParams spLinear = spExpo65;
+        spLinear.inavRcExpo = 0.0;
+        const ScenarioScore sc0 = computeSingleScenarioScore(
+            steady50.pathList[0], steady50.tickList[0].ticks, CrashReason::RabbitComplete, spLinear);
+        EXPECT_NEAR(sc0.control_effort, 20.0 * 0.25 * kCadenceTickScale, 1e-10);
+        EXPECT_LT(sc65.control_effort, sc0.control_effort * 0.30);
+
+        // Negative symmetry: u = -0.50 -> y = -0.25625 -> identical y^2
+        auto steadyNeg50 = makeStraightPath(20, 0.0, 0.0);
+        for (auto& tk : steadyNeg50.tickList[0].ticks) {
+            float out[NN_OUTPUT_COUNT] = {0.0f, -0.50f, 0.2f};
+            tk.state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+        }
+        const ScenarioScore scNeg = computeSingleScenarioScore(
+            steadyNeg50.pathList[0], steadyNeg50.tickList[0].ticks, CrashReason::RabbitComplete, spExpo65);
+        EXPECT_NEAR(scNeg.control_effort, sc65.control_effort, 1e-12);
+
+        // Throttle stays linear: Δu_th = 0.50 step costs identical 4 * 0.25 = 1.0 under rcExpo=65 and rcExpo=0
+        auto thrStep = makeStraightPath(2, 0.0, 0.0);
+        {
+            float out0[NN_OUTPUT_COUNT] = {0.0f, 0.0f, 0.0f};
+            float out1[NN_OUTPUT_COUNT] = {0.0f, 0.0f, 0.50f};
+            thrStep.tickList[0].ticks[0].state.setNNData(NNInputs{}, out0, NN_OUTPUT_COUNT);
+            thrStep.tickList[0].ticks[1].state.setNNData(NNInputs{}, out1, NN_OUTPUT_COUNT);
+        }
+        const ScenarioScore thr65 = computeSingleScenarioScore(
+            thrStep.pathList[0], thrStep.tickList[0].ticks, CrashReason::RabbitComplete, spExpo65);
+        const ScenarioScore thr0 = computeSingleScenarioScore(
+            thrStep.pathList[0], thrStep.tickList[0].ticks, CrashReason::RabbitComplete, spLinear);
+        EXPECT_DOUBLE_EQ(thr65.control_effort, thr0.control_effort);
+        EXPECT_NEAR(thr65.control_effort, 4.0 * 0.25 * kCadenceTickScale, 1e-12);
+    }
+
+    // 2. Strict convexity in physical rate y:
+    //    (a) Cost-per-radian e(y)/y == y is strictly increasing (y=0.30 < y=0.50 < y=1.00)
+    //        and satisfies Jensen's inequality.
+    {
+        ScoringParams sp;
+        sp.controlEffortSlewTau = 2.0;
+        sp.inavRcExpo = 65.0;
+
+        auto steadyCostPerTick = [&](double yTarget) -> double {
+            const float u = static_cast<float>(invertExpo(yTarget, 65.0));
+            auto res = makeStraightPath(1, 0.0, 0.0);
+            float out[NN_OUTPUT_COUNT] = {u, 0.0f, 0.0f};
+            res.tickList[0].ticks[0].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+            const ScenarioScore sc = computeSingleScenarioScore(
+                res.pathList[0], res.tickList[0].ticks, CrashReason::RabbitComplete, sp);
+            return sc.control_effort / kCadenceTickScale;
+        };
+
+        const double e30 = steadyCostPerTick(0.30);
+        const double e50 = steadyCostPerTick(0.50);
+        const double e100 = steadyCostPerTick(1.00);
+        const double cpr30 = e30 / 0.30;
+        const double cpr50 = e50 / 0.50;
+        const double cpr100 = e100 / 1.00;
+        EXPECT_NEAR(cpr30, 0.30, 1e-6);
+        EXPECT_NEAR(cpr50, 0.50, 1e-6);
+        EXPECT_NEAR(cpr100, 1.00, 1e-6);
+        EXPECT_LT(cpr30, cpr50);
+        EXPECT_LT(cpr50, cpr100);
+        // Jensen strict convexity: e(0.65) < 0.5 * (e(0.30) + e(1.00))
+        EXPECT_LT(steadyCostPerTick(0.65), 0.5 * (e30 + e100));
+    }
+
+    //    (b) Slew cost tau_s^2 * dy^2 = 4 * 0.05^2 = 0.01 for a fixed physical rate step
+    //        dy = 0.05 is IDENTICAL near y = 0 (0.00 -> 0.05) and near y = 0.95 (0.95 -> 1.00)!
+    {
+        ScoringParams sp;
+        sp.controlEffortSlewTau = 2.0;
+        sp.inavRcExpo = 65.0;
+
+        auto isolateSlewCost = [&](double y0, double y1) -> double {
+            const float u0 = static_cast<float>(invertExpo(y0, 65.0));
+            const float u1 = static_cast<float>(invertExpo(y1, 65.0));
+            const double y0Actual = autoc::control::applyInavRcExpo(static_cast<double>(u0), 65.0);
+            const double y1Actual = autoc::control::applyInavRcExpo(static_cast<double>(u1), 65.0);
+
+            auto res = makeStraightPath(2, 0.0, 0.0);
+            float out0[NN_OUTPUT_COUNT] = {u0, 0.0f, 0.0f};
+            float out1[NN_OUTPUT_COUNT] = {u1, 0.0f, 0.0f};
+            res.tickList[0].ticks[0].state.setNNData(NNInputs{}, out0, NN_OUTPUT_COUNT);
+            res.tickList[0].ticks[1].state.setNNData(NNInputs{}, out1, NN_OUTPUT_COUNT);
+            const ScenarioScore sc = computeSingleScenarioScore(
+                res.pathList[0], res.tickList[0].ticks, CrashReason::RabbitComplete, sp);
+            const double totalPerTickUnits = sc.control_effort / kCadenceTickScale;
+            return totalPerTickUnits - (y0Actual * y0Actual + y1Actual * y1Actual);
+        };
+
+        const double slewNearZero = isolateSlewCost(0.00, 0.05);
+        const double slewNearRail = isolateSlewCost(0.95, 1.00);
+        const double expectedSlew = 4.0 * 0.05 * 0.05;  // 0.01
+        EXPECT_NEAR(slewNearZero, expectedSlew, 1e-6);
+        EXPECT_NEAR(slewNearRail, expectedSlew, 1e-6);
+        EXPECT_NEAR(slewNearZero, slewNearRail, 1e-6)
+            << "slew cost for fixed physical rate step dy=0.05 must be identical near y=0 and y=0.95";
+    }
+
+    // 3. EvalResultsLite vs full EvalResults bitwise parity (Delta = 0.000000)
+    //    on a varying multi-tick pitch/roll/throttle trajectory at inavRcExpo = 65.0.
+    {
+        const AutocConfig& cfg = ConfigManager::getConfig();
+        ASSERT_DOUBLE_EQ(cfg.inavRcExpo, 65.0);
+
+        auto res = makeStraightPath(40, -1.5, 0.8, false);
+        for (size_t k = 0; k < res.tickList[0].ticks.size(); ++k) {
+            const float pt = static_cast<float>(std::sin(0.23 * static_cast<double>(k)) * 0.85);
+            const float rl = static_cast<float>(std::cos(0.17 * static_cast<double>(k)) * 0.75);
+            const float th = static_cast<float>(0.3 * std::sin(0.31 * static_cast<double>(k)));
+            float out[NN_OUTPUT_COUNT] = {pt, rl, th};
+            res.tickList[0].ticks[k].state.setNNData(NNInputs{}, out, NN_OUTPUT_COUNT);
+            res.tickList[0].ticks[k].state.setGyroRates(gp_vec3(0.15f, -0.25f, 0.05f));
+        }
+
+        WorkerInit init{};
+        init.fitDistScaleBehind = cfg.fitDistScaleBehind;
+        init.fitDistScaleAhead = cfg.fitDistScaleAhead;
+        init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+        init.fitCoreRadius = cfg.fitCoreRadius;
+        init.fitApexOffset = cfg.fitApexOffset;
+        init.fitGoalAlong = cfg.fitGoalAlong;
+        init.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
+        init.fitStreakThreshold = cfg.fitStreakThreshold;
+        init.fitStreakRampSec = cfg.fitStreakRampSec;
+        init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;
+        init.fitStreakDecayRatio = cfg.fitStreakDecayRatio;
+        init.controlEffortSlewTau = cfg.controlEffortSlewTau;
+        init.inavRcExpo = cfg.inavRcExpo;
+        init.rabbitSpeedMin = cfg.rabbitSpeedMin;
+        init.flightArena.radius_m = static_cast<gp_scalar>(cfg.flightArenaRadius);
+        init.flightArena.floor_agl_m = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
+        init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+        res.runConfig.flightArena = init.flightArena;
+
+        // Round-trip WorkerInit through cereal just like parent -> worker RPC
+        WorkerInit decodedInit;
+        {
+            std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+            { cereal::BinaryOutputArchive oa(ss); oa(init); }
+            { cereal::BinaryInputArchive ia(ss); ia(decodedInit); }
+        }
+        EXPECT_DOUBLE_EQ(decodedInit.inavRcExpo, 65.0);
+
+        const std::vector<ScenarioScore> fullScores = computeScenarioScores(res);
+        ASSERT_EQ(fullScores.size(), 1u);
+        const ScoringParams liteSp = ScoringParams::fromWorkerInit(decodedInit);
+        const ScenarioScore liteScore = computeSingleScenarioScore(
+            res.pathList[0], res.tickList[0].ticks, res.crashReasonList[0], liteSp);
+
+        expectScenarioScoreBitwiseEqual(liteScore, fullScores[0]);
+        EXPECT_DOUBLE_EQ(std::abs(liteScore.control_effort - fullScores[0].control_effort), 0.0);
+        EXPECT_GT(fullScores[0].control_effort, 0.0);
+    }
 }

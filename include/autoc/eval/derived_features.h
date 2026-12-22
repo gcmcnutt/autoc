@@ -154,5 +154,67 @@ inline TiltSinCos compute_tilt(gp_scalar lx, gp_scalar ly,
     return TiltSinCos{std::sin(theta), std::cos(theta)};
 }
 
+// ---------------------------------------------------------------------------
+// 046-t2 — Log-span and gated fractional span-rate NN encoders (041 Proposal C)
+// ---------------------------------------------------------------------------
+//
+// `history.span[]` remains in RAW physical great-circle radians (0.0f when
+// unavailable: blind, CEP-gated, or below SeparationMinResolvablePx) so
+// `perceivedInEnvelope()` and telemetry stay in physical units.
+//
+// At the NN boundary (`gather_tracker_inputs`), raw radians suffered two
+// stacked conditioning defects (see specs/046-m2-tracking/t1-stall-research.md):
+//   1. Quiet-band + 1/r compression: std = 0.043 rad (15x quieter than CEP /
+//      inward_body), spending half its dynamic range inside 10 m.
+//   2. Ungated 50 ms span_rate spikes: 95% of |dspn| > 2 were fake 0 <-> valid
+//      gating impulses (std = 1.58, max = -27.3 rad/s vs 0.214 valid-to-valid).
+//
+// `encode_log_span`:
+//   - 0.0f when span <= 0 (unavailable / blind / unresolvable) — zero collision
+//     with any valid span (>= +0.29 at 40 m on 1.26 mm optics).
+//   - log10(max(span, kSpanLogFloorRad) / kSpanLogFloorRad) when span > 0:
+//     every doubling of range shifts by exactly -log10(2) = -0.301:
+//       40 m (0.0193 rad) -> +0.29 | 20 m -> +0.59 | 10 m -> +0.89 |
+//        5 m (0.1544 rad) -> +1.19 |  3 m -> +1.41 |  1 m -> +1.87.
+//     Empirical Gen-277 domain at 2 px cutoff: std = 0.359, p95|x| = 1.01.
+//
+// `encode_log_span_rate`:
+//   - Strictly 0.0f when span_now <= 0 OR no prior valid slot exists in [2..4]
+//     (eliminates 100% of 0 <-> valid gating spikes).
+//   - Prefers 200 ms lag (slot 2 vs slot 5) to average 1-px quantization jitter
+//     at 2-5 px (~5x higher correlation with true -r'/r than ungated 50 ms diff),
+//     falling back to 100 ms (slot 3) then 50 ms (slot 4) immediately after lock.
+//   - Sign convention: POSITIVE = closing (span growing), NEGATIVE = opening.
+//   - Smoothly bounded in (-1, +1) via tanh((d(ln span)/dt) / kSpanRateLogScalePerSec).
+constexpr float kSpanLogFloorRad = 0.010f;         // raw-ok: NN-byte-format encoding constant
+constexpr float kSpanRateLogScalePerSec = 2.0f;    // raw-ok: NN-byte-format encoding constant
+
+inline float encode_log_span(float span_rad) {     // raw-ok: NN-byte-format helper
+    if (span_rad <= 0.0f) {
+        return 0.0f;
+    }
+    const float clamped = std::max(span_rad, kSpanLogFloorRad);
+    return std::log10(clamped / kSpanLogFloorRad);
+}
+
+inline float encode_log_span_rate(const float span_hist[6],
+                                  const int lags_msec[6]) {  // raw-ok: NN-byte-format helper
+    const float sp_now = span_hist[5];
+    if (sp_now <= 0.0f) {
+        return 0.0f;
+    }
+    for (int prev = 2; prev <= 4; ++prev) {
+        const float sp_prev = span_hist[prev];
+        if (sp_prev > 0.0f) {
+            const float dt_sec = static_cast<float>(lags_msec[prev] - lags_msec[5]) / 1000.0f;
+            if (dt_sec > 0.0f) {
+                const float dln_dt = std::log(sp_now / sp_prev) / dt_sec;
+                return std::tanh(dln_dt / kSpanRateLogScalePerSec);
+            }
+        }
+    }
+    return 0.0f;
+}
+
 }  // namespace eval
 }  // namespace autoc

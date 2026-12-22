@@ -17,6 +17,7 @@ From skeleton/skeleton.cc
 #include <numeric>
 #include <sstream>
 #include <thread>
+#include <future>
 #include <chrono>
 #include <memory>
 #include <cstdint>
@@ -177,6 +178,17 @@ static void stampEvalResultsProvenance(EvalResults& results) {
     rc.flightArena.radius_m      = static_cast<gp_scalar>(cfg.flightArenaRadius);
     rc.flightArena.floor_agl_m   = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
     rc.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+    // 045 Phase 0d — Unified Surface 2 + leaky streak + control-effort + decay provenance (v7).
+    rc.fitCoreRadius            = cfg.fitCoreRadius;
+    rc.fitApexOffset            = cfg.fitApexOffset;
+    rc.fitGoalAlong             = cfg.fitGoalAlong;
+    rc.fitCoreAngleDeg          = cfg.fitCoreAngleDeg;
+    rc.fitStreakDecayRatio      = cfg.fitStreakDecayRatio;
+    rc.inavRcExpo               = cfg.inavRcExpo;
+    rc.controlEffortTiebreak    = cfg.controlEffortTiebreak;
+    rc.controlEffortSlewTau     = cfg.controlEffortSlewTau;
+    rc.lexicographicElitismBand = cfg.lexicographicElitismBand;
+    rc.nnWeightDecay            = cfg.nnWeightDecay;
 }
 
 // Compute (and cache) the scenarioSeed table once the per-run scenario
@@ -221,11 +233,32 @@ static bool gChaseUseSourceScenarioSeed = false;
 // (NN mutation + camera stay on the M2 seed). Caller must ensure i is in range;
 // the startup guard enforces gSourceTrajectoryList.size() == gScenarioSeedTable
 // .size() whenever the knob is on, so both are indexable by the same i.
+// 046 FR-005b — Split chase seed vs shared-airspace wind seed:
+//   - chaseScenarioSeedAt(i): ALWAYS chase's own independent M2 scenarioSeed
+//     (drives chase entry dither, craft tolerances, camera mount, hull PRNG, simNoise).
+//   - windScenarioSeedAt(i): M1 source scenarioSeed when TrackerChaseUseSourceScenarioSeed=1
+//     so chase and target fly through the exact same wind, gusts, and thermals.
 static uint64_t chaseScenarioSeedAt(int i) {
+    return gScenarioSeedTable[i];
+}
+
+static uint64_t windScenarioSeedAt(int i) {
     if (gChaseUseSourceScenarioSeed) {
         return gSourceTrajectoryList[i].variation.scenarioSeed;
     }
     return gScenarioSeedTable[i];
+}
+
+// Per-scenario source tick counts for parent-side computeScenarioScores (046 FR-005b).
+static std::vector<int> buildSourceTickCounts(size_t numScenarios) {
+    if (gSourceTrajectoryList.empty()) return {};
+    std::vector<int> counts;
+    counts.reserve(numScenarios);
+    for (size_t i = 0; i < numScenarios; ++i) {
+        counts.push_back(static_cast<int>(
+            gSourceTrajectoryList[i % gSourceTrajectoryList.size()].samples.size()));
+    }
+    return counts;
 }
 
 // Variable rabbit speed: Global config, initialized at startup from config
@@ -273,7 +306,24 @@ static float computeVariationScale() {
 // See specs/038-accurate-m2/t12-retro.md.
 static void applyCrashPenalty(std::vector<ScenarioScore>& scores) {
   const AutocConfig& c = ConfigManager::getConfig();
-  if (!c.enableHullCrashPenalty || scores.empty()) return;
+  if (scores.empty()) return;
+  // ⛔ 043 T084a (2026-09-07) — THE TWO GATES ARE INDEPENDENT. They were not:
+  // `EnableHullCrashPenalty` used to short-circuit the WHOLE function, so
+  // `OobCrashPenaltyWeight` alone was a SILENT NO-OP — a run would finish with
+  // the objective unchanged and nothing to show it. They are different failures
+  // and deserve different rules (operator 2026-09-07: "M1 OOB is not as bad as
+  // hull crash — we should not use the same ruleset").
+  //   hull = chase intersected the TARGET hull. ⛔ TRACKER-MODE ONLY
+  //          (crash_reason.h:29) — structurally impossible in M1, which has no
+  //          target to hit. Severe, geometric, factor^K. Enabled by its flag.
+  //   OOB  = left the arena cylinder, INCLUDING THE HARD DECK at the bottom.
+  //          That deck is not the ground: a real ground impact is
+  //          CrashReason::Sim, which this function does not price at all.
+  //          Gentle, exponential in the FRACTION. Enabled by its own weight
+  //          being > 0; no separate flag needed.
+  const bool hullOn = c.enableHullCrashPenalty;
+  const bool oobOn  = c.oobCrashPenaltyWeight > 0.0;
+  if (!hullOn && !oobOn) return;
   int khull = 0, koob = 0;
   for (const auto& s : scores) {
     if (s.crashReason == CrashReason::HullStrike) ++khull;
@@ -281,9 +331,9 @@ static void applyCrashPenalty(std::vector<ScenarioScore>& scores) {
   }
   const double scale = static_cast<double>(computeVariationScale());  // [0..1] curriculum ramp
   double mult = 1.0;
-  if (khull > 0)
+  if (hullOn && khull > 0)
     mult *= std::pow(c.hullCrashPenaltyFactor, static_cast<double>(khull) * scale);
-  if (c.oobCrashPenaltyWeight > 0.0 && koob > 0) {
+  if (oobOn && koob > 0) {
     const double frac = static_cast<double>(koob) / static_cast<double>(scores.size());
     mult *= std::exp(-c.oobCrashPenaltyWeight * scale * frac);
   }
@@ -313,6 +363,9 @@ static void applyCrashPenalty(std::vector<ScenarioScore>& scores) {
  */
 struct ScenarioVariations {
     VariationOffsets entryOffsets;              // Heading, roll, pitch, speed, windDir
+    // 044 FR-010 — full-strength wind-envelope targets, LOGGED ONLY (the worker
+    // realises the same draws from the same wind-class slots; see wind_variation.h).
+    autoc::eval::WindEnvelopeTargets windTargets;
     // 034 US4 — full-magnitude craft draw + the class sub-seed that produced
     // it. Copied to ScenarioMetadata at per-eval construction; the worker
     // scales via applyVariationScale() before passing to the FDM.
@@ -326,6 +379,22 @@ struct ScenarioVariations {
 
 // Global pre-computed table (indexed by wind scenario index 0..N-1)
 static std::vector<ScenarioVariations> gScenarioVariations;
+
+// 043 t4 (T087) wind envelope ranges, one mapping from the ini for the WorkerInit
+// (realised worker-side) and the 044 scenario-table columns (logged parent-side).
+static autoc::eval::WindVariationConfig windVariationConfigFromIni(const AutocConfig& cfg) {
+    autoc::eval::WindVariationConfig w;
+    w.windSpeedMinMps      = cfg.windSpeedMinMps;
+    w.windSpeedMaxMps      = cfg.windSpeedMaxMps;
+    w.turbIntensityMin     = cfg.windTurbIntensityMin;
+    w.turbIntensityMax     = cfg.windTurbIntensityMax;
+    w.gustLengthScaleMin   = cfg.windGustLengthScaleMin;
+    w.gustLengthScaleMax   = cfg.windGustLengthScaleMax;
+    w.thermalStrengthMin   = cfg.thermalStrengthScaleMin;
+    w.thermalStrengthMax   = cfg.thermalStrengthScaleMax;
+    w.thermalCountMax      = cfg.thermalCountMax;
+    return w;
+}
 static unsigned int gPathSeed = 0;        // Derived from GPrand() or RandomPathSeedB override
 static bool gPathSeedFromOverride = false;// True if RandomPathSeedB was used
 
@@ -447,16 +516,25 @@ static void prefetchAllVariations(int numScenarios, const VariationSigmas& sigma
         }
 
         // Wind-class windDirectionOffset (static per-scenario rotation of
-        // base wind heading). Drawn from windPRNG; advance regardless of
-        // enableWind to honor draw-and-discard semantics. NOTE: this is
-        // separate from the worker-side windPRNG.next() that seeds
-        // CRRC_Random — both use windPRNG seeded identically from
-        // subseeds.wind, but their draws are independent (different
-        // ClassPRNG instances at different consumer sites).
-        autoc::util::ClassPRNG windPRNG(subseeds.wind);
-        const double drawnWindDir =
-            windDirectionOffsetFromClassPRNG(windPRNG, sigmas.windDirectionSigma);
-        sv.entryOffsets.windDirectionOffset = enableWind ? drawnWindDir : 0.0;
+        // base wind heading), drawn regardless of enableWind (draw-and-
+        // discard). 044 FR-009: taken from its OWN slots of the wind stream,
+        // after the worker's gust seed [0] and envelope draws [1..4] --
+        // before 044 it was drawn from [0..1] by a fresh ClassPRNG, sharing
+        // the speed draw [1] and so coupling direction to speed. The
+        // envelope targets are logged in the scenario table (044 FR-010).
+        // 046 FR-005b — wind-class draws come from windScenarioSeedAt(i) (M1 source
+        // seed when TrackerChaseUseSourceScenarioSeed=1, sharing exact airspace/wind),
+        // while chase entry/craft/camera/simNoise stay on chase's independent M2 seed.
+        const uint64_t windScenarioSeed = (i < static_cast<int>(gScenarioSeedTable.size()))
+            ? windScenarioSeedAt(i) : autoc::util::kSeedZeroSentinel;
+        const autoc::util::ClassSubSeeds windSubseeds =
+            autoc::util::deriveClassSubSeeds(windScenarioSeed);
+        autoc::util::ClassPRNG windPRNG(windSubseeds.wind);
+        const autoc::eval::WindClassDraws windDraw =
+            autoc::eval::drawWindClass(windPRNG, sigmas.windDirectionSigma);
+        sv.entryOffsets.windDirectionOffset = enableWind ? windDraw.directionOffset : 0.0;
+        sv.windTargets = autoc::eval::windEnvelopeTargets(
+            windVariationConfigFromIni(ConfigManager::getConfig()), windDraw.envelope);
 
         // 034 US4 — craft-class draws. The PRNG is ALWAYS advanced (draw-
         // and-discard semantics matching entry/wind) so toggling
@@ -523,23 +601,34 @@ static void logPrefetchedVariations(int numScenarios, int64_t seed) {
             || (gCraftSigmas.craftPitchEffSigma > 0.0)
             || (gCraftSigmas.craftRollEffSigma  > 0.0)
             || (gCraftSigmas.craftServoSlewSigma > 0.0)   // 037 actuator dynamics
-            || (gCraftSigmas.craftThrustTauSigma > 0.0));
+            || (gCraftSigmas.craftThrustTauSigma > 0.0)
+            || (gCraftSigmas.craftImuMisalignSigma > 0.0) // 043 US5 IMU axes + cmQ
+            || (gCraftSigmas.craftGyroScaleSigma  > 0.0)
+            || (gCraftSigmas.craftAccelScaleSigma > 0.0)
+            || (gCraftSigmas.craftAccelBiasSigma  > 0.0)
+            || (gCraftSigmas.craftCmQSigma        > 0.0)
+            || (gCraftSigmas.craftClPSigma        > 0.0));   // 044 roll damping
 
     {
         std::ostringstream hdr;
         hdr << "Scenario       ScenarioSeed  Heading°   Roll°   Pitch°  Speed%  WindDir°  North°  East°  Down°";
         if (any_craft_active) {
             hdr << "       cgU     drag    trimD    thrSc   pitEff   rolEff   svSlew   thrTau   pwmPh    CraftSeed"
-                << "   camYaw  camPit  camRol   camDx   camDy   camDz  camWng   CamSeed";
+                << "   camYaw  camPit  camRol   camDx   camDy   camDz  camWng   CamSeed"
+                << "   misR  misP  misY    gyX    gyY    gyZ    acX    acY    acZ     abX     abY     abZ     cmQ    clP";
         }
+        // 044 FR-010 — full-strength wind-envelope draws (windMps "nan" = base speed).
+        hdr << "  windMps  turbX gustLx thermX";
         *logger.info() << hdr.str() << endl;
     }
     {
         std::ostringstream sep;
         sep << "--------  -----------------  --------  ------  ------  ------  --------  ------  -----  -----";
         if (any_craft_active) {
-            sep << "  --------  -------  -------  -------  -------  -------  -------  -------  -------  -------  -----------";
+            sep << "  --------  -------  -------  -------  -------  -------  -------  -------  -------  -------  -----------"
+                << "  ----  ----  ----  -----  -----  -----  -----  -----  -----  ------  ------  ------  ------  -----";
         }
+        sep << "  -------  -----  -----  -----";
         *logger.info() << sep.str() << endl;
     }
 
@@ -608,8 +697,34 @@ static void logPrefetchedVariations(int numScenarios, int64_t seed) {
                  << " " << setw(7) << sv.cameraDeltas.mountTranslation.z()
                  << " " << setw(7) << sv.cameraDeltas.wingThicknessDelta
                  << "  0x" << hex << setw(8) << setfill('0') << sv.cameraSeed << dec << setfill(' ')
-                 << std::dec << std::setfill(' ');
+                 << std::dec << std::setfill(' ')
+                 // 043 US5 — IMU imperfection axes (deg / fraction / g) + cmQ.
+                 << "  " << setprecision(2)
+                 << setw(6) << static_cast<double>(cd.craftImuMisalignRoll)   // deg
+                 << setw(6) << static_cast<double>(cd.craftImuMisalignPitch)  // deg
+                 << setw(6) << static_cast<double>(cd.craftImuMisalignYaw)    // deg
+                 << setprecision(3)
+                 << setw(7) << static_cast<double>(cd.craftGyroScaleX)
+                 << setw(7) << static_cast<double>(cd.craftGyroScaleY)
+                 << setw(7) << static_cast<double>(cd.craftGyroScaleZ)
+                 << setw(7) << static_cast<double>(cd.craftAccelScaleX)
+                 << setw(7) << static_cast<double>(cd.craftAccelScaleY)
+                 << setw(7) << static_cast<double>(cd.craftAccelScaleZ)
+                 << setprecision(4)
+                 << setw(8) << static_cast<double>(cd.craftAccelBiasX)        // g
+                 << setw(8) << static_cast<double>(cd.craftAccelBiasY)        // g
+                 << setw(8) << static_cast<double>(cd.craftAccelBiasZ)        // g
+                 << setprecision(2)
+                 << setw(7) << static_cast<double>(cd.craftCmQ)               // Cm_q
+                 << setprecision(3)
+                 << setw(7) << static_cast<double>(cd.craftClP);              // 044 Cl_p
         }
+        // 044 FR-010 — wind-envelope draws at full strength.
+        line << std::dec << std::setfill(' ') << std::fixed << std::setprecision(2)
+             << "  " << std::setw(7) << sv.windTargets.windMps
+             << "  " << std::setw(5) << sv.windTargets.turbX
+             << "  " << std::setw(5) << sv.windTargets.gustLx
+             << "  " << std::setw(5) << sv.windTargets.thermX;
 
         *logger.info() << line.str() << endl;
     }
@@ -622,6 +737,12 @@ static void logPrefetchedVariations(int numScenarios, int64_t seed) {
 std::atomic_ulong nanDetector = 0;
 std::atomic<uint64_t> globalScenarioCounter{0};
 std::atomic<uint64_t> globalSimRunCounter{0};
+// 044 FR-015 — stepped ticks returned by the population evaluation this
+// generation (reset per gen; #GenTiming reports it). Per-gen cost scales with
+// the POPULATION's flight length, not the elite's, so a cost-per-tick figure
+// needs this count.
+static std::atomic<uint64_t> gGenTickCounter{0};
+static std::atomic<uint64_t> gGenSimCounter{0};   // scenario flights, same scope
 
 static bool bitwiseEqual(double a, double b) {
   return std::memcmp(&a, &b, sizeof(double)) == 0;
@@ -944,6 +1065,14 @@ static WorkerInit buildWorkerInit() {
     // worker gates the fdm_larcsim servo block on it.
     init.servoModelEnabled = (cfg.servoModelEnabled != 0);
 
+    // 043 t4 (T087) -- wind envelope ranges, RPC-only. Defaults are OFF so an
+    // ini without the keys realizes the base wind exactly (t3 tier0 bitwise).
+    init.windVariation = windVariationConfigFromIni(cfg);
+    if (init.windVariation.anyEnabled() && !init.enableWindVariations) {
+      throw std::runtime_error("Wind envelope keys are set but EnableWindVariations=0 -- "
+                               "they would be silently ignored. Enable it or clear the keys.");
+    }
+
     // 041 T035 (FR-018a) — the fitness cone, primed so the worker can score a
     // tick IN the tick path rather than leaving it to be re-derived post-hoc.
     // These have NO in-class defaults (Constitution VII): a plausible default
@@ -952,10 +1081,18 @@ static WorkerInit buildWorkerInit() {
     init.fitDistScaleBehind = cfg.fitDistScaleBehind;
     init.fitDistScaleAhead = cfg.fitDistScaleAhead;
     init.fitConeAngleDeg = cfg.fitConeAngleDeg;
+    init.fitCoreRadius = cfg.fitCoreRadius;
+    init.fitApexOffset = cfg.fitApexOffset;
+    init.fitGoalAlong = cfg.fitGoalAlong;
+    init.fitCoreAngleDeg = cfg.fitCoreAngleDeg;
     init.fitStreakThreshold = cfg.fitStreakThreshold;
     init.fitStreakRampSec = cfg.fitStreakRampSec;
     // 041 US4 ablation gates + accel scale (T068's matrix flips these).
     init.fitStreakMultiplierMax = cfg.fitStreakMultiplierMax;  // 041 P2-2 — SCORE_GRAD_* weighting
+    init.fitStreakDecayRatio = cfg.fitStreakDecayRatio;        // 045 Phase 0d — leaky streak decay
+    init.controlEffortSlewTau = cfg.controlEffortSlewTau;      // 045 Phase 0d — control-effort slew weight
+    init.inavRcExpo = cfg.inavRcExpo;                          // 045 Phase 0d — post-expo physical-rate effort (must match hb1_streamer.xml)
+    init.rabbitSpeedMin = cfg.rabbitSpeedMin;                  // 045 Phase 0d — arc-length crash-padding horizon
     init.enableAccelInputs = cfg.enableAccelInputs;
     init.accelScaleG = cfg.accelScaleG;
     // 041 T038 — M2 direct-perception envelope estimator thresholds.
@@ -1045,6 +1182,23 @@ static WorkerInit buildWorkerInit() {
                 meta.craftServoSlew = cd.craftServoSlew;
                 meta.craftThrustTau = cd.craftThrustTau;
                 meta.craftServoPwmPhase = cd.craftServoPwmPhase;  // 037 servo v2
+                // 043 US5 — IMU imperfection axes + pitch damping (full
+                // magnitude; NOT ramped, so the worker's applyVariationScale
+                // leaves them untouched — FR-055).
+                meta.craftImuMisalignRoll  = cd.craftImuMisalignRoll;
+                meta.craftImuMisalignPitch = cd.craftImuMisalignPitch;
+                meta.craftImuMisalignYaw   = cd.craftImuMisalignYaw;
+                meta.craftGyroScaleX = cd.craftGyroScaleX;
+                meta.craftGyroScaleY = cd.craftGyroScaleY;
+                meta.craftGyroScaleZ = cd.craftGyroScaleZ;
+                meta.craftAccelScaleX = cd.craftAccelScaleX;
+                meta.craftAccelScaleY = cd.craftAccelScaleY;
+                meta.craftAccelScaleZ = cd.craftAccelScaleZ;
+                meta.craftAccelBiasX = cd.craftAccelBiasX;
+                meta.craftAccelBiasY = cd.craftAccelBiasY;
+                meta.craftAccelBiasZ = cd.craftAccelBiasZ;
+                meta.craftCmQ = cd.craftCmQ;
+                meta.craftClP = cd.craftClP;   // 044 FR-006
                 meta.craftSeed = gScenarioVariations[idx].craftSeed;
                 // (033 cleanup) rabbitSpeedSeed assignment removed — field
                 // deleted from ScenarioMetadata + ScenarioVariations.
@@ -1056,6 +1210,39 @@ static WorkerInit buildWorkerInit() {
         }
     }
 
+    // ⛔ 2026-09-04 — THE ARENA IS MODE-INDEPENDENT AND MUST BE SET BEFORE THE
+    // TRACKER-ONLY EARLY RETURN BELOW.
+    //
+    // It used to be assigned down in the tracker tail, so every M1 (pathgen)
+    // worker returned here first and ran on the DEFAULT-CONSTRUCTED
+    // FlightArena{70, 25, 105} from arena.h — i.e. FlightArenaRadius /
+    // FlightArenaFloorAGL / FlightArenaCeilingAGL were DEAD KEYS for M1.
+    //
+    // It hid because the defaults happen to equal autoc.ini's values, so the
+    // enforced cylinder was accidentally the intended one; and because the
+    // startup echo, and RecordedRunConfig (set separately from cfg, ~line 177),
+    // both reported the INI value — so the log and the dmp asserted an arena
+    // the sim was not necessarily enforcing. Changing the ini silently did
+    // nothing, which is how it was finally caught: three M1 evals run at
+    // FlightArenaFloorAGL=5 all still terminated at exactly 25.0 m AGL.
+    //
+    // ⚠️ It also desynced the EGRESS CLASSIFIER: fitness_decomposition.cc:463
+    // attributes FLOOR/CEILING/RADIUS against runConfig.flightArena (the ini
+    // value) while the egress itself fired against the default — so whenever
+    // the two disagreed the reported egress KIND was wrong too.
+    init.flightArena.radius_m      = static_cast<gp_scalar>(cfg.flightArenaRadius);
+    init.flightArena.floor_agl_m   = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
+    init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+
+    // 045 latency/jitter + gyro-bias + compass-yaw parity upgrade (mode-independent).
+    init.computeLatencyMsec            = cfg.computeLatencyMsec;
+    init.computeLatencyJitterSigmaMsec = cfg.computeLatencyJitterSigmaMsec;
+    init.craftGyroBiasSigmaDps         = cfg.craftGyroBiasSigmaDps;
+    init.craftCompassYawSigmaDeg       = cfg.craftCompassYawSigmaDeg;
+
+    // 046 FR-005b — shared-wind airspace flag (worker pulls subseeds.wind from sourceList).
+    init.trackerChaseUseSourceWind = gChaseUseSourceScenarioSeed;
+
     if (init.mode != Mode::TRACKER) {
         return init;
     }
@@ -1066,14 +1253,32 @@ static WorkerInit buildWorkerInit() {
     init.sourceList = gSourceTrajectoryList;
 
     // 040 T029 — grid in, FOV derived (FR-003). No fov_* assignment exists to
-    // contradict the grid.
+    // contradict the grid. 046 FR-006 — circular image-circle half-angle clip.
     init.cameraConfig.pixels_h = cfg.cameraPixelsH;
     init.cameraConfig.pixels_v = cfg.cameraPixelsV;
     init.cameraConfig.deg_per_px = static_cast<gp_scalar>(cfg.cameraDegPerPixel);
+    init.cameraConfig.max_half_angle_deg = static_cast<gp_scalar>(cfg.cameraMaxHalfAngleDeg);
     init.cameraConfig.mount_offset_body =
         gp_vec3(static_cast<gp_scalar>(cfg.cameraMountOffsetX),
                 static_cast<gp_scalar>(cfg.cameraMountOffsetY),
                 static_cast<gp_scalar>(cfg.cameraMountOffsetZ));
+
+    // 046 US3 (FR-006/FR-007) — explicit signal mode & composable layers.
+    autoc::eval::TrackerSignalMode parsedSigMode = autoc::eval::TrackerSignalMode::PERFECT;
+    autoc::eval::parseTrackerSignalMode(cfg.trackerSignalMode, parsedSigMode);
+    init.trackerSignalMode = parsedSigMode;
+
+    autoc::eval::SignalHoldMode parsedHoldMode = autoc::eval::SignalHoldMode::SENTINEL;
+    autoc::eval::parseSignalHoldMode(cfg.signalHoldMode, parsedHoldMode);
+    init.signalLayerConfig.snr_quality = (cfg.signalLayerSnrQuality != 0);
+    init.signalLayerConfig.acquisition = (cfg.signalLayerAcquisition != 0);
+    init.signalLayerConfig.rate_smear = (cfg.signalLayerRateSmear != 0);
+    init.signalLayerConfig.backdrop_clutter = (cfg.signalLayerBackdropClutter != 0);
+    init.signalLayerConfig.hold_mode = parsedHoldMode;
+    init.signalLayerConfig.q_fix_threshold = static_cast<gp_scalar>(cfg.signalQFixThreshold);
+    init.signalLayerConfig.rate_knee_dps = static_cast<gp_scalar>(cfg.signalRateKneeDps);
+    init.signalLayerConfig.rate_max_dps = static_cast<gp_scalar>(cfg.signalRateMaxDps);
+    init.signalLayerConfig.terrain_penalty_db = static_cast<gp_scalar>(cfg.signalTerrainPenaltyDb);
 
     init.beaconLeftConfig.wavelength_nm = static_cast<uint16_t>(cfg.beaconLeftWavelengthNm);
     init.beaconLeftConfig.mount_body =
@@ -1093,9 +1298,8 @@ static WorkerInit buildWorkerInit() {
     // thrust line's body-frame position is not yet measured (checklist A1b).
     init.airframeObstruction = airframeObstructionFromConfig(cfg);
 
-    init.flightArena.radius_m = static_cast<gp_scalar>(cfg.flightArenaRadius);
-    init.flightArena.floor_agl_m = static_cast<gp_scalar>(cfg.flightArenaFloorAGL);
-    init.flightArena.ceiling_agl_m = static_cast<gp_scalar>(cfg.flightArenaCeilingAGL);
+    // (flightArena moved ABOVE the tracker-only early return — it is
+    //  mode-independent and M1 was silently missing it. See the note there.)
 
     init.crashHullRadius = static_cast<gp_scalar>(cfg.crashHullRadius);
     init.trailDistance = static_cast<gp_scalar>(cfg.trailDistance);
@@ -1158,6 +1362,9 @@ static EvalData buildEvalData(const EvalJob& job) {
 
     // Bug 4 fix: StandaloneEval and EliteReeval both get elite treatment
     evalData.isEliteReeval = (job.purpose != EvalPurpose::Training);
+    // 045 perf #1: request compact EvalResultsLite for training pop evals;
+    // EliteReeval and StandaloneEval keep full EvalResults for .dmp.zst / tools.
+    evalData.liteResults = (job.purpose == EvalPurpose::Training);
 
     // Bug 3 fix: ALWAYS set rabbitSpeedConfig from the global (was missing in eval path).
     // rabbitSpeedConfig is gen-varying (sigma scaled by computeVariationScale)
@@ -1242,6 +1449,16 @@ static void runNNEvaluation(
     }
   }
 
+  // 044 FR-016 — refuse a genome trained on another input layout, including a
+  // same-count reorder the topology check above cannot see.
+  {
+    const std::string layoutErr = nn_check_genome_layout(genome);
+    if (!layoutErr.empty()) {
+      *logger.error() << "NN layout mismatch: " << layoutErr << endl;
+      exit(1);
+    }
+  }
+
   {
     std::ostringstream topo;
     for (size_t i = 0; i < genome.topology.size(); i++) {
@@ -1260,12 +1477,22 @@ static void runNNEvaluation(
   // training. No recomputation from ramp globals needed (which would require
   // matching NumberOfGenerations and VariationRampStep between train/eval configs).
   gEvalVariationScaleOverride = genome.variation_scale;
+  // 044 FR-011 — EvalVariationScale >= 0 overrides the stored scale so genomes
+  // saved at different ramp steps fly ONE environment (validated at startup:
+  // -1 or [0, 1]). Both values are logged so a summary is never ambiguous.
+  if (cfg.evalVariationScale >= 0.0) {
+    gEvalVariationScaleOverride = static_cast<float>(cfg.evalVariationScale);
+  }
+  *logger.info() << "  EvalVariationScale: stored " << std::fixed << std::setprecision(4)
+                 << genome.variation_scale << ", used " << gEvalVariationScaleOverride
+                 << (cfg.evalVariationScale >= 0.0 ? " (EvalVariationScale override)" : " (stored)")
+                 << endl;
 
   // Serialize genome for RPC (same format the worker expects)
   std::vector<uint8_t> nnData;
   nn_serialize(genome, nnData);
 
-  // TODO T044: iterate all scenarios for Bug 5 fix
+  // Single-genome evaluation sends scenario descriptor 0 (carries all path×wind scenarios)
   const ScenarioDescriptor& scenario = scenarioForIndex(0);
   EvalData evalData = buildEvalData({scenario, nnData, EvalPurpose::StandaloneEval});
 
@@ -1278,8 +1505,13 @@ static void runNNEvaluation(
   });
   threadPool->wait_for_tasks();
 
+  // Stamp provenance/runConfig BEFORE scoring so egress_kind uses the configured
+  // flightArena (matching worker-side EvalResultsLite ScoringParams).
+  stampEvalResultsProvenance(evalResults);  // 033 §2.A + §2.B
   // Compute decomposed fitness then aggregate
-  auto evalScenarioScores = computeScenarioScores(evalResults);
+  const auto srcTickCounts = buildSourceTickCounts(evalResults.pathList.size());
+  auto evalScenarioScores = computeScenarioScores(
+      evalResults, srcTickCounts.empty() ? nullptr : &srcTickCounts);
   // 038 T001 — same crash penalty as training (eval reuses the stored variation_scale via
   // computeVariationScale's override), so eval-mode fitness reproduces the penalized training
   // fitness for the bitwise gate.
@@ -1310,6 +1542,8 @@ static void runNNEvaluation(
                    << " maxStrk=" << sc.maxStreak
                    << " strkSteps=" << sc.totalStreakSteps
                    << " maxMult=" << std::setprecision(1) << sc.maxMultiplier
+                   << " exRot=" << std::setprecision(1) << sc.excess_rotation      // 043 T102 (rad)
+                   << " rotRatio=" << std::setprecision(2) << (sc.path_rotation > 1e-9 ? sc.craft_rotation / sc.path_rotation : 0.0)
                    << endl;
     // 030 M11.wrap T088 + 327-330 — tracker-mode per-scenario diagnostics.
     // Emitted as indented continuation line; suppressed in pathgen mode.
@@ -1402,6 +1636,11 @@ static void runNNEvolution(
   *logger.info() << "  Elitism: " << cfg.addBestToNewPopulation << endl;
   *logger.info() << "  SelectionMode: " << cfg.selectionMode << endl;
   *logger.info() << "  NNSigmaFloor: " << cfg.nnSigmaFloor << endl;
+  *logger.info() << "  NNWeightDecay: " << cfg.nnWeightDecay << endl;
+  *logger.info() << "  ControlEffortTiebreak: " << (cfg.controlEffortTiebreak ? "true" : "false")
+                 << " (tau_s=" << cfg.controlEffortSlewTau
+                 << ", inavRcExpo=" << cfg.inavRcExpo << ")" << endl;
+  *logger.info() << "  LexicographicElitismBand: " << cfg.lexicographicElitismBand << endl;
 
   // Set global sigma floor for mutation
   nn_sigma_floor = static_cast<float>(cfg.nnSigmaFloor);
@@ -1423,8 +1662,30 @@ static void runNNEvolution(
 
   *logger.info() << "Population initialized." << endl;
 
+  // 044 FR-015 (profile.md) — the elite dmp's compress + S3 upload ran on THIS
+  // thread every generation, and zstd level 19 on a full-regiment elite dump
+  // (~87 MB, 294 scenarios) takes ~24 s while every worker sits idle. It now
+  // runs on one background slot overlapping the next generation's evaluation:
+  // the blob is serialized here (so bestResults is free immediately), the
+  // previous upload is joined before the next starts (one in flight), and the
+  // join rethrows any upload failure, so a failed upload still stops the run
+  // (fail-fast, Constitution VII) one generation later. The stored bytes are
+  // unchanged and nothing in the evolution reads them: bitwise-neutral.
+  std::future<void> pendingUpload;
+  auto joinUpload = [&pendingUpload]() {
+    if (pendingUpload.valid()) pendingUpload.get();
+  };
+  using GenClock = std::chrono::steady_clock;
+  auto secsSince = [](GenClock::time_point t0) {
+    return std::chrono::duration<double>(GenClock::now() - t0).count();
+  };
+
   // Generation loop (start at 1 like GP — gen0 is Xavier baseline, not stored)
   for (int gen = 1; gen <= numGens; gen++) {
+    const auto tGenStart = GenClock::now();
+    double evalSec = 0.0, reevalSec = 0.0, dmpSerializeSec = 0.0, uploadWaitSec = 0.0;
+    gGenTickCounter.store(0, std::memory_order_relaxed);
+    gGenSimCounter.store(0, std::memory_order_relaxed);
 
     // RAMP_LANDSCAPE: Update current generation for variation scaling
     gCurrentGeneration = gen;
@@ -1452,11 +1713,19 @@ static void runNNEvolution(
       auto evalDataPtr = std::make_shared<EvalData>(std::move(evalData));
       threadPool->enqueue([&genome, evalDataPtr](WorkerContext& context) {
         sendRPC(*context.socket, *evalDataPtr);
-        context.evalResults = receiveRPC<EvalResults>(*context.socket);
-        globalSimRunCounter.fetch_add(context.evalResults.pathList.size(), std::memory_order_relaxed);
+        context.evalResultsLite = receiveRPC<EvalResultsLite>(*context.socket);
+        if (context.evalResultsLite.gpHash != 0 &&
+            context.evalResultsLite.gpHash != evalDataPtr->gpHash) {
+          throw std::runtime_error("EvalResultsLite gpHash mismatch on worker reply");
+        }
+        const size_t numScenarios = context.evalResultsLite.scenarioScores.size();
+        globalSimRunCounter.fetch_add(numScenarios, std::memory_order_relaxed);
+        gGenTickCounter.fetch_add(context.evalResultsLite.totalTicks, std::memory_order_relaxed);
+        gGenSimCounter.fetch_add(numScenarios, std::memory_order_relaxed);
 
-        // Compute decomposed fitness then aggregate
-        genome.scenario_scores = computeScenarioScores(context.evalResults);
+        // 045 perf #1: consume worker-precomputed per-scenario scores directly
+        // (computed via shared computeSingleScenarioScore for bitwise parity).
+        genome.scenario_scores = std::move(context.evalResultsLite.scenarioScores);
         // 038 T001 — member-level crash penalty (see applyCrashPenalty + t12-retro.md).
         // MUST also be applied identically in the elite re-eval + eval-mode paths.
         applyCrashPenalty(genome.scenario_scores);
@@ -1466,16 +1735,27 @@ static void runNNEvolution(
 
     // Wait for all evaluations to complete
     threadPool->wait_for_tasks();
+    evalSec = secsSince(tGenStart);
 
-    // Find best individual
-    int bestIdx = 0;
+    // Find best individual via lexicographic elitism (score band -> minimum control_effort)
+    int rawBestIdx = 0;
     for (int i = 1; i < popSize; i++) {
-      if (pop.individuals[i].fitness < pop.individuals[bestIdx].fitness) {
-        bestIdx = i;
+      if (pop.individuals[i].fitness < pop.individuals[rawBestIdx].fitness) {
+        rawBestIdx = i;
       }
     }
+    const std::vector<int> rankedElites = nn_rank_elites(pop, cfg.lexicographicElitismBand);
+    int bestIdx = rankedElites.empty() ? rawBestIdx : rankedElites.front();
     pop.best_fitness = pop.individuals[bestIdx].fitness;
     pop.best_index = bestIdx;
+    if (bestIdx != rawBestIdx) {
+      *logger.info() << "#EliteLexPick gen=" << gen
+                     << " rawBest=" << std::fixed << std::setprecision(4) << pop.individuals[rawBestIdx].fitness
+                     << " rawEffort=" << std::setprecision(2) << aggregateControlEffort(pop.individuals[rawBestIdx].scenario_scores)
+                     << " lexBest=" << std::setprecision(4) << pop.individuals[bestIdx].fitness
+                     << " lexEffort=" << std::setprecision(2) << aggregateControlEffort(pop.individuals[bestIdx].scenario_scores)
+                     << endl;
+    }
 
     // Compute population fitness stats
     double sumFitness = 0, minFitness = pop.individuals[0].fitness, maxFitness = pop.individuals[0].fitness;
@@ -1488,6 +1768,7 @@ static void runNNEvolution(
 
     // Re-evaluate best individual and log per-step data to data.dat
     {
+      const auto tReevalStart = GenClock::now();
       NNGenome& bestGenome = pop.individuals[bestIdx];
       bestGenome.variation_scale = static_cast<float>(computeVariationScale());
       std::vector<uint8_t> nnData;
@@ -1506,8 +1787,12 @@ static void runNNEvolution(
       threadPool->wait_for_tasks();
 
       // 035 FR-P05 — per-step data.dat retired; the dmp is the training trace.
+      // Stamp runConfig.flightArena BEFORE scoring so egress_kind matches worker lite scoring.
+      stampEvalResultsProvenance(bestResults);  // 033 §2.A + §2.B
       // Determinism check: re-eval fitness must match stored fitness exactly (T106)
-      auto reevalScores = computeScenarioScores(bestResults);
+      const auto srcTickCounts = buildSourceTickCounts(bestResults.pathList.size());
+      auto reevalScores = computeScenarioScores(
+          bestResults, srcTickCounts.empty() ? nullptr : &srcTickCounts);
       // 038 T001 — apply the SAME crash penalty as the population eval, else a penalized
       // elite's stored (penalized) fitness diverges from this (un-penalized) re-eval every
       // gen once the ramp activates the penalty (the t14 NN_ELITE_DIVERGED bug).
@@ -1533,27 +1818,44 @@ static void runNNEvolution(
       bestResults.gpHash = hashByteVector(bestResults.gp);
       stampEvalResultsProvenance(bestResults);  // 033 §2.A + §2.B
 
+      reevalSec = secsSince(tReevalStart);
+
       // Save to S3 as cereal-serialized EvalResults
       {
+        const auto tDmpStart = GenClock::now();
         std::string keyName = startTime + "/gen" + std::to_string(10000 - gen) + ".dmp.zst";  // 035 FR-P09
         auto s3Client = ConfigManager::getS3Client();
         if (s3Client) {
           std::ostringstream oss(std::ios::binary);
           { cereal::BinaryOutputArchive oa(oss); oa(bestResults); }
+          dmpSerializeSec = secsSince(tDmpStart);
           // FR-P09/P10 compress+tag+upload via the shared S3 dmp I/O — throws on
-          // failure (fail-fast, Constitution VII).
-          autoc::s3PutDmpBlob(*s3Client, cfg.s3Bucket, keyName, oss.str());
+          // failure, rethrown by joinUpload (fail-fast, Constitution VII).
+          const auto tWait = GenClock::now();
+          joinUpload();
+          uploadWaitSec = secsSince(tWait);
+          pendingUpload = std::async(std::launch::async,
+              [s3Client, bucket = cfg.s3Bucket, keyName, blob = oss.str()]() {
+                autoc::s3PutDmpBlob(*s3Client, bucket, keyName, blob);
+              });
         }
       }
     }
 
-    // Log generation report
-    *logger.info() << "Gen " << gen
-                   << "  Best=" << std::fixed << std::setprecision(2) << minFitness
-                   << "  Avg=" << avgFitness
-                   << "  Worst=" << maxFitness
-                   << "  Sigma=" << pop.individuals[bestIdx].mutation_sigma
-                   << endl;
+    // Log generation report (Best= matches chosen elite & #NNGen best=;
+    // append RawBest= when lexicographic elitism chose an in-band alternative)
+    {
+      std::ostringstream genLine;
+      genLine << "Gen " << gen
+              << "  Best=" << std::fixed << std::setprecision(2) << pop.individuals[bestIdx].fitness
+              << "  Avg=" << avgFitness
+              << "  Worst=" << maxFitness
+              << "  Sigma=" << pop.individuals[bestIdx].mutation_sigma;
+      if (bestIdx != rawBestIdx) {
+        genLine << "  RawBest=" << minFitness;
+      }
+      *logger.info() << genLine.str() << endl;
+    }
 
     // 037 T005 — per-scenario [N] OK/CRASH lines + tracker per-scenario
     // diagnostics DROPPED from the training log (294 lines/gen). The elite
@@ -1575,6 +1877,8 @@ static void runNNEvolution(
     double pctInStreak = 0.0;
     double totalStability = 0.0;
     double totalEnergy = 0.0;
+    double totalControlEffort = 0.0;                   // 045 Phase 0d
+    double totalCraftRot = 0.0, totalPathRot = 0.0;   // 043 T102 diagnostic
     if (!bestScores.empty()) {
       double streakSum = 0.0, totalStrkSteps = 0.0, totalSteps = 0.0;
       for (const auto& sc : bestScores) {
@@ -1583,6 +1887,9 @@ static void runNNEvolution(
         totalSteps += sc.steps_completed;
         totalStability += sc.stability_score;
         totalEnergy += sc.energy_score;
+        totalControlEffort += sc.control_effort;
+        totalCraftRot += sc.craft_rotation;
+        totalPathRot += sc.path_rotation;
       }
       avgMaxStreak = streakSum / bestScores.size();
       pctInStreak = (totalSteps > 0) ? 100.0 * totalStrkSteps / totalSteps : 0.0;
@@ -1593,27 +1900,30 @@ static void runNNEvolution(
     // See specs/028-deeper-rnn/data-model.md and contracts/evolution_log_columns.md.
     const double whh_xh_ratio = compute_synthetic_activation_ratio(pop.individuals[bestIdx]);
     const PopulationBlockStats blockStats = compute_population_block_stats(pop.individuals);
+    const double w_rms = nn_weight_rms(pop.individuals[bestIdx]);
 
     // Per-gen telemetry markers — single source is the .log (data.stc retired, T052).
     *logger.info() << "#NNGen gen=" << gen
-         << " best=" << std::fixed << std::setprecision(6) << minFitness
+         << " best=" << std::fixed << std::setprecision(6) << pop.individuals[bestIdx].fitness
          << " avg=" << avgFitness
          << " worst=" << maxFitness
          << " bestSigma=" << pop.individuals[bestIdx].mutation_sigma
          << " avgMaxStreak=" << std::setprecision(1) << avgMaxStreak
          << " pctInStreak=" << std::setprecision(1) << pctInStreak
          << " stability=" << std::setprecision(2) << totalStability
-         // 041 P2-5 — `energy` is now METRES OF SPECIFIC ENERGY DESTROYED
-         // (Σ max(0, −Ps)·dt summed over scenarios), NOT the pre-041 convex
-         // throttle-command integral. Same column name, different quantity and
-         // different units: it is NOT comparable across the 041 boundary, and
-         // a cross-run plot that mixes the two is comparing throttle effort
-         // with energy waste.
+         // 041 P2-7 + 045 E1a — crash-safe convex throttle-power integral.
          << " energy=" << std::setprecision(2) << totalEnergy
+         // 043 T102 diagnostic — elite's rotation over the path's demand, summed over scenarios (rad),
+         // and the ratio craft/path. Reported on every run as an observational diagnostic.
+         << " excessRot=" << std::setprecision(1) << (totalCraftRot - totalPathRot)
+         << " rotRatio=" << std::setprecision(2) << (totalPathRot > 1e-9 ? totalCraftRot / totalPathRot : 0.0)
          << " whh_xh_ratio=" << std::setprecision(4) << whh_xh_ratio
          << " w_xh0_cv=" << std::setprecision(4) << blockStats.w_xh0_cv
          << " w_xh1_cv=" << std::setprecision(4) << blockStats.w_xh1_cv
          << " w_hh_cv=" << std::setprecision(4) << blockStats.w_hh_cv
+         // 045 Phase 0d — appended after w_hh_cv so existing NNGEN_RE parsers remain 100% compatible.
+         << " ctrlEffort=" << std::setprecision(2) << totalControlEffort
+         << " w_rms=" << std::setprecision(4) << w_rms
          << std::endl;
 
     // 030 M11.wrap diagnostics — per-gen CrashReason aggregate over the elite's
@@ -1720,6 +2030,9 @@ static void runNNEvolution(
       evoParams.mutation_prob = cfg.swapMutationProbability;   // GP & NN
       evoParams.crossover_alpha = static_cast<float>(cfg.nnCrossoverAlpha); // NN only
       evoParams.elitism_count = cfg.addBestToNewPopulation;    // GP & NN
+      evoParams.elitism_band = cfg.lexicographicElitismBand;   // 045 Phase 0d
+      evoParams.weight_decay = cfg.nnWeightDecay;              // 045 Phase 0d
+      evoParams.multi_scale_mutation = cfg.nnMultiScaleMutation; // 046 M2
 
       // Selection strategy (015)
       SelectionMode selMode = parseSelectionMode(cfg.selectionMode);
@@ -1730,15 +2043,17 @@ static void runNNEvolution(
           allScores[i] = pop.individuals[i].scenario_scores;
         }
         // 035 FR-003 — MAD-relative epsilon when LexicaseEpsilonMode=mad,
-        // else the constant 0.5-floor path (bit-reproduces prior runs).
+        // else the constant 0.5-floor path.
         const bool useMadEps = (cfg.lexicaseEpsilonMode == "mad");
-        // 038 US3 — add the aux span/closure-prediction lexicase axis when the
-        // EnablePredictorHead ablation gate is on (tracker-only; harmless in
-        // pathgen where prediction_score is 0 for all candidates).
-        const bool includePredAxis = (cfg.enablePredictorHead != 0);
-        evoParams.select = [allScores, useMadEps, includePredAxis](const NNPopulation&) {
+        // 045 Phase 0d + 046 M2 — conditional composite control-effort tie-break inside
+        // every tracking score case, optional glider-free conditional energy, and score eps scale.
+        const bool controlEffortTiebreak = cfg.controlEffortTiebreak;
+        const bool standaloneEnergy = cfg.lexicaseStandaloneEnergy;
+        const double scoreEpsScale = cfg.lexicaseScoreEpsScale;
+        evoParams.select = [allScores, useMadEps, controlEffortTiebreak,
+                            standaloneEnergy, scoreEpsScale](const NNPopulation&) {
           return lexicase_select(allScores, static_cast<int>(allScores.size()), useMadEps,
-                                 0.05, includePredAxis);
+                                 0.05, controlEffortTiebreak, standaloneEnergy, scoreEpsScale);
         };
       } else if (selMode == SelectionMode::MINIMAX) {
         // Recompute fitness as minimax for tournament selection
@@ -1751,8 +2066,49 @@ static void runNNEvolution(
       // SUM mode: evoParams.select stays nullptr → default tournament
 
       nn_evolve_generation(pop, evoParams);
+
+      // 043 t5 — selection telemetry for the breed that just produced gen+1.
+      // tbBitePct ≈ 0 or tbMeanIn ≈ 1 means the Conditional tie-break has no
+      // leverage (035's "a tie-break is effectively absent") — call it early.
+      {
+        const LexicaseStats ls = drainLexicaseStats();
+        if (ls.selections > 0) {
+          const double n = static_cast<double>(ls.selections);
+          const double tb = static_cast<double>(std::max(1L, ls.tiebreaks_applied));
+          *logger.info() << "#GenSel gen=" << gen
+                         << " selections=" << ls.selections
+                         << " casesPerSel=" << std::fixed << std::setprecision(2) << ls.cases_applied / n
+                         << " tbApplied=" << ls.tiebreaks_applied
+                         << " tbPerSel=" << std::setprecision(2) << ls.tiebreaks_applied / n
+                         << " tbBitePct=" << std::setprecision(1) << 100.0 * ls.tiebreaks_bit / tb
+                         << " tbMeanIn=" << std::setprecision(2) << ls.tiebreak_in / tb
+                         << " tbMeanOut=" << std::setprecision(2) << ls.tiebreak_out / tb
+                         << endl;
+        }
+      }
     }
+
+    // 044 FR-015 — where the generation's wall time went (profile.md). evalSec =
+    // dispatch to last result (workers busy); everything after it is serial on
+    // this thread with the workers idle. uploadWaitSec > 0 means the previous
+    // generation's background dmp upload was still running.
+    *logger.info() << "#GenTiming gen=" << gen
+                   << std::fixed << std::setprecision(2)
+                   << " totalSec=" << secsSince(tGenStart)
+                   << " evalSec=" << evalSec
+                   << " reevalSec=" << reevalSec
+                   << " dmpSerializeSec=" << dmpSerializeSec
+                   << " uploadWaitSec=" << uploadWaitSec
+                   << " popTicks=" << gGenTickCounter.load(std::memory_order_relaxed)
+                   << " meanTicksPerSim=" << std::setprecision(1)
+                   << static_cast<double>(gGenTickCounter.load(std::memory_order_relaxed))
+                      / std::max<double>(1.0, static_cast<double>(gGenSimCounter.load(std::memory_order_relaxed)))
+                   << " evalUsPerTick=" << std::setprecision(2)
+                   << 1e6 * evalSec * cfg.evalThreads
+                      / std::max<double>(1.0, static_cast<double>(gGenTickCounter.load(std::memory_order_relaxed)))
+                   << endl;
   }
+  joinUpload();  // the last generation's dmp is on S3 before the run reports done
 
   *logger.info() << "NN evolution complete! Best fitness: "
                  << std::fixed << std::setprecision(2) << pop.best_fitness << endl;
@@ -1785,13 +2141,18 @@ int main(int argc, char** argv)
                   << std::endl;
         return 1;
       }
+    } else if (strcmp(argv[i], "--allow-s3-fetch") == 0) {
+      autoc::setDmpCacheAllowS3Fetch(true);
     } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-      std::cout << "Usage: " << argv[0] << " [-i config_file] [--zero-input NAMES]" << std::endl;
-      std::cout << "  -i config_file  Use specified config file instead of autoc.ini" << std::endl;
+      std::cout << "Usage: " << argv[0] << " [-i config_file] [--zero-input NAMES] [--allow-s3-fetch]" << std::endl;
+      std::cout << "  -i config_file    Use specified config file instead of autoc.ini" << std::endl;
       std::cout << "  --zero-input N1,N2  Ablate these NN input slots (force to 0.0" << std::endl;
-      std::cout << "                  every tick, after gather, before the forward pass)." << std::endl;
-      std::cout << "                  Names come from the mode's input metadata table." << std::endl;
-      std::cout << "  -h, --help      Show this help message" << std::endl;
+      std::cout << "                    every tick, after gather, before the forward pass)." << std::endl;
+      std::cout << "                    Names come from the mode's input metadata table." << std::endl;
+      std::cout << "  --allow-s3-fetch  Allow AWS S3 GET on local dmp cache miss (e.g. tracker" << std::endl;
+      std::cout << "                    TrackerSourceRun; or set AUTOC_ALLOW_S3_FETCH=1)." << std::endl;
+      std::cout << "                    Default: fail fast on cache miss." << std::endl;
+      std::cout << "  -h, --help        Show this help message" << std::endl;
       return 0;
     }
   }
@@ -1848,9 +2209,13 @@ int main(int argc, char** argv)
   // is known. Stash masterPRNG on the global side for that later call.
   gMasterPRNG = std::move(masterPRNG);
 
-  // AWS setup
-  Aws::SDKOptions options;
-  Aws::InitAPI(options);
+  // AWS setup (RAII guard guarantees Aws::ShutdownAPI runs on clean exit and
+  // early error returns such as tracker source dmp cache miss).
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    AwsSdkGuard() { Aws::InitAPI(options); }
+    ~AwsSdkGuard() { Aws::ShutdownAPI(options); }
+  } awsGuard;
 
   // 030 V1 priming (2026-05-08) — ThreadPool construction MOVED below
   // (was here at startup, now after loadSourceDmp). Workers are primed
@@ -1886,14 +2251,20 @@ int main(int argc, char** argv)
   // 030 M6e — load source dmp at startup for tracker mode (FR-001 + FR-011).
   // Apply path × wind subset; result is the canonical per-scenario source-
   // trajectory bundle that buildEvalData attaches to each EvalData job.
-  // Pathgen mode skips this entirely.
-  // TODO M6e+: filterCrashedSourceScenarios needs crashReasonList from
-  // EvalResults — extend loadSourceDmp to return both, or accept that
-  // crashed source scenarios produce short trajectories handled by
-  // TrackerStepper's natural source-exhaustion termination.
+  // Pathgen mode skips this entirely. Crashed source scenarios produce short
+  // trajectories handled by TrackerStepper's natural source-exhaustion termination.
   if (cfg.mode == "tracker") {
     *logger.info() << "Loading source dmp for tracker mode: " << cfg.trackerSourceRun << endl;
-    gSourceTrajectoryList = loadSourceDmp(cfg.trackerSourceRun);
+    try {
+      gSourceTrajectoryList = loadSourceDmp(cfg.trackerSourceRun);
+    } catch (const autoc::DmpCacheMissError& e) {
+      std::cerr << e.what() << std::endl;
+      return 1;
+    } catch (const std::exception& e) {
+      *logger.fatal() << "Failed to load tracker source dmp '" << cfg.trackerSourceRun
+                      << "': " << e.what() << endl;
+      return 1;
+    }
     *logger.info() << "  Loaded " << gSourceTrajectoryList.size() << " scenarios" << endl;
     auto pathSubset = parseCsvIndices(cfg.trackerPathSubset);
     auto windSubset = parseCsvIndices(cfg.trackerWindSubset);
@@ -1905,7 +2276,27 @@ int main(int argc, char** argv)
       *logger.info() << "FATAL ERROR: tracker mode requires at least one source "
                         "scenario after filtering; got 0. Check TrackerSourceRun "
                         "and subset config." << endl;
-      exit(1);
+      return 1;
+    }
+    // 046 US3 — single-line perception summary (camera-signal-contract.md §1).
+    {
+      std::ostringstream ps;
+      ps << "TrackerPerception: lens=" << cfg.cameraPixelsH << "x" << cfg.cameraPixelsV
+         << "@" << cfg.cameraDegPerPixel << "deg/px maxHalf=" << cfg.cameraMaxHalfAngleDeg
+         << "deg range=" << cfg.cameraDetectionRangeM << "m mode=" << cfg.trackerSignalMode;
+      if (cfg.trackerSignalMode == "REALISTIC") {
+        std::string layers;
+        auto addL = [&](const char* tag) {
+          if (!layers.empty()) layers += ",";
+          layers += tag;
+        };
+        if (cfg.signalLayerSnrQuality) addL("L1");
+        if (cfg.signalLayerAcquisition) addL("L2");
+        if (cfg.signalLayerRateSmear) addL("L3");
+        if (cfg.signalLayerBackdropClutter) addL("L4");
+        ps << " layers=[" << layers << "] hold=" << cfg.signalHoldMode;
+      }
+      *logger.info() << ps.str() << endl;
     }
     // 037: short corner-crash sources (< MIN_SCENARIO_TICKS) are kept (1:1 with
     // the 294 slots) and play through -- terminate cleanly via TimeLimit,
@@ -1960,6 +2351,20 @@ int main(int argc, char** argv)
   // 037 actuator-dynamics sigmas (servo slew / thrust lag tau).
   gCraftSigmas.craftServoSlewSigma = cfg.craftServoSlewSigma;
   gCraftSigmas.craftThrustTauSigma = cfg.craftThrustTauSigma;
+  // 043 US5 IMU imperfection + pitch-damping sigmas.
+  gCraftSigmas.craftImuMisalignSigma = cfg.craftImuMisalignSigma;
+  gCraftSigmas.craftGyroScaleSigma   = cfg.craftGyroScaleSigma;
+  gCraftSigmas.craftAccelScaleSigma  = cfg.craftAccelScaleSigma;
+  gCraftSigmas.craftAccelBiasSigma   = cfg.craftAccelBiasSigma;
+  gCraftSigmas.craftCmQSigma         = cfg.craftCmQSigma;
+  // 044 FR-006 — roll damping. Required when craft variations are on: a zero
+  // width would silently train every scenario on the class centre only.
+  gCraftSigmas.craftClPSigma         = cfg.craftClPSigma;
+  if (cfg.craftClPSigma < 0.0 || (cfg.enableCraftVariations != 0 && cfg.craftClPSigma <= 0.0)) {
+    throw std::runtime_error("CraftClPSigma = " + std::to_string(cfg.craftClPSigma) +
+                             " is invalid: must be > 0 with EnableCraftVariations = 1 (>= 0 otherwise). "
+                             "Per specs/044-m1-craft-history/contracts/config-keys.md.");
+  }
 
   // Initialize global rabbit speed config.
   // EnableRabbitSpeedVariations=0 forces sigma=0 regardless of the .ini value
@@ -2005,6 +2410,20 @@ int main(int argc, char** argv)
       static_cast<size_t>(windScenarioCount);
   populateScenarioSeedTable(totalScenarioCount);
 
+  // 043 T008a (FR-058) — regiment pre-run gate. If ExpectedScenarioCount is set
+  // (043 pins 294 = 6 paths × 49 winds), a mismatch is FATAL so a silent bump to
+  // SimNumPathsPerGeneration / WindScenarios cannot reach a bake. 0 = disabled.
+  if (cfg.expectedScenarioCount > 0 &&
+      totalScenarioCount != static_cast<size_t>(cfg.expectedScenarioCount)) {
+    *logger.info() << "FATAL ERROR: scenario regiment = " << totalScenarioCount
+                   << " (" << std::max(cfg.simNumPathsPerGen, 1) << " paths × "
+                   << windScenarioCount << " winds) but ExpectedScenarioCount = "
+                   << cfg.expectedScenarioCount << " — the regiment changed "
+                      "(FR-058). Fix SimNumPathsPerGeneration/WindScenarios or "
+                      "update ExpectedScenarioCount deliberately." << endl;
+    exit(1);
+  }
+
   // 038 t7 — chase-shares-source-airspace guard (Constitution V loud-fail).
   // The swap in chaseScenarioSeedAt() pairs source scenario i with chase
   // scenario i positionally, which is only valid when the source list is 1:1
@@ -2024,9 +2443,8 @@ int main(int argc, char** argv)
       exit(1);
     }
     *logger.info() << "TrackerChaseUseSourceScenarioSeed=1: chase shares the M1 "
-                      "source's per-scenario wind/thermal/gust/entry/craft/"
-                      "crash-hull seeds (" << gScenarioSeedTable.size()
-                   << " scenarios); NN + camera stay on the M2 seed." << endl;
+                      "source's per-scenario wind/thermal/gust airspace (" << gScenarioSeedTable.size()
+                   << " scenarios); chase entry/craft/camera/hull/simNoise stay independent on the M2 seed." << endl;
   }
 
   // Pre-fetch all scenario variations from class-scoped PRNGs derived
@@ -2048,6 +2466,10 @@ int main(int argc, char** argv)
                  << "wind=" << cfg.windDirectionSigma << "° "
                  << "posR=" << cfg.entryPositionRadiusSigma << "m "
                  << "posAlt=" << cfg.entryPositionAltSigma << "m" << endl;
+  *logger.info() << "SimParity: ComputeLatencyMsec=" << cfg.computeLatencyMsec
+                 << " ComputeLatencyJitterSigmaMsec=" << cfg.computeLatencyJitterSigmaMsec
+                 << " CraftGyroBiasSigmaDps=" << cfg.craftGyroBiasSigmaDps
+                 << " CraftCompassYawSigmaDeg=" << cfg.craftCompassYawSigmaDeg << endl;
   logPrefetchedVariations(static_cast<int>(totalScenarioCount), seed);
 
   // 035 FR-P05 — data.dat output file retired; the dmp (S3) is the single
@@ -2095,6 +2517,33 @@ int main(int argc, char** argv)
   };
 
   // Generate initial paths using pre-fetched gPathSeed (single PRNG architecture)
+  // 043 T100 -- slot-3 switch + second random seed. Parsed fail-loud: a typo
+  // must not silently fall back to the historical loop.
+  {
+    // inih strips only ';' inline comments, so a trailing "# ..." would ride along
+    // in a string value; trim at '#'/';' and whitespace before comparing.
+    std::string p3s = cfg.aeroStandardPath3;
+    { const auto cut = p3s.find_first_of("#;"); if (cut != std::string::npos) p3s.erase(cut);
+      const auto b = p3s.find_first_not_of(" \t"); const auto e = p3s.find_last_not_of(" \t");
+      p3s = (b == std::string::npos) ? std::string() : p3s.substr(b, e - b + 1); }
+    AeroStandardPath3 p3;
+    if (p3s == "fortyFive")    p3 = AeroStandardPath3::FortyFiveLoop;
+    else if (p3s == "randomA") p3 = AeroStandardPath3::SeededRandomA;
+    else throw std::runtime_error("AeroStandardPath3 must be 'fortyFive' or 'randomA', got '" +
+                                  cfg.aeroStandardPath3 + "'");
+    setAeroStandardOptions(p3, static_cast<unsigned int>(cfg.randomPathSeedA));
+    *logger.info() << "AeroStandardPath3: " << p3s
+                   << " (RandomPathSeedA=" << cfg.randomPathSeedA << ")" << std::endl;
+  }
+  // 045 Phase 0d — log control-effort tie-break, elitism band, and L2 weight decay.
+  *logger.info() << "ControlEffortTiebreak: " << (cfg.controlEffortTiebreak ? "true" : "false")
+                 << " (ControlEffortSlewTau=" << cfg.controlEffortSlewTau
+                 << ", InavRcExpo=" << cfg.inavRcExpo
+                 << ", LexicographicElitismBand=" << cfg.lexicographicElitismBand
+                 << ", LexicaseStandaloneEnergy=" << (cfg.lexicaseStandaloneEnergy ? "true" : "false")
+                 << ", LexicaseScoreEpsScale=" << cfg.lexicaseScoreEpsScale
+                 << ", NNMultiScaleMutation=" << (cfg.nnMultiScaleMutation ? "true" : "false")
+                 << ", NNWeightDecay=" << cfg.nnWeightDecay << ")" << std::endl;
   generationPaths = generateSmoothPaths(const_cast<char*>(cfg.generatorMethod.c_str()),
                                         cfg.simNumPathsPerGen,
                                         // 041 P2-3 — radius and HEIGHT are separate bounds now:

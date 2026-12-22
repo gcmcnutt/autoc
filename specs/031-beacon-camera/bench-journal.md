@@ -5,6 +5,171 @@
 > file as the bench evolves; deep results live in the outcome docs it links. Machine-local assistant memory
 > should hold only a pointer here.
 
+## 120 Hz REPLATFORM CONFIRMED BACK ON THE DGX BENCH: regression 17/19, Pi 5 pinned at 120.00 (2026-08-21, DGX)
+
+The whole rig came home from `msi` (emitter + PSU + StepFPGA all back on the DGX bench; camera on the Pi 5).
+Pulled `dddc832` and re-ran the standard gate against real hardware on this bench. **The 120 Hz retune
+reproduces on a second bench**, so it is a property of the artifacts, not of the msi setup.
+
+### Results
+| gate | result |
+|---|---|
+| `regression.py` | **17/19 PASS** — see [results/regression-2026-08-21-dgx.log](../../firmware/beacon-decoder-stepfpga/host/results/regression-2026-08-21-dgx.log) |
+| ctest, DGX native (aarch64) | **10/10** |
+| ctest, Pi 5, CLEAN rebuild from the freshly synced tree | **10/10** (incl. `beacon_golden_test_replay_parity`) |
+| Pi 5 live tracker, 3 × 30 s | `chip_hz` min/max **120.00 / 120.00** every run; 8638 frames / 30 s = **287.9 fps**; **0/600 deadline misses (0.000 %)** ×3 |
+
+Bench parked as found: 4.200 V / 80 mA, output ON, decoder locked margin 8-9, corrB ~23 k.
+
+Notable regression numbers: P1 baseline lock 100 % margin 8 **corr 22.6 k** (best this rig has read — 16.2 k
+on 2026-08-08, 10.5 k on the Option-C breadboard); **P3 step settle 0.25 s**; **P4 skew +2.6 % holds lock
+100 % margin 8**, which is the direct on-hardware confirmation that the `'F'`-anchored-to-200-Hz defect is
+dead; P6 UVLO trip + UPDI recovery clean.
+
+### The 2 FAILs are the SAME two rungs this bench has always failed — already adjudicated
+`P3 P=32` (lock 73 %, margin 4) and `P3 P=16` (95 %, margin 4). Identical signature to the 2026-08-08
+DGX-native run further down this journal, which was also **17/19** with exactly these two rungs, and where
+the disposition was already taken: **deep-attenuation characterization and the P-ladder discriminator are
+DEFERRED to the field unit** (copper-clad cage, light-sealed, boresighted). Corr still scales linearly with
+duty (22.6 k full → 15.5 k at P=128 → 4.8 k at P=32), so the decoder is fine; it is weak-signal MARGIN on an
+unfiltered BPW34 with room light in-band. Partial duty is BENCH-ONLY per `beacon-pod/src/main.c`; the
+production waveform contract is full-duty, and full duty locks 100 %.
+**This supersedes the msi entry's "owed: re-baseline the P3 envelopes for the msi geometry"** — it is not an
+msi-geometry artefact, it is every geometry except the original WSL-era one. The re-baseline is owed on the
+FIELD UNIT, not on any breadboard bench.
+
+### TRAP FIXED: /dev/ttyACM<N> is plug-order-assigned and had flipped — harness now resolves BY IDENTITY
+The harness hardcoded `Emitter('/dev/ttyACM0')` and `monitor.sh`'s `BCN_PORT` default `/dev/ttyACM1`. Today
+the bench enumerated the **other way round** (DAPLink→ACM0, mEDBG→ACM1), so the regression would have
+commanded the decoder and read the emitter. Note both prior mappings are recorded in this repo and BOTH were
+true when written — 2026-08-08 says ACM1=STEPLink/ACM0=mEDBG, `042 continue.md` says ACM0=mEDBG (written
+while the StepFPGA was unplugged). That is the tell: the number is not a property of the board.
+New `host/ports.py` resolves from `/dev/serial/by-id` by USB descriptor —
+`usb-ARM_DAPLink_CMSIS-DAP_*-if01` = decoder, `usb-ATMEL_mEDBG_CMSIS-DAP_*-if01` = emitter — with
+`BCN_PORT` / `EMITTER_PORT` still overriding. Wired into `regression.py`, `recovery_sweep.py`, `monitor.sh`.
+**Any new bench script should call `ports.py`, never a bare ttyACM number.**
+
+### The Pi's rsync'd tree now has a SCRIPT, because ad-hoc rsync is what let it drift
+`firmware/beacon-receiver/pi/sync-to-pi.sh` (dry-run by default, `--go` to apply) — `--delete`, `--checksum`
+(several machines write this tree and their mtimes disagree, so content is the only honest comparison), and
+ONE authoritative exclude list. Excludes `crrcsim/`, `cad/`, `flight-results/`, `build*/`, `.git/`: the Pi
+builds `firmware/beacon-receiver` and nothing else, and ~490 MB of sim assets have no business on the flight
+host. Because rsync never deletes an excluded path, the Pi's own `build/` and `/data` are protected.
+Today's sync found **0 deletions** — the stray mis-pathed `engine.c` and the stale
+`tests/golden/test_replay_parity.c` were genuinely fixed on the msi trip — and after it a repeat dry run
+showed **zero residual delta**. Cross-checked: the repo's `pi/ov9282-patched.c` is **byte-identical**
+(md5 `37756be2fd392efcc50998ad36693d99`) to `~/ov9282-build/ov9282.c` that the Pi actually compiles, so the
+harvested camera driver in the repo is the one flying.
+
+### Pi 5 acquisition churn is still the open item — but it is a STARTUP transient, not steady-state
+Across three back-to-back 30 s runs the overall track-present duty read 66 % / 98 % / 61 %, which looks
+alarming until it is plotted against time: every run holds **100 % unbroken** once settled, and all the
+churn is in a variable settling window of 0.5-15 s at process start. Steady-state duty is 100 % / 100 % /
+100 %; q mean 0.95-0.97. So the msi entry's 98 % and today's 61 % are the SAME behaviour sampled at
+different settle times — do not read a duty percentage off a short run without the timeline. This is the
+existing T050-T053 / evening-A-B item, and the right measurement is time-to-first-stable-lock, not duty.
+
+### Not run here
+`iverilog` is not installed on the DGX, so the s6/s7 sim gate was not re-run on this box. Gateware is
+unchanged since `dddc832`, where s7 PASSed on msi.
+
+## REPLATFORMED TO THE DESIGN POINT: 288 fps / 120 Hz chips, whole chain (2026-08-20, msi)
+
+Jobs B + C of [042 continue.md](../042-camera-receiver/continue.md) executed end-to-end on `msi`, which now
+holds the WHOLE rig (emitter + PSU + StepFPGA moved off the DGX bench; the Pi 5 sees the pod). 288 / 2.4 =
+**120.0 Hz exactly** — the platform now sits on its documented ratio with a deterministic 12-frames-per-
+5-chips sampling pattern instead of a drifting one.
+
+| artifact | constant | from → to |
+|---|---|---|
+| emitter `beacon-pod/src/config.h` | `TCA_TOP_HALF` → **`TCA_TOP_BENCH`** | 5435 (114.995 Hz) → **5208** (120.0077 Hz) |
+| gateware `experiments/s7.v` | `FDIV` | 43480 (276 Hz) → **41667** (287.998 Hz sample) |
+| ” | `EDIV_NOM` | 462629 → **443305** (120.0075 Hz, fits 19-bit `ediva_eff`) |
+| host `beacon_telemetry/frame.py` | `SAMPLE_HZ` default | 480.0 → **288.0** |
+| receiver `beacon-bench.ini` | `chip_hz_nominal` / `candidates` | 115.0 / 110,115,121 → **120.0 / 120.0 (single)** |
+
+### STRICTLY SINGLE-RATE — every alternate-rate path is GONE (operator 2026-08-20)
+
+Not "configured to 120" — *incapable of anything else*, so that every clip we record and train on is one
+operating point. Four live paths existed; all four are closed:
+
+| path | was | now |
+|---|---|---|
+| pod build flag | `-DBOOT_HALF_RATE=0` booted at 200 Hz | **removed**; `TCA_TOP_BOOT` ≡ the bench rate |
+| pod command | `'R'` jumped the chip clock to 200 Hz | `'R'` clears knobs and **stays** at 120; `'H'` idempotent |
+| gateware | `+define+CHIP200` → 200 Hz / 480 Hz set | **removed**; one rate set (`SIM` ÷100 scaling stays — it is a sim-time scale, not a rate) |
+| host parser | `BEACON_SAMPLE_HZ` env override | **removed**; `SAMPLE_HZ = 288.0` is a constant |
+| receiver | `chip_hz_candidates` round-robin | `acquire_next_rate_q8()` returns nominal **unconditionally** |
+
+The receiver enforcement sits in `acquire.c`, NOT in config `validate()`, deliberately: it holds even
+against a stale ini that still lists several candidates (no configuration can reintroduce a scan), and it
+leaves the config parser its only multi-element `T_Q8LIST` test coverage. `chip_hz_candidates` is now inert.
+`'F'` still skews ±~12 % **around** 120 Hz — a bounded test stimulus, not a mode, and `'R'` cancels it.
+200 Hz flight constants are kept as comments only; they return with the flight article as a deliberate edit.
+
+**Verified after the pin**: `'R'`, `'H'` and an `'F'` skew-then-cancel all hold lock 100 % / margin 8 with the
+rate parked at ~120.6 Hz — where `'R'` previously dropped it to lock 0 %.
+
+### Measured results
+- **s7 SIMULATES CLEAN — for the first time ever.** It had been staged-but-never-verified since 2026-08-19.
+  Root cause was not the retune: `tb_s7.v`'s code-B stimulus was hardcoded at 20 kHz (the 200 Hz-family ÷100
+  rate) while the DUT had already moved to the camera-era rate, so code B could never lock. Stimulus now
+  carries the single matching constant. s7 **PASS**, s6 still **PASS**. `sim/run.sh` grew a DUT selector:
+  `./run.sh s7`.
+- Gateware built + flashed: 61 % LUT4s (2654/4320), 62 % SLICEs, **all timing preferences met, 0 errors**.
+- **Cross-validation of the 288 Hz constant**: with the retuned bitstream flashed but the pod still on its
+  OLD 115 Hz firmware, the decoder recovered **115.713 Hz** — against the independently measured 115.79 in
+  this journal. The sample-rate constant is right.
+- Pod reflashed → code B moved **115.713 → 119.940 Hz**, margin **4 → 8**, now sitting on the synthetic
+  code-A reference. (Verified the rebuild really took: `0x1457` = 5207 in the disassembly, no 5434 — trap #1.)
+- **regression.py 18/19 PASS** (was 7/19 before the harness fixes below).
+- **Pi 5 live tracker**: acquires code B at `chip_hz 120.00`, q ≈ 1.00, cep 0.25, lock held for the whole
+  30 s run; 8638 frames ≈ 288 fps, **0/600 deadline misses (0.000 %)**. Re-verified on the single-rate build:
+  500 records, track present 98 %, `chip_hz` min/max **120.00 / 120.00**, q min/mean 0.83 / 0.98.
+- Bare recorder at the same operating point: **1440 frames per 5 s heartbeat = 288.0 fps, 0 sensor seq gaps.**
+- **Test suites**: 10/10 on msi native (x86_64 WSL2 — this also clears T069's Tier 0) and 10/10 on the Pi 5.
+
+### Two harness defects the retune exposed (both fixed)
+1. **`Emitter.restore()` was `'R'` alone → 200 Hz.** `'R'` is the only command that clears the corruption/
+   dropout/pulse knobs but it ALSO jumps the chip clock to 200, which a bench-rate-only decoder reads as NO
+   LOCK by design. That single fact accounted for **all 12** regression failures. `restore()` is now
+   `'R'`-then-`'H'`; callers wanting the flight nominal must say `restore_200()` explicitly.
+2. **`'F'` (rate skew) was anchored to `TCA_TOP` (200 Hz)**, so asking for ±2.6 % skew silently threw a
+   bench-rate pod to ~200 Hz. It now skews around `cur_top`, which tracks the last `'R'`/`'H'`.
+
+### The one open failure — NOT a rate regression
+`P3 P=32` (reduced pulse duty). Re-ran the duty ladder 3×: it is flaky at **every** duty point, including
+full-ish `P=128` (lock 100 % / 100 % / 13 %; corr swinging 15340 → 9867). That is optical-path variance from
+the rig changing benches, against P3 thresholds documented as geometry-dependent July envelopes. Full-duty —
+the production waveform contract, per `main.c` (partial duty is BENCH-ONLY) — locks 100 % consistently.
+**Owed**: re-baseline the P3 envelopes for the msi geometry, or gate them on a measured dark/ambient datum.
+
+### Toolchain state on msi (all four bench gates green)
+- **StepFPGA**: needs NO usbipd bind — flash by copying the `.jed` to `D:` (STEPLink volume) and read
+  telemetry via `monitor.sh COM3`. `docs/toolchains.md` lines 41-43 can be corrected accordingly.
+- **Diamond**: the build was dead with `pnmainc.exe` exiting 255 having printed **nothing at all** — no
+  FLEXlm error, empty `build.log`. Two causes, both now fixed and both documented in `deploy_s7.sh`:
+  (a) `LATTICE_LICENSE_FILE` pointed into the pre-migration OneDrive path; the license is now copied to
+  **`C:\lscc\license.dat`** (outside OneDrive, so Files-On-Demand can't dehydrate it) and `setx`'d there,
+  which fixes the GUI too; (b) a WSL-side `export` **does not reach** the Windows process without naming
+  the var in `WSLENV`. License is node-locked to the Killer Wi-Fi NIC `a002a51f3727`, valid to 29-jun-2027.
+- **Emitter**: `avr-gcc` is NOT installed and `sudo` wants a password — the working path is PlatformIO
+  (`~/.platformio/penv/bin/platformio run -e xnano416 -t upload`), which ships its own toolchain + device
+  pack. Run `firmware/beacon-pod/attach-medbg.sh` first or pymcuprog reports "No CMSIS-DAP devices found".
+- **PSU**: SPD1168X `SPD1XEAX4R0055` on usbipd, `psu.py` clean.
+- **Pi 5**: reachable from msi only by hopping through the DGX — msi's key is not in beaconpi5's
+  `authorized_keys`. **Owed**: install it, or keep hopping. Note `cat file | ssh dgx "ssh pi 'cat > dest'"`
+  hangs through the double hop; `base64 -w0` + `ssh -n` on both legs is reliable.
+
+### TRAP: beaconpi5's source tree is an rsync'd COPY, not a git checkout — and it had silently drifted
+`beacon_golden_test_replay_parity` failed 3/17 on the Pi (position err 66 M2 px, vx 1.8× high) while the
+SAME commit passed 10/10 natively on msi. It was not a code defect: the Pi was carrying an **older
+`tests/golden/test_replay_parity.c`**, plus a stray byte-identical `engine.c` at `firmware/beacon-receiver/`
+(a mis-pathed copy of `src/core/engine.c`; inert only because CMakeLists lists sources explicitly rather
+than globbing). Pushing the repo file and deleting the stray restored 10/10.
+**Because there is no git on the Pi, a failure there is not evidence of a repo defect** — always reproduce
+on a real checkout first, then `md5sum` the two trees to find the drift. A proper resync of that tree is owed.
+
 ## Camera-era analysis order OPENED (2026-08-08): [beacon-order-04.md](../../cad/beacon-eval/beacon-order-04.md)
 
 OV9281 MIPI ×2 (B0162) + UVC shield (B0264) + **LIFCL-40-EVN** (CrossLink-NX — sized from the s3 datum:
@@ -12,6 +177,212 @@ OV9281 MIPI ×2 (B0162) + UVC shield (B0264) + **LIFCL-40-EVN** (CrossLink-NX �
 At-order verifies: EVN onboard RAM ≥6 MB (T011), Radiant toolchain (new install, not Diamond). The UVC
 OV9281 doubles as the trusted focal plane to finish the C-14 lens validation (M12 mount, global shutter,
 no IR-cut after lens swap).
+
+## OV9281 speed lab CLOSED (2026-08-21): no 4x subsample on this silicon; the honest public number is Arducam's 253 fps
+
+Continuation of the findings below, closing the register avenue:
+- The 3.14x timing anomaly was **an illegal HTS**: my 320-wide mode entry carried the 640-wide
+  hblank_min (816 -> HTS 1136 < the silicon's 1456 minimum) and the sensor went undefined. Fixed
+  (hblank_min {1210,1136}) — and then the truth surfaced:
+- **Subsample-4 increments do not stream on this silicon**: both plausible encodings ({7,1} and {5,3},
+  legal HTS) wedge at every rate. The OV9281 is a 2x-bin/skip part; there is no 4x-decimated readout.
+- Downstream `ov9281.c` (rpi-5.10.y) confirms the timing model: HTS fixed 0x5B0 (1456), 8-bit SCLK a
+  real 200 Mpx/s, fps = 200M/(1456 x VTS); 640x400 VTS 421 -> **326 fps silicon ceiling full-FOV**.
+- **The interwebs never made this work**: Arducam's own datasheet says 640x400 @ 253 fps (210 at
+  10-bit). The 453/480 claims are marketing with no driver artifact (08-16 finding, reconfirmed).
+
+**Bench restored**: 640x400 @ 288.5 fps delivered (fps=300), tracker operating point unchanged.
+Remaining paths to 480 unchanged from below: PLL overclock (+60% SYS clock for 522 fps at full
+640x400-bin — real overclock, unknown margin) · dual-camera FSIN interleave (the design-consistent
+answer; both cameras in hand) · contract re-derivation at ~290 fps (120 Hz chips).
+
+## OV9281 sensor-speed findings (2026-08-21, Pi 5 register lab): the fast-fps numbers were fiction; measured ceiling ~290-310 fps full-FOV
+
+Driven by the 320x200@480 NN contract. Method: patched `ov9282.c` modes (4-minute build-install-reboot
+cycles on beaconpi5), honest per-frame timestamps (`--save-pts` / bcnr dt stats), never the mode table.
+
+**Measured facts:**
+1. **640x400: request 300 -> 288.5 fps delivered** (0.96 factor); >=305 wedges the sensor (one frame then
+   silence — FrameDurationLimits below the mode's REAL floor).
+2. **640x200 "588.93 fps" mode: caps at ~288 fps** — its register set reads the FULL 800-row window and
+   crops the OUTPUT; readout time never changed. The advertised number was driver arithmetic.
+3. **320x200 "744.60 fps" mode: delivers 0.319x its commanded rate** (rock-stable +/-2 us jitter),
+   ceiling ~237 fps. Line-length bookkeeping (hblank_min carried from the 640 modes) does not match the
+   sensor's real timing domain in this configuration.
+4. **Skip-4 both axes (odd/even inc {7,1}, full window, native 320x200 out): row time ~DOUBLES vs binned
+   modes** (~17.9 us vs ~9) — decimation bought output-pixel reduction, not readout speed. Ceiling again
+   ~237 fps.
+5. Conclusion consistent with HIGH-FPS-PLAN's 2026-08-16 finding (InnoMaker "453 fps" has no shipped
+   mode): **on mainline PLL settings this silicon does ~290-310 fps full-FOV, at any output geometry.**
+   Faster requires raising SCLK/PLL (0x0302-family) — genuine overclock, undocumented margin — or more
+   cameras.
+
+**Paths forward, as presented to the operator (2 owns the recommendation):**
+1. PLL overclock experiments (bounded, risky, fragile cement).
+2. **Dual-camera phase interleave: two OV9281s on the Pi 5's two CSI ports, FSIN-triggered 180 degrees
+   out of phase -> 576 effective samples/s** with zero silicon risk. Matches the flight birded-pair
+   architecture; the modules' external-trigger pins are the feature InnoMaker actually ships. Both
+   cameras exist (order BOM). Cost: bird config, mass, a sync harness.
+3. Re-derive the contract at measured reality: 288.5/2.4 = 120 Hz chips ('F'-trim reachable), or 2.0
+   samples/chip at 144 Hz.
+
+Driver lab assets: `pi/ov9282-patched.c` (repo) = the live module source; build recipe = kbuild Makefile
+in `~/ov9282-build` on beaconpi5; stock module preserved as `ov9282.ko.xz.stock`.
+
+## Pi 5 Phase 3: camera ported to pisp, live tracking at 80 % daylight duty (2026-08-20 afternoon)
+
+**Camera**: on beaconpi5 CAM0 (`dtoverlay=ov9281,cam0`), refocused. Mode table tops at 640×400 R8
+309.79 fps (the 640×200 patched mode needs the §12 driver port to this kernel).
+
+**The pisp port cost a debugging chain worth recording — every step is also commented in
+`src_libcamera.cc`:**
+1. **R8-in-memory does not exist on pisp** — the CFE writes 16-bit containers even for Y8 sensor modes
+   (sample in the HIGH byte). And the raw/CFE path starved into Idle after its 2 internal image buffers
+   in every configuration tried. **The ISP path is the answer**: YUV420, plane 0 = the u8 Y image,
+   hardware depth conversion, zero CPU. (ISP tuning curve now sits between sensor and samples — noted
+   as a caveat for §5 photometry work.)
+2. **The 8-bit SENSOR mode must be forced via `SensorConfiguration`** (bitDepth 8) — accepting a 16-bit
+   stream format otherwise selects the Y10 mode and caps at 247.8 fps.
+3. **`FrameDurationLimits` below ~3.3 ms WEDGES the sensor after one frame** (the mode advertises
+   3228 µs — optimistic). Delivery ladder: request 300 → 288.5 fps delivered; ≥305 → wedge. fps=300 is
+   the pinned Pi 5 bench rate; 309.79-and-beyond belongs to the §12 driver-timing evening.
+4. Error-path segfault fixed (camera shared_ptrs must not outlive the CameraManager).
+
+**Daylight lessons (it is afternoon; the 3A+ baseline was evening):**
+- Beacon contrast is exposure-inverse under daylight: 200 µs → 1.24×, 30 µs → 2.06×. Bench ini floor is
+  now 60 µs/gain 2 with the ROI-driven AGC walking it up as the scene darkens.
+- LED-PWM flicker out-blinks the beacon at short exposure: acquisition widened to 3 seeds/pass, 4
+  candidates ("the code kills false candidates" is the designed discriminator — let it see candidates).
+- **THE structural fix, found by replay-debugging a captured daylight clip offline (the parity
+  architecture earning its keep): the scale ladder may only move on MEASURED ticks.** A fresh
+  candidate's empty window reports q=0, and "weak → widen" demoted every seed to coarse on its first
+  tick, where flicker owns the correlation surface — nothing ever confirmed. Absence of evidence is not
+  evidence of weakness. One condition: 0 % → 80 % lock duty.
+
+**Gate status**: 80 % duty / 8.2 s runs / q 0.89 / 0.000 % deadline misses at 288.5 fps in DAYLIGHT —
+vs the 3A+'s 100 % in evening calm. Re-run the gate this evening for the like-for-like number; the
+daylight churn (death + reacquire every ~8 s) is the next tuning target, same replay-debug method.
+
+**Next**: §12 evening for 453/480 fps (port `ov9282-640x200.patch`, fix the pisp frame-duration floor,
+add faster 640×400 timings). 480 fps = exactly 200 Hz chips at 2.4 samples/chip → emitter `'R'` and the
+FPGA's `CHIP200` become correct again — that is the production-rate flip.
+
+## Pi 5 bring-up Phases 0-2 COMPLETE (2026-08-20): beaconpi5 on the tailnet, NVMe at 454 MB/s, all tests green
+
+**Host**: Pi 5 Model B Rev 1.1, 8 GB, active cooler, 52pi EP-0241 M.2/PoE+ HAT, WD SN7100S 1 TB (2230,
+Gen4 stick on the Gen2 x1 link). `beaconpi5` = tailscale `100.97.242.96`, wifi `192.168.1.197`
+(lyu-guest), user `pi`, passwordless sudo, fallback password `beacon5`.
+
+**Measured**:
+- NVMe `/data` (ext4, fstab by PARTUUID): **454 MB/s sustained write, 475 MB/s read** (8 GB, fsync) —
+  3.9x the 453 fps flight recording rate. Spec §16.4's "continuous full raw — comfortable" is now a
+  measurement, not a claim.
+- A76 kernels (vs the A53): `mac_i16` scalar **7.6 GMAC/s** (6.2x), `reduce2` NEON **0.06 ns/px**
+  (17.5 G/s), `reduce4` NEON 27 G/s -> full-frame reduce4 = 10 us. All 10 test suites pass
+  (libcamera 0.7.2).
+
+**The headless bring-up cost five card-shuttles; the traps, so nobody pays twice:**
+1. **THE wifi blocker on a manually-seeded (non-Imager) card is NetworkManager's software radio
+   switch** — `nmcli radio all` -> "WIFI disabled". NM re-asserts the rfkill soft-block every start, which
+   is why fixing the persisted rfkill state file, the modprobe `default_state`, AND the cmdline regdom
+   all failed in turn (each was real, none was the actor). Fix: `nmcli radio wifi on` +
+   `raspi-config nonint do_wifi_country US`. The Imager GUI does this invisibly; manual seeds must.
+2. **The guest wifi (lyu-guest) has client isolation** — LAN debugging of a headless Pi is impossible on
+   it, and tailscale is the only path between bench hosts (relay "sfo"). The escape hatch that ended the
+   loop: **direct cat5 to the DGX's free port (`enP7s7`) with an NM `ipv4.method shared` connection** —
+   DHCP + NAT internet over the cable, the pre-baked tailscale join fired on its own, and interactive
+   nmcli found the real blocker in one look. Keep `pi5-share` configured on the DGX for future bring-ups.
+3. Black-box pattern that worked: a boot service appending rfkill/nmcli/ip/https-reachability to the FAT
+   boot partition every 20 s — one boot cycle = full evidence, readable on any machine.
+4. tailscale is the OFFICIAL apt package now (1.102.3), state under /var/lib/tailscale; the static-binary
+   bootstrap + join units + black box were all removed after use.
+5. Pi 5 MAC OUI on this unit: 88:A2:9E (newer Raspberry Pi allocation).
+
+**NEXT = Phase 3, needs hands**: move the OV9281 (22-pin cable) to beaconpi5, `dtoverlay=ov9281` is
+already seeded in its config.txt. Then: mode table on the pisp pipeline, the WC-read-wall measurement
+(does continuous capture hold sensor rate where the 3A+ capped at 215 fps?), and the A/B gate — trackd
+live at the same 115 Hz operating point must match the 3A+'s 100 %-lock baseline before the 3A+ is
+touched further. Phases 4-6 (NVMe recorder milestone, the §12 high-fps evening, role swap) follow.
+
+## Bench rate policy: 115-FAMILY ONLY (operator 2026-08-19, evening)
+
+**200/210 Hz removed from the camera receiver's acquire candidates** (`beacon-bench.ini`). Rationale: the
+whole rig is derated to ~115 Hz; a 200 Hz lock is a false comfort that measures the wrong operating
+point. Consequences, all deliberate:
+- An emitter reset to 200 Hz (volatile-'H', trap #2) now presents as **NO LOCK** — go check the emitter.
+- `recovery_sweep.Emitter.close()` now sends `'R'` (clears knobs) **then `'H'`** — no harness exit leaves
+  the emitter at 200 silently (that silent restore cost a live debugging session).
+- **The stepfpga rejoins at 115 after its staged retune is built** (s7.v commit `5d2532c`, one-constant
+  sample-clock change, `+define+CHIP200` restores flight rates): operator will move the FPGA to the
+  Windows box for the Diamond build when convenient. After flashing: `regression.py` re-baseline, and
+  flip `BEACON_SAMPLE_HZ` default in `host/beacon_telemetry/frame.py` from 480 to 276.
+- Production rates (200 Hz / 453 fps) return **with the Pi 5**, as a config + `CHIP200` flip.
+
+Verified live after the change: 118/118 scope paints LOCKED, q=1.00, **lock_health 0.99** (the
+peak-pixel fix at work), chip pinned at 115.00.
+
+## 042 STAGE 1 EXIT MET single-code (2026-08-19): live ASCII scope at 10 Hz, cold acquisition, 0.000 % deadline misses
+
+`beacon_trackd` (C11 engine: corr/track/bank/agc/sched) running LIVE on the 3A+ against the code-B bench
+emitter ('H' 115 Hz), streaming 20 Hz records over `tcp:4242` to `ascii_scope.py` on the dev box:
+**355/356 scope paints LOCKED** (mean q 0.98) at M2 (7.8, 16.2) — native (336, 232), the independently
+verified beacon pixel — chip 115.00 Hz, fine scale, K=31, `MEASURED_FIX` set. **Cold acquisition** (blink
+detect through the sched budget, no manual seed) locks in a few hundred ms. **Deadline (§11.1): 0/600
+misses, margin min/median +18/+35.7 ms** — under the <0.1 % bar. Replay parity is a golden test (two runs
+byte-identical over a tracked clip) and the same binary cold-acquired code B from a REAL recorded burst
+clip at q=0.99.
+
+**The live-tuning war stories are recorded in-source (track.c/engine.c comments); the ones that will bite
+again:**
+1. **Verify the Pi actually rebuilt.** Two debugging rounds (~45 min) were spent "fixing" a binary that
+   was never rebuilt — `cmake --build --target beacon_trackd` printed "Built target" while running stale
+   code. `touch` the edited file or check for "Building C object" lines. The final fixes all worked on
+   the first properly-built run: **98.3 % lock duty, chip solid at 115.0**.
+2. **DPLL rate adjustment is PARKED (phase adoption only).** Two live attempts destabilised it (naive:
+   walked 115→109 Hz because a rate change rebases `corr_chip_at` across the whole epoch; epoch-re-anchor
+   repair: sprayed 112→129 Hz). Nominal-rate tracking holds q=1.00 — +0.7 % emitter offset accrues 0.2
+   chip over a K=31 window. Rate tracking returns as SIM-FIRST designed work against golden clips.
+3. **Innovation gating is load-bearing indoors**: LED-lamp PWM makes the scene breathe in-band (trap #4)
+   and an aperture-edge pixel occasionally out-peaks the beacon; ungated, one teleport fix kicked v and
+   HOLD extrapolated off the field. Gate = 4·cep floored at 2 M2 px; a wild fix is a coasted tick.
+4. **lock_health watches the last measured PEAK pixel** — the aperture-centre version dipped 0.4→0.2 on
+   sub-pixel straddle with q=1.00, sent healthy tracks to HOLD, and the HOLD-widen bin reset then ate the
+   150 ms re-affirmation window. lock_health is reported but does NOT yet demote (q-only HOLD gate) —
+   spec §2.6 wants it driving the decision; it earns that vote back with the estimator work.
+5. cep must use the same weights as the centroid (flat-top mixed weights saturated cep→256 px and the
+   HOLD cep bound killed tracks in one tick); acquisition episodes must reset on EMPTY passes too, or
+   the first pass (which only primes the diff plane) burns the budget forever.
+
+**Open items for the tail of Stage 1**: T044-T047 (oracle/inject/score + the slew-clip envelope run),
+T050-T053 (RANSAC proto-track, decode-along-track, acquisition off-thread), T057/T058 (two-code — gated
+on the flight cube; false-alarm run), lock_health estimator maturation, DPLL rate loop (sim-first),
+T066-T070 polish (golden vectors from live, retire beacon_track.py, regression entry point).
+
+## 042 US1 recorder bench-verified (2026-08-19): burst-to-SD at sensor rate, code B decodes from the clip
+
+`beacon_record` (C11 recorder, libcamera Request-based source) verified end-to-end on the 3A+
+(`pi@100.87.61.53`): **20 s burst capture straight to SD** (80 frames / 500, 640×400 @ 276.5 fps, 200 µs /
+gain 4) → 889 frames, 12 bursts, **intra-burst dt 3.642 ms mean = 274.6 fps ≈ sensor rate**, zero drops
+inside bursts. Clip pulled to the dev box: two replay runs byte-identical; an **independent Python codec
+(zero shared source)** decoded every frame — the container contract holds at arm's length — and **code B
+correlated at +1.000 within a single recorded burst** (chip 116.4 Hz). T025 CLOSED.
+
+Findings that cost time, so they are traps now:
+1. **The dmabuf mmap is write-combine: one uncached 256 KB read ≈ 4 ms on the A53** — slightly over the
+   3.6 ms frame period. Consequences: (a) continuous full-raw on the 3A+ tops out ~215 fps — a HOST limit,
+   not a bug (continuous is the Pi 5 flight mode; the bench records bursts); (b) bufferCount=16 is
+   REQUIRED — 8 buffers (29 ms slack) lose frames at burst tails, 16 (58 ms) absorb a full 80-frame
+   burst's copy deficit. For the tracker this is also the front-end budget reality: reduce-in-register
+   (read once, write 1/16th) fits; anything that memcpys full frames does not.
+2. **`metadata().sequence` on this pipeline counts DELIVERED frames, not sensor frames** — "0 seq gaps"
+   proves nothing about drops. Timestamps are the only honest witness (`bcnr_info` dt stats).
+3. **SCHED_FIFO on the capture loop made it WORSE** (204 fps vs 216) — it starves libcamera's own
+   delivery thread. RT hygiene stays best-effort/warn; do not "fix" it by escalating priority.
+4. The recorder is two-threaded (capture → 48 MiB queue → writer): the first single-threaded version lost
+   22 % of frames even to tmpfs (the 4 MiB flush pwrite stalls capture ~40 ms = 11 frames). Queue-full
+   drops are COUNTED (`frames_dropped`), never silent.
+5. Pi toolchain: cmake 3.31.6 + libcamera-dev 0.7.1 installed 2026-08-19 (`sudo apt install cmake
+   libcamera-dev`). Build: `cmake -S . -B build -DBEACON_RECEIVER=ON -DBUILD_AUTOC=OFF`.
 
 ## 4.7 µH flight-inductor bring-up (2026-08-09): inductor GOOD, bench-supply wiring was the problem
 

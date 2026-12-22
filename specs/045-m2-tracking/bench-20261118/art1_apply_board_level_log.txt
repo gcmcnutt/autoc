@@ -1,0 +1,34 @@
+get align_board_roll
+align_board_roll = 1749
+Allowed range: -1800 - 3600
+
+
+# 
+set align_board_roll = 1765
+align_board_roll set to 1765
+# 
+get align_board_roll
+align_board_roll = 1765
+Allowed range: -1800 - 3600
+
+
+# 
+get align_board_pitch
+align_board_pitch = 3
+Allowed range: -1800 - 3600
+
+
+# 
+set align_board_pitch = 16
+align_board_pitch set to 16
+# 
+get align_board_pitch
+align_board_pitch = 16
+Allowed range: -1800 - 3600
+
+
+# 
+### read-back check: PASS
+save
+Saving
+Rebooting

@@ -34,17 +34,20 @@
 
 #include "autoc/eval/source_dmp_loader.h"
 #include "autoc/util/config.h"
+#include "autoc/util/s3_run_selector.h"
 
 namespace {
 
 void printUsage(const char* prog) {
     std::cerr <<
-        "Usage: " << prog << " <path_or_s3_key> [-i autoc.ini]\n"
+        "Usage: " << prog << " <path_or_s3_key> [-i autoc.ini] [--allow-s3-fetch]\n"
         "  Loads a source M1 dmp and prints scenario-summary stats.\n"
         "  S3 key form (canonical): <run-id>/gen<N>.dmp (bucket from .ini)\n"
         "  Local-file form (offline-test): any path that exists on disk.\n"
-        "  -i <ini>      Config file (default autoc.ini). `--config` is\n"
-        "                kept as a long-form alias.\n";
+        "  -i <ini>           Config file (default autoc.ini). `--config` is\n"
+        "                     kept as a long-form alias.\n"
+        "  --allow-s3-fetch   Allow AWS S3 GET on local dmp cache miss (or set\n"
+        "                     AUTOC_ALLOW_S3_FETCH=1). Default: fail fast.\n";
 }
 
 // Print per-tick sample on a single line — keeps output compact for CLI scan.
@@ -68,9 +71,11 @@ int main(int argc, char* argv[]) {
     std::string pathOrKey;
     std::string configFile = "autoc.ini";
 
+    enum { kOptAllowS3Fetch = 1000 };
     static struct option long_options[] = {
-        {"config", required_argument, 0, 'i'},
-        {"help",   no_argument,       0, 'h'},
+        {"config",         required_argument, 0, 'i'},
+        {"allow-s3-fetch", no_argument,       0, kOptAllowS3Fetch},
+        {"help",           no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
 
@@ -79,6 +84,7 @@ int main(int argc, char* argv[]) {
     while ((c = getopt_long(argc, argv, "i:h", long_options, &option_index)) != -1) {
         switch (c) {
             case 'i': configFile = optarg; break;
+            case kOptAllowS3Fetch: autoc::setDmpCacheAllowS3Fetch(true); break;
             case 'h': printUsage(argv[0]); return 0;
             case '?': printUsage(argv[0]); return 1;
             default: break;

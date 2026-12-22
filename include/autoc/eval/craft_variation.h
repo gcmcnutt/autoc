@@ -15,7 +15,8 @@
 // and different units (m for CG, rad for trim, fraction for the rest). The
 // math is small and inline so a header is sufficient.
 
-#include <algorithm>               // std::min / std::max (clamp of dynamics axes)
+#include <algorithm>
+#include <cmath>               // std::min / std::max (clamp of dynamics axes)
 
 #include "autoc/types.h"            // gp_scalar
 #include "autoc/util/scenario_prng.h"  // autoc::util::ClassPRNG
@@ -58,6 +59,61 @@ constexpr gp_scalar kCraftThrustTauCenter = static_cast<gp_scalar>(0.150);  // s
 constexpr gp_scalar kCraftThrustTauMin    = static_cast<gp_scalar>(0.050);  // s
 constexpr gp_scalar kCraftThrustTauMax    = static_cast<gp_scalar>(0.300);  // s
 
+// 043 US5 -- craftCmQ pitch-damping axis (FR-052b). ABSOLUTE physical value +
+// clamp, like craftServoSlew above -- NOT a delta. Center + clamp pre-derived
+// in crrcsim/models/hb1_streamer.xml: "Cm_q range -3.6 (no streamer) to -5.0
+// (25 ft streamer)". The clamp is mandatory: a 2.5-sigma draw could otherwise
+// leave the physical range. ⛔ This is the DYNAMIC pitch-damping side only;
+// the static-margin side is already carried by craftCGDelta (CG vs neutral
+// point) -- see contracts/craft-imu-axes.md.
+// 044 FR-007 (operator 2026-10-19): centred at the MIDPOINT of the bare aircraft
+// (-1.0, the 043 t6 value the gen-488 FRF chose) and streamer-on (-3.5, the free-Cm
+// fit of the 2026-10-18 flight at I_yy 0.0094), spanning both; σ 0.5 puts 2.5σ on
+// the clamps. (043 t6: -1.0 in [-2.0, -0.2]; earlier -4.2 against I_yy 0.0013.)
+// 046 Flight-2 + Flight-3 Bode fit (2026-12-12): real streamer-on Article 1
+// has H(1.2-2.2 Hz) = 1.31-1.40 and H(2.2-3.2 Hz) = 1.70-1.90 (lightly damped
+// short-period mode, matching Cm_q ≈ -1.0 to -1.35). Prior center -2.25
+// ([-3.5, -1.0]) over-damped pitch by ~2x. Recentered at -1.35 spanning
+// heavy-streamer (-2.5) to partial/no-streamer & Article 2 (-0.7); σ 0.4
+// reaches both clamps at 2.5σ.
+constexpr gp_scalar kCraftCmQCenter = static_cast<gp_scalar>(-1.35);
+constexpr gp_scalar kCraftCmQMin    = static_cast<gp_scalar>(-2.5);
+constexpr gp_scalar kCraftCmQMax    = static_cast<gp_scalar>(-0.7);
+
+// 044 FR-006 -- craftClP roll-damping axis. ABSOLUTE Cl_p + clamp, like craftCmQ.
+// The 2026-10-18 flight put the aircraft's roll corner near 5 Hz against the t6
+// sim's 1.1 Hz (Cl_p -0.135 at I_xx 0.0069); the class goes PART WAY (operator:
+// "part way to 5 Hz"): centre -0.36 = ~3.0 Hz at 15 m/s, clamps -0.60 (~5.0 Hz)
+// and -0.18 (~1.5 Hz); corner = q S b^2 |Cl_p| / (2 V I_xx) / 2pi, linear in Cl_p.
+// σ 0.10: 2.5σ reaches the fast clamp; the slow clamp bites. Aileron authority
+// scales with it (craftRollCoefficients) so the steady roll rate per aileron --
+// what INAV's roll feed-forward is tuned against -- is the same for every draw.
+constexpr gp_scalar kCraftClPCenter = static_cast<gp_scalar>(-0.36);
+constexpr gp_scalar kCraftClPMin    = static_cast<gp_scalar>(-0.60);
+constexpr gp_scalar kCraftClPMax    = static_cast<gp_scalar>(-0.18);
+
+/**
+ * 044 FR-006 -- the roll coefficients the FDM applies for a scenario.
+ *   Cl_p  = craftClP (absolute)
+ *   Cl_da = nominalClda * (craftClP / nominalClp) * (1 + craftRollEffDelta)
+ * so p_ss = Cl_da * 2V / (|Cl_p| b) equals the model's for every draw and the
+ * roll-effectiveness variation still applies on top. NaN craftClP (no autoc
+ * carrier: the step test, non-autoc runs) keeps the model's nominal Cl_p.
+ * The nominal pair is the model xml's (hb1_streamer.xml: -0.135 / 0.0633), so
+ * the ratio has one source. Raw double: FDM-side SCALAR math, not NN data.
+ */
+struct RollCoefficients {
+    double Cl_p;   // raw-ok: FDM aero coefficient (crrcsim SCALAR domain)
+    double Cl_da;  // raw-ok: FDM aero coefficient (crrcsim SCALAR domain)
+};
+inline RollCoefficients craftRollCoefficients(double craftClP, double craftRollEffDelta,  // raw-ok: FDM aero coefficients
+                                              double nominalClp, double nominalClda) {   // raw-ok: FDM aero coefficients
+    if (std::isnan(craftClP)) {
+        return {nominalClp, nominalClda * (1.0 + craftRollEffDelta)};
+    }
+    return {craftClP, nominalClda * (craftClP / nominalClp) * (1.0 + craftRollEffDelta)};
+}
+
 /**
  * Sigma parameters for craft variation draws. All in their respective
  * intrinsic units (NOT fractions of nominal except where noted) so the
@@ -92,6 +148,16 @@ struct CraftSigmas {
     // pure slew, no lag term; the dead draw is gone.)
     double craftServoSlewSigma = 0.0; // raw-ok: ini config-struct field (double per inih::GetReal)
     double craftThrustTauSigma = 0.0; // raw-ok: ini config-struct field (double per inih::GetReal)
+    // 043 US5 -- IMU imperfection + pitch-damping axes. One sigma per GROUP
+    // (all three misalign axes share craftImuMisalignSigma, etc.); the FDM feeds
+    // the SAME FC IMU to INAV's rate feedback and the policy's observation, so
+    // the axes must be consistent across both loops (contracts/craft-imu-axes.md).
+    double craftImuMisalignSigma = 0.0; // raw-ok: ini config-struct field. deg; 2.5σ = ±5° foam-tape mount
+    double craftGyroScaleSigma   = 0.0; // raw-ok: ini config-struct field. fraction; 2.5σ = ±5% cal tolerance
+    double craftAccelScaleSigma  = 0.0; // raw-ok: ini config-struct field. fraction; 2.5σ = ±5%
+    double craftAccelBiasSigma   = 0.0; // raw-ok: ini config-struct field. g; from the 041-t7 audit (accel_y ~1.7σ)
+    double craftCmQSigma         = 0.0; // raw-ok: ini config-struct field. Cm_q Gaussian width (center/clamp above)
+    double craftClPSigma         = 0.0; // raw-ok: ini config-struct field. 044 Cl_p Gaussian width (center/clamp above)
 };
 
 /**
@@ -120,6 +186,24 @@ struct CraftDeltas {
     // frame; this is the operator's "0-20 ms PWM lag jitter" (constant within
     // a scenario -- command instants are periodic, so the phase IS the lag).
     gp_scalar craftServoPwmPhase = static_cast<gp_scalar>(0.0);  // s, [0, 0.020)
+    // 043 US5 -- IMU imperfection axes (deg / fraction / g) + pitch damping.
+    // Misalign/bias are ADDITIVE (default 0 = perfect), gyro/accel scale are
+    // MULTIPLICATIVE (default 1.0 = nominal), craftCmQ is an ABSOLUTE value
+    // (default = center). Appended last so draw order is frozen.
+    gp_scalar craftImuMisalignRoll  = static_cast<gp_scalar>(0.0);  // deg
+    gp_scalar craftImuMisalignPitch = static_cast<gp_scalar>(0.0);  // deg
+    gp_scalar craftImuMisalignYaw   = static_cast<gp_scalar>(0.0);  // deg
+    gp_scalar craftGyroScaleX = static_cast<gp_scalar>(1.0);
+    gp_scalar craftGyroScaleY = static_cast<gp_scalar>(1.0);
+    gp_scalar craftGyroScaleZ = static_cast<gp_scalar>(1.0);
+    gp_scalar craftAccelScaleX = static_cast<gp_scalar>(1.0);
+    gp_scalar craftAccelScaleY = static_cast<gp_scalar>(1.0);
+    gp_scalar craftAccelScaleZ = static_cast<gp_scalar>(1.0);
+    gp_scalar craftAccelBiasX = static_cast<gp_scalar>(0.0);  // g
+    gp_scalar craftAccelBiasY = static_cast<gp_scalar>(0.0);  // g
+    gp_scalar craftAccelBiasZ = static_cast<gp_scalar>(0.0);  // g
+    gp_scalar craftCmQ = kCraftCmQCenter;                     // pitch damping (absolute + clamp)
+    gp_scalar craftClP = kCraftClPCenter;                     // 044 roll damping (absolute + clamp)
 };
 
 /**
@@ -164,6 +248,38 @@ inline CraftDeltas generateCraftFromClassPRNG(
     // draw-and-discard convention as the wind-class gating.
     d.craftServoPwmPhase = static_cast<gp_scalar>(craftPRNG.nextDouble())
         * kCraftServoPwmFrameSec;
+    // 043 US5 -- IMU imperfection axes + pitch damping, APPENDED at the bottom
+    // (draw order frozen; every draw above keeps its value). Drawn
+    // UNCONDITIONALLY at their own sigma so sigma=0 is a bit-identical no-op
+    // (gaussian(0)=0 for the additive axes; 1.0+gaussian(0)=1.0 for the scales;
+    // center+gaussian(0)=center for cmQ) and toggling never shifts a draw --
+    // same draw-and-discard convention as the servo/PWM axes above. 2.5-sigma
+    // truncation is intrinsic to nextGaussian; no bespoke clip constants.
+    d.craftImuMisalignRoll  = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftImuMisalignSigma));
+    d.craftImuMisalignPitch = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftImuMisalignSigma));
+    d.craftImuMisalignYaw   = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftImuMisalignSigma));
+    d.craftGyroScaleX = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftGyroScaleSigma));
+    d.craftGyroScaleY = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftGyroScaleSigma));
+    d.craftGyroScaleZ = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftGyroScaleSigma));
+    d.craftAccelScaleX = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftAccelScaleSigma));
+    d.craftAccelScaleY = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftAccelScaleSigma));
+    d.craftAccelScaleZ = static_cast<gp_scalar>(1.0 + craftPRNG.nextGaussian(sigmas.craftAccelScaleSigma));
+    d.craftAccelBiasX = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftAccelBiasSigma));
+    d.craftAccelBiasY = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftAccelBiasSigma));
+    d.craftAccelBiasZ = static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftAccelBiasSigma));
+    {
+        // craftCmQ -- absolute center + clamp, like craftServoSlew (FR-052b).
+        gp_scalar cmq = kCraftCmQCenter
+            + static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftCmQSigma));
+        d.craftCmQ = std::min(kCraftCmQMax, std::max(kCraftCmQMin, cmq));
+    }
+    // 044 FR-006 -- craftClP roll damping, APPENDED LAST (every draw above keeps
+    // its value); drawn unconditionally at its own sigma (sigma 0 = the centre).
+    {
+        gp_scalar clp = kCraftClPCenter
+            + static_cast<gp_scalar>(craftPRNG.nextGaussian(sigmas.craftClPSigma));
+        d.craftClP = std::min(kCraftClPMax, std::max(kCraftClPMin, clp));
+    }
     return d;
 }
 

@@ -1,0 +1,17 @@
+17 still poses; level reference 291 samples
+current: zero [52, 25, -68]  gain [4106, 4071, 4050]  board [1736, 7, 0]
+  |f| per pose now: min 0.9717  max 1.0262  worst |1−|f|| 0.0283 g; level |f| 0.9718 g, roll -1.47°, pitch +0.16°
+
+fit [zero only]: zero [58.6, 13.3, -125.3] → [59, 13, -125]   gain [4106.0, 4071.0, 4050.0] → [4106, 4071, 4050]
+  predicted |f| per pose: min 0.9989  max 1.0025  worst |1−|f|| 0.0025 g  rms 0.0008 g
+
+fit [zero + gain]: zero [58.5, 13.1, -125.1] → [59, 13, -125]   gain [4105.9, 4065.0, 4052.0] → [4106, 4065, 4052]
+  predicted |f| per pose: min 0.9990  max 1.0010  worst |1−|f|| 0.0010 g  rms 0.0005 g
+
+proposed calibration: [zero + gain] (gain changes only if they buy > 0.5 mg)
+  level reference with the new calibration, current board: roll -1.28°, pitch +0.38°, |f| 1.0001 g
+  board solve: roll 1748.82 → 1749, pitch 3.24 → 3 (decidegrees; yaw 0 kept)
+  predicted level attitude with both: roll +0.02°, pitch -0.02°
+
+change set (apply with inav_cli_apply.py, operator approval):
+  acczero_x=59 acczero_y=13 acczero_z=-125 accgain_y=4065 accgain_z=4052 align_board_roll=1749 align_board_pitch=3

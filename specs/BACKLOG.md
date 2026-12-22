@@ -1,6 +1,25 @@
 # AutoC Backlog
 
-**Last Updated**: 2026-08-23
+**Last Updated**: 2026-12-22
+
+> ✅ **047 CLOSED 2026-12-22** — [outcome](047-sim-plant-m2-flight/outcome.md). **All 6 success criteria (`SC-001`–`SC-006`) MET — including the first real-air autonomous M2 pursuit flight.** Calibrated `hb1_streamer.xml` to multi-flight cruise (`12.2 / 15.5 / 20.3 m/s`, `CraftDragSigma = 0.15`), added singularity-free LaRCSim `Cn_r2` quadratic post-stall yaw damping, cut over to Layout v7 (`kCruiseSpeed_mps = 15.5`), unified desktop/Xiao pathgen (`pathgen_core.h`) at `14.0 m/s`, upgraded Flight Log v9 (49-in M1 + 70-in M2 self-contained), validated **`047-m1-v2 g800`** (`8ffcab9cf9ec46b0`, pinned `retain=keep`) in Flight 5 (`2026-12-20`: `3/3` `PATH COMPLETE`, `p23 = 14.1 °/s`, `r35 = 14.8 °/s` [−52%], `5.6×` fewer idle chops), validated **`047-m2-perfect g800`** (`3564e05c53a87d71`, pinned `retain=keep`: `-27,464.55`, `293/294`, `0` hull strikes, `146/147` = 99.3% unseen 7×7), built unified `nn2cpp --mode m2` + `xiaoblesense_m2_sim` (`40.6%` RAM / `52.2%` Flash, `0.76 ms` DWT forward / `1.4 ms` total onboard eval), upgraded bench rig (`MAMBAF722_2022A e681e629`), and flew **Flight 6 (`2026-12-22`, `320@5G9`, 3/3 M2 spans / `1,127` ticks, `0` faults/hull contacts, `83.4–93.7%` vis, `10.1–16.7 m` med range, `p23 = 11.2–15.9 °/s` on turning targets, self-contained v9 `renderer -x` replay)**. **Routing: `048`** — Article 2 airframe completion/maiden & multi-article centering (ESC curve / Z-plane), `REALISTIC` L1–L4 M2 & beacon-camera hardware bridge, `CrashHullProbability = 1.0` for real 2-craft pursuit, flight-recorded virtual targets, and GB10 GPU-batched simulation.
+
+> ✅ **046 CLOSED 2026-12-16** — [outcome](046-m2-tracking/outcome.md). Solved Article 1 pitch-PIO across ACRO, LOITER, and AUTOC (`flight-20261216`, `046-m1-v2 g800`, `be9506893b7775cc` pinned `retain=keep`: AUTOC `p23 = 16.5 °/s` [−5.8× vs 12-12, matching sim `16.9 °/s`], `pitch cap = 0.0%`, `r35 = 28.2 °/s`, calmed LOITER `14.1 °/s`, `LOITER→AUTOC` wind latch `339°/344° @ 8.8–9.0 kt` vs observed `340° @ 5g9 kt`), cut over to Layout v6 (`49` M1 / `70` M2 / `3` outputs, `1.26 mm` circular `73.5°` optic, `log(span)`), solved M2 population collapse via 4 generic selection/mutation levers (`1fda02e5`), validated `autoc-046-t6b-m2-perfect g419` (pinned `retain=keep` in `autoc-m2`: `-24,784`, `293/294`, `0` hull strikes, `ctrlEffort = 35.1k`, `rngMed = 11.3 m`, `worstBlind = 5.2 s`, and **`48/49` clean / `99.3%` zero-shot retention** on 7×7 unseen random targets), and simplified the PNG suite to 6 M1 / 8 M2 views (`b4a1fd7b`). **Routing: `047`** — real-cruise `hb1_streamer.xml` + M1 rabbit alignment, Article 2 cal/flight & multi-article centering, sim physics/performance polish, fresh M1→M2 bake, and real-air virtual-target M2 flight (`xiaoblesense_m2_sim`).
+
+> ✅ **045 CLOSED 2026-12-06** — [outcome](045-m2-tracking/outcome.md). Platform cleanup, M1 sim-to-real parity, safety hardening, hardware calibration, and fresh 800-gen M1 baseline (`045-t3 g800`, `f9e3217988972c2e`, `0/294` crashes, pinned **`retain=keep`** in `autoc-m1`) all verified in flight on Article 1 (`2026-12-06`: `4` spans / `2,119` ticks, `0` failsafes/drops/overruns/nav-jumps; `GPS_ONLY` halved vertical error `7.58 → 3.77 m`; `AIR_4G` eliminated high-G GPS clamping; external mag `+0.66°` bias / `0` motor EMI; v7 airborne latency **`26.6 ms`**, true `σ ≈ 0.6–2.0 ms`; `roll35 = 34.2 °/s` **SC-001 PASS**, `dist = 9.5 m` / `8.05 m` goal **SC-003 PASS**, `13.1%` streak). `pitch 2–3 Hz` (`79.0 °/s`, SC-002 low) & load (`2.21 g`, SC-005) traced cleanly to Article 1's stiffer fresh-band `3.22 Hz` airframe + untuned INAV `fw_ff_pitch = 70` (`1.8–2.4×` pilot ACRO overshoot); 294-scenario sim A/B confirms `fw_ff_pitch = 50` cuts `p23 −32%` / `p35 −54%` with `0/294` crashes. **Routing: [`046-m2-tracking`](046-m2-tracking/README.md)** — Article 1 tuned-INAV & trim re-fly + Article 2 cal/initial flight + subtle `hb1_streamer.xml` stiffness tweak + M2 vision-limited training on the pinned `045-t3` M1 source.
+
+> *(Prior rescope, 2026-11-30: 045 rescoped to M1 platform cleanup, sim-real parity, safety & fresh M1 baseline; M2 split → [`046-m2-tracking`](046-m2-tracking/README.md).)*
+
+> ✅ **044 CLOSED 2026-11-08** — [outcome](044-m1-craft-history/outcome.md), **partly met**. The roll-plant correction worked in the air
+> (3–5 Hz roll −60 %, tracking 12.2 → 9.1 m) but pitch moved into 2–3 Hz (+35 %) and **SC-002 missed**; the flight's airframe fit
+> changed vs 10-18 with nothing configured differently (wing bands suspected), so the miss is not yet attributed. **Routing (operator
+> 2026-11-08): 045 M2** — gates worked from the M2 side; SC-002 carried below.
+
+> ✅ **043 CLOSED 2026-10-18** — [outcome](043-acro-dual-loop/outcome.md). The ACRO dual loop flies and tracks ~3× better than
+> t3; the 2 Hz pitch cycle was the sim's missing resonance (`I_yy` 7× too small) — measured, made honest, and **halved in the air** on the
+> t6 exit flight, which also confirmed the inertia within ~10 % and exposed a roll mode ~4.5× too slow in the sim. **Routing (operator
+> 2026-10-18): 044 = one more M1** — [craft-sensor history + roll plant](044-m1-craft-history/README.md); **M2 renumbered to
+> [045](045-m2-tracking/README.md)**. Order: **044 → 045**.
 
 > ✅ **041 CLOSED 2026-08-23** — [outcome](041-m2-depth/outcome.md). Best M1 ever (−81,413, +47% on the
 > all-time record), flown, with load and throttle saturation DOWN alongside. Cause was **input scaling**
@@ -9,7 +28,7 @@
 
 > **Routing (2026-08-17)**: **041 rescoped** to *"a fresh full M1 toolchain, flown"* — better M1 with
 > energy observation + objective, unified datum, proven by a real flight. M2 moved to
-> **[044](044-m2-tracking/README.md)**; camera/physics follow-ups to **042** (child of 031).
+> **[044](045-m2-tracking/README.md)**; camera/physics follow-ups to **042** (child of 031).
 >
 > ⭐ **REVISED 2026-08-23 after the 041-t7 flight**: a new **[043 ACRO dual-loop](043-acro-dual-loop/README.md)**
 > inserts BEFORE M2. The flight oscillates at 2-5 Hz, and the phase budget says an 81.6 ms loop delay at
@@ -26,6 +45,707 @@
 > "Make the predictor earn its keep" entry below is 041's E1–E4 and is already measured — start there.
 >
 > *(Prior routing, 2026-07-10, 038 wrap: 039 xiao, then M2-depth items → 040.)*
+
+---
+
+## 047 / post-046 backlog (updated 2026-12-16)
+
+> **Scheduling (operator 2026-12-15 / 2026-12-16):** Queued for **`047`** after `046` wraps its M2 virtual bake series (`autoc-046-t6b-m2-perfect` + optional `REALISTIC` bake). All `046` M1 flight gates passed on Article 1 Flight 4 (`flight-results/flight-20261216/`: `p23 = 16.5 °/s` vs sim `16.9 °/s`, calmed LOITER `14.1 °/s`, wind latch `339°/344° @ 8.8–9.0 kt` vs `340° @ 5g9 kt`).
+
+### [046 M1 airspeed + Flight 4, updated 2026-12-16 · M1 physics / pathgen · `047`] Airspeed-Feasible M1 Rabbit & Real Cruise-Speed Alignment (`hb1_streamer.xml` + `autoc.ini`)
+
+**Evidence (`046-m1-airspeed` sim study 2026-12-09 + Article 1 Flight 4 `flight-20261216`):**
+- **Wind-envelope feasibility (`autoc.ini`):** Driving the M1 rabbit in absolute groundspeed (`RabbitSpeedNominal = 12.0`, `Sigma = 2.0`, `Min = 9.0`, `Max = 18.0 m/s`) against `0–8 m/s` Baylands wind breaks both ends of HB1's envelope — downwind `9–12 m/s` groundspeed demands `1–7 m/s` airspeed (below `~8–9 m/s` stall), while upwind `14–18 m/s` demands `19–26 m/s` airspeed (above HB1 `Vmax`).
+- **Real cruise-speed mismatch (Flight 4, 2026-12-16):** Measured directly from `blackbox_log_2026-12-16.01.csv` (ACRO + LOITER), real Article 1's `motor[0] → vAir` curve is `1060 (6% idle glide) → 12.2 m/s`, `1272 (27%) → 15.9 m/s`, `1498–1550 (50–55% LOITER) → 18.5–18.6 m/s`, and `1902 (90% AUTOC med) → 17.2–18.3 m/s` in 2.5–3.8 g turns — whereas `hb1_streamer.xml` (`CD_prof = 0.15, F = 7.5`) cruises ~12.4 m/s at 65% throttle, and both `autoc.ini` (`RabbitSpeedNominal = 12.0`) and `xiao/src/msplink.cpp` (`XIAO_RABBIT_SPEED_MPS = 12.0f`) drive a `12.0 m/s` rabbit (`+46%` real airspeed surplus!). As a result, `046-m1-v2 g800` repeatedly closes to `0.3–4 m`, chops throttle (`< -0.5` on `10–19%` of ticks), still glides past at `12–17.5 m/s`, swings an S-turn (`patrol 38–40%`), and re-intercepts (`intercept 53–58%`, `track 3–8.5%`).
+- **Why M2 is unaffected:** In M2, chase pursues a target aircraft flying in the **same wind mass** with the same airframe speed envelope (`v_gnd = v_air + w`).
+
+**Planned `047` M1 sim & rabbit updates:**
+1. **Align `hb1_streamer.xml` cruise thrust/drag & M1 rabbit speed with real flight (~16–18 m/s):**
+   - Calibrate sim cruise speed (`hb1_streamer.xml` prop/thrust/drag) against Article 1 + Article 2 flight logs (including streamer vs partial/no-streamer configurations).
+   - Tune M1 `RabbitSpeedNominal` upward toward real cruise and narrow `RabbitSpeedSigma` / min–max bounds (keeping path origin at `(0, 0, 0)`, M1 as a realistic priming engine for M2) so the rabbit stays flyable across wind without forcing stall spirals or chronic `+46%` overshoots.
+   - Keep sensor separation clean: **`AIRSPEED`** remains airmass-referenced (`|v_gnd - w_snap| / kCruiseSpeed`), while **`DIST_TO_BOUNDARY`**, **`BOUNDARY_CLOSURE_RATE`**, and **`INWARD_BODY_X/Y/Z`** remain strictly Earth/arena-referenced.
+2. **Article 2 (`HGLRCF722LITE`) calibration, initial flight & multi-article craft centering:**
+   - Complete `T018` on Article 2, extract its pitch/roll Bode + cruise speed, and center `hb1_streamer.xml` and craft variation sigmas across both airframes.
+3. **LaRCSim post-stall quadratic yaw damping (`Cn_r · r|r|`):**
+   - Fix the OOD deep-stall flat-spin artifact (`3,700–3,970 °/s`, >10 rev/s) caused by linear `Cn_r = -0.04` with no quadratic drag term, so sim stall entry and recovery behave physically.
+4. **Training infrastructure & ES polish:**
+   - **Long-run checkpoint / resume (`autoc`):** Periodically persist population + RNG + generation state so a host power loss (like `046-t6` at gen 119) resumes cleanly instead of restarting from gen 1.
+   - **Relative `NNSigmaFloor`:** Consider coupling the sigma floor to `w_rms` (matching the `σ / w_rms` metric in `evolution_progress.png`) if multi-scale mutation is extended across runs with different weight norms.
+
+### [047 Gen-248 check-in, filed 2026-12-17 · sim throughput · deferred past 047] Native Batched GPU Simulation on Host Blackwell (GB10)
+- **Status:** Further CPU micro-optimizations deferred past `047` (beyond `047`'s bit-exact `Uexp_CD ∈ {0, ±0.5}` `sqrt()` fast-path in `fdm_larcsim.cpp`).
+- **Baseline (`autoc-047-m1` Gen 247):** `212.5 s/gen` (`~47 h` per 800-gen bake), with **`98%` of wall-clock (`208.2 s`)** spent inside the 20 CPU CRRCSim workers (`663M` ticks/gen at `6.28 µs/tick`; `reevalSec = 1.04 s`, `uploadWaitSec = 0.00 s`).
+- **Direction:** The host has a mostly idle Blackwell GPU (GB10). Rather than chasing small single-digit CPU gains, the real order-of-magnitude speedup (10–100×) is a native GPU-parallel batched evaluator (running `N` sims in parallel — LaRCSim FDM + wind/turbulence + ACRO rate loop + NN forward pass + M2 analytic projection in CUDA), building on earlier scale-up research in [`specs/archive/ZZZ-SCALEUP.md`](archive/ZZZ-SCALEUP.md) and the `GPU-Native Evaluation` entry below (validating exact/tight FDM parity against CRRCSim reference replays).
+
+### [047 M2 g800 eval, filed 2026-12-21 · M2 real 2-craft safety · post-047] Deterministic `CrashHullProbability = 1.0` for Real 2-Aircraft M2 Training
+- **Evidence (`autoc-047-m2-perfect g800` 10-tier eval, 2026-12-21):** With `CrashHullProbability = 0.10` per tick inside `1.0 m`, the Gen 800 elite had `13` brief `< 1.0 m` brushes on the fixed training seed (`1797719292`) and dodged the seeded Bernoulli coin flip (`hullStrike = 0`), while fresh evaluation seeds triggered `< 1.0 m` hull contact on `~2.0–3.4%` of scenarios (`3/147` novel 7×7, `9–10/294` novel-seed 294).
+- **Why deferred:** Zero safety impact for `047` virtual-target flight (`xiaoblesense_m2_sim` logs `kStatusVirtualHullContact` non-terminating without physical risk). Revisit before physical 2-aircraft live pursuit (`048+`): set `CrashHullProbability = 1.0` (deterministic penalty on any `< 1.0 m` breach, or soften the per-breach multiplier alongside `p = 1.0`) so evolution cannot win a fixed-seed lottery on close passes.
+
+### [047 Flight 5, filed 2026-12-21 · sim plant & M1 tracking · post-047 (wait on Article 2)] ESC Mid-Throttle Nonlinearity & Z-Plane / Tightness Review
+- **Evidence (Article 1 Flight 5, `flight-results/flight-20261220/`, `m1-flight-report.md`):**
+  - Idle drag (`D/m @ 15.5 m/s = 3.25 m/s²`) and full-throttle Vmax (`21.1 m/s` vs sim `20.3 m/s`) match `047`'s `hb1_streamer.xml` closely, while `55%` PWM LOITER cruises at `18.5–19.0 m/s` (vs sim `15.5 m/s`) due to BLHeli/ESC mid-throttle nonlinearity (`55%` PWM ≈ `75–80%` thrust).
+  - Both `047-m1-v2` sim (`dz = +1.71 m` med / `+3.03 m` mean below rabbit) and Flight 5 (`+2.25 m` med) fly `~2 m` below the rabbit under symmetric `S2B` radial scoring (favoring positive-G pull-up over negative-G pushover).
+- **Decision (operator 2026-12-20):** Hold all sim-trim / ESC-curve / Z-weighting tweaks until **Article 2** flies so the plant centers cleanly across both airframes.
+
+### [047 M2 flight replay, filed 2026-12-22 · flight log v10 / self-containment · post-047] Embed Camera, Beacon Mount & Airframe Obstruction Metadata in Flight Log `FileHeader`
+- **Context:** In `047`, v9 M2 `.bin` logs carry per-tick chase/target poses and exact NN-seen beacon bearings/CEP (`BEACON_L/R_{X,Y,CEP}_NOW`), while camera intrinsics/mount (`pixels_h`, `pixels_v`, `deg_per_px`, `max_half_angle_deg`, `mount_offset_body`, `mount_orientation_body`), `AirframeObstruction` geometry, and target `BeaconConfig` mounts (`BeaconLeft/RightMount*`) live only in `autoc-tracker.ini` (and `renderer.cc` still uses compiled-in `kBeaconMountY = 0.386 m` for 3D wingtip spheres and FPV range rings rather than `.ini`). As an interim Constitution VII safeguard, `renderer -x` currently **fails loud** on M2 logs unless `-i <tracker.ini>` (`Mode = tracker`) is passed explicitly.
+- **Follow-on (next log format bump, v10 + hardware beacon study):** Append the baked `CameraConfig` (including physical mount offset & alignment), `BeaconConfig` (left/right mounts — needs a real-hardware study once physical target beacons/enclosures are finalized), `AirframeObstruction`, and signal-mode enum (matching `generatedNNProgramTickRuleConfig()` in `nn2cpp.cc`) to `flightlog::FileHeader` (alongside the existing `cone_*` constants) — and switch `renderer.cc` off the compiled-in `kBeaconMountY` constant (and consider mirroring in `.dmp` `RecordedRunConfig`) — so M2 `-x` playback, FPV HUD, and `'d'` 3D FOV dome + occlusion hatch become 100% self-contained with zero `.ini` drift hazard.
+
+### [047 kickoff, filed 2026-12-16 · M2 virtual flight · post-047] Replay Actual Recorded Real-Flight Trajectories as Onboard M2 Virtual Targets
+- **Context:** In `047`, `xiaoblesense_m2_sim`'s 6 embedded virtual-target trajectories are selected from the 294-scenario M1 **training** library (`.srctraj.zst`), not from actual recorded real-aircraft flights yet.
+- **Candidate follow-on:** Add an ingest path that converts real recorded flight trajectories (Xiao v8 flight log / INAV blackbox NED position + quaternion attitude) into the same embedded virtual-target table format, letting M2 fly in real air against genuine human-flown or M1-flown real-aircraft sorties (with real wind, gusts, and dissimilar maneuvers).
+
+### [046 Phase 5B wrap-up, updated 2026-12-16 · `047` feature · flight / M2 bridge] Feature `047`: M2 Virtual-Target Flight, Failsafe Review & Docs Sync
+- **M2 virtual-target flight on real craft (Article 1 / Article 2):** Active in `047` — run the trained M2 policy on Xiao (`xiaoblesense_m2_sim`) against 6 selected M1-training virtual targets projected through the exact simulated `PERFECT` camera model, using the identical engage-origin anchoring strategy as M1.
+- **Wind-estimator & failsafe follow-up:** `LOITER → AUTOC=Y` wind-snapshot latch (`v8` log + INAV `wind[0..1]`) is flight-verified on 2026-12-16 (`339°/344° @ 8.8–9.0 kt`). Deferred past `047`: optional diagnostic pitot cross-check, revisiting `failsafe_procedure = DROP` vs `RTH` + `failsafe_min_distance`, long-run checkpoint/resume (`autoc`), and composable `REALISTIC` L1–L4 camera signal layers.
+- **Housekeeping — `docs/COORDINATE_CONVENTIONS.md` sync:** Active in `047` — update §input/plant/camera/control tables from v4 to current `047` state.
+
+---
+
+## 045 deferrals (filed 2026-11-12, updated 2026-12-06 at 045 close)
+
+### [045 close, filed 2026-12-06 · wrap-up routing] Remaining Non-Blocking 045 Tasks Deferred Here
+Active follow-ups (**Article 1 Flight 2 `fw_ff_pitch: 70 → 50` + mechanical pitch-reflex trim**, **Article 2 `T050`/`T067` cal & initial flight**, **2-line `hb1_streamer.xml` pitch stiffness/FF tweak**, and **`nav_heading_check.py` 59 Hz threshold**) moved directly to [`046-m2-tracking/README.md`](046-m2-tracking/README.md). Remaining non-blocking `045` tasks deferred here:
+- **US6 Shadow IMU (`T069`–`T079`):** **DEFERRED** on 2026-12-06 flight evidence — INAV with `GPS_ONLY` + `AIR_4G` + 2-GNSS + external mag delivered `0` freezes, `0` nav jumps, and `3.77 m` vertical std across all 4 spans. Revive only if future flights expose nav estimator drops.
+- **US1 S3 admin egress verification (`T009`/`T013` access-log check, `T113` month-end `< 100 GB`):** Local cache zero-egress is verified; run `s3_egress_check.py` and month-end billing check from a host with the AWS admin profile.
+- **Safety / calibration doc & bench polish (`T045`, `T046`, `T058`, `T095`, `T099`, `T114`, `T115`, `T116`):** `F-01`, `L2`, `L3`, `L4`, `L6`, `L8` all flew cleanly on 2026-12-06; formal FR-007/FR-007b tables (`T045`/`T046`), `fault-timelines.md` after-columns (`T058`/`T099`), `quickstart.md`/`research.md` cross-links (`T115`/`T116`), and `T114` fork/failsafe items (estimator reset smoothing, `imu.c:687,694` inertia fallback, `H5` MSP flood once hard power cycle exists, `B-2b`/`B-2c`/`R-5`/`DROP→RTH`, soft-iron cal, GPS mast EMI) stay deferred here.
+- **2-GNSS satellite margin watch:** With `gps_ublox_use_glonass = OFF`, 2026-12-06 held `9.94 Hz` cleanly (`navEPH ≤ 3.83 m`) on `7–8` sats (`89%` at `8` sats) with one benign `0.65 s` dip to `5` sats in Span 2 (`LOW_SATS`). Monitor on future high-G flights in case banking ever pushes `< 5` sats.
+- **T112e update to Layout v5 pruning below (2026-12-06):** Zero-bake ablation on `045-t3 g800` ([`t3-m1-eval.md`](045-m2-tracking/t3-m1-eval.md) §4) reversed the 1-tick Jacobian on `craft_hist_8` (`−38.6%` fitness when zeroed under `25 ± 6 ms` latency) and `TARGET_TM5/TM4` (`−16.6%`) — **keep both** unless a 200-gen retrain A/B clears; cut `SPECIFIC_ENERGY` (`+2.0%` better!) and `SCORE_GRAD_X/Y/Z` (with fresh training in `046`).
+
+### [045 US4/US5/US9 bench closeout, filed 2026-12-05 · hardware bench · deferred by operator] Remaining Article 1 Prop-On / Foil-Block / Optional Safety Bench Items
+Operator 2026-12-05: Article 1 indoor (`I1–I6`, [`bench-results-20261205.md`](045-m2-tracking/bench-results-20261205.md)) and outdoor (`O0–O3`, [`bench-results-20261205-out.md`](045-m2-tracking/bench-results-20261205-out.md)) calibrations are well inside the simulator's trained variation envelopes (accel temp-coeff `~0.9 mg/°C` vs `50 mg` sim sigma; gyro scale `1.0–2.1%` vs `5%` sim sigma; outdoor 3D compass cal `0.9%` hard-iron / `4.2°` 8-bearing RMSE; `GPS + Galileo` 2-GNSS `19 sats` / `EPH 1.25 m` / `EPV 2.07 m`; `T054b` zero GPS gaps outdoors). Remaining non-blocking bench items deferred here:
+- **`T054` (E5 / SC-005):** Outdoor foil/metal-cup GPS satellite-block test while autoc engaged (offline detector `nav_span_scan.py --blackbox` already unit-tested against real 11-08 span-1 freeze/reset via `test_nav_flags.py`).
+- **`T040` (D1):** Restrained prop-on `blackbox_rate_denom = 1` (2 kHz) mount resonance survey (`mount_survey.py` / `T046`).
+- **`T041` (D2 loaded) & `T042` (D3 baro prop-wash / D4 motor-on GPS):** Restrained prop-on 15–25 A compass heading drift, baro prop-wash step, and motor-on GPS C/N0 (no-prop ESC EMI + servo-sweep EMI + indoor 10-min baro drift + open-sky Xiao-ON `41 dB-Hz` already PASS; Xiao is hardwired to FC rail so Xiao-OFF is N/A).
+- **`T110` optional checks:** `MAMBAF722_2022A` bench FC mirror check, **L6** forced `STALL` hook (`-DBENCH_STALL_HOOK` build), and **L8 (`T096`)** 3.3 V USB-TTL stray-byte injection on FC UART4 RX (USB VCP `#` CLI already verified alongside L8, and L2/L3/L4/F-01/C1/`rc_expo=65` all hardware-verified on Article 1).
+- **`T043 E2` 2-GNSS 10 Hz blackbox confirmation:** Confirm zero dropped 100 ms GPS epochs with `gps_ublox_use_glonass = OFF` automatically from the first acceptance flight blackbox `*.gps.csv`.
+
+### [045 US10 / simplification audit, filed 2026-12-04 · NN / 046 layout v5] Controller Input Pruning → Layout v5 (bundled into `046`)
+
+**Evidence (`045-t3 g341` analytical Jacobian):** Verified over **34,121 contiguous ticks** (60 full scenarios, 10/path; `max|u_pred - u_csv| = 0.00024`), **15 of 53 M1 inputs (480 weights)** contribute **`< 3.5%` combined `‖Δu‖²`** (while `W1` fan-in accounts for `1,696 / 2,563` weights = `66.2%` of ES search dimensionality):
+- **`SCORE_GRAD_X/Y/Z`** (−3 inputs, `1.50%` `‖Δu‖²`, −96 w) — **highest code-coupling win:** deletes `fitness_computer.cc`, `ConeConstants`, and `EnvelopeState` (~55 LOC) from Xiao `msplink.cpp` + `nn2cpp` + flight log, and eliminates a known `046` M2 Phase 2 oracle hazard (real beacons have no true score gradient).
+- **`044` craft history (`p/q/r/az` @ −50/−100 ms)** (−8 inputs, `1.80%` `‖Δu‖²`, −256 w) — removes `CraftSample` ring (already showed 0 smoothness gain in `044` SC-006).
+- **`ACCEL_X/Y/Z` (`0.13%`) + `SPECIFIC_ENERGY` (`0.01%`)** (−4 inputs, −128 w) — confirm `ACCEL_Z` via `--zero-input` G-load check before cutting.
+- **Oldest target lags (`−800 ms` `2.69%`, `−400 ms` `3.77%`)** — ablate on `p3`/`p5` and `046` M2 blind-gap reacquisition before cutting.
+
+**Keep / never prune:**
+- **Keep `16r` recurrent layer:** `Whh eff_rank` is flat at `10.8–11.4 / 16` (`r90 = 8`) across eras and `ρ(Whh)` dropped cleanly `3.88 → 1.35` under Phase 0d `NNWeightDecay`; `030` T-102 already proved `32r` worse.
+- **NEVER prune:** `DIST_TO_BOUNDARY`, `BOUNDARY_CLOSURE_RATE`, `INWARD_BODY_X/Y/Z` (`17.83%` `‖Δu‖²`, `#3` ablation rare-event wall trigger), `035` `energy_score` (steady-throttle magnitude axis; `control_effort` charges slew `Δu_th²` only), `037` 20 Hz + servo v2, `041` P2-8 input scaling, or honest physics (`I_yy`, `Cl_p`, `smix ±100`, 25 Hz PT1, `25±6 ms` latency).
+
+**Gate:** Do NOT interrupt `045-t3`; gate `046` Layout v5 pruning on the zero-bake `--zero-input` ablation (`T112e`) run on the pinned `045-t3` flight candidate (`53 → 38..40` M1 inputs / `74 → ~61` M2 inputs).
+
+### [045 US10 / simplification audit, filed 2026-12-04 · control architecture · post-045 A/B] Phase 0d `MANUAL` vs `ACRO + rc_expo=65` Sim A/B
+
+**Hypothesis:** Under `045-t2`'s bang-bang objective, INAV's 2 kHz ACRO P/D was suppressed (`aP < 0.05` on `95.6%` of ticks); under Phase 0d (`045-t3 g341`), ACRO P/D is genuinely active (`aP_pitch` active on `53.9%`, `aP_roll` med `0.751` / active `86.7%`). Run **one cheap 200-gen sim A/B** post-`045` under full `045` gusts, CG (`±7% MAC`), trim (`±1.15°`), and `25±6 ms` latency to test whether Phase 0d's calm objective removes the need for INAV's 2 kHz ACRO inner loop.
+
+**Phase-margin caveat & decision rule:** Article 1's 20 Hz outer loop carries `~86–95 ms` lag (`81°–97°` phase lag at `2.5–3 Hz`, `162°` at `5 Hz`), leaving negative phase margin for MANUAL to damp real gusts or airframe shifts at `2–5 Hz`. **Keep ACRO + `rc_expo=65` unless MANUAL matches BOTH tracking and `2–5 Hz` gust rejection** (if it does, dropping ACRO eliminates `rc_expo`, `inav_fw_rate.h` sim mirror, and FC rate-gain coupling before locking `046`).
+
+### [045 US10 / t2-m1 postmortem, filed 2026-12-03 · training / selection] Micro-Segment Lexicase Scoring
+
+**Motivation:** Today's lexicase selection collapses each ~30 s scenario flight into a single scalar tracking score, relying on a game-style 5× streak multiplier (with a 76-point 1-tick hard reset cliff) to force sustained whole-flight tracking rather than single-burst peaking ([`t2-m1-postmortem.md`](045-m2-tracking/t2-m1-postmortem.md)). Splitting each flight into **3–5 s or regime-tagged micro-segments** (e.g., entry/acquisition, straight/level, steady turn, Split-S reversal, gust recovery) and presenting each micro-segment as its own lexicase case applies direct per-segment selection pressure across the entire flight without artificial streak multipliers or 1-tick guillotines.
+
+**Design caveats to resolve before adopting:**
+- **Temporal credit assignment / exit-to-entry coupling:** Adjacent segments are physically coupled — a policy can sacrifice exit airspeed, altitude, or attitude at the end of segment $k$ to pad segment $k$'s score while sabotaging segment $k+1$. Lexicase across all segments penalizes chronic bleed-over, but may still need overlapping windows, terminal-state continuity terms, or crash propagation so early segments cannot free-ride on later failure.
+- **`EvalResultsLite` & cache/selection sizing:** Splitting 294 scenarios into 6–10 segments expands the per-genome case vector from 294 to ~1,800–3,000 floats (~36–60 MB/gen at `pop = 5,000` for score + tie-break arrays). Keep `EvalResultsLite` compact, check worker→parent serialization overhead, and watch lexicase case-sampling / cache-locality cost so the `T111b` 2.1× training speedup is preserved.
+
+**Trigger:** Revisit after `045-t3` tests the simpler flat-top flight tube + leaky duration bonus + expo/effort cleanup on whole-scenario scores; promote if leaky duration still leaves uneven regime coverage or streak-gaming artifacts.
+
+### [045 US9 / L9, filed 2026-11-30 · INAV fork · REVERTED / DEFERRED] INAV STM32F7 IWDG flight-controller watchdog (R-4)
+
+Reverted from `~/inav` (`autoc` branch) after safety review uncovered concrete false-reboot hazards:
+- Legitimate long-blocking paths (`flash_erase`, `serialPassthrough`, `esc4way`, `dump all`) can starve a short IWDG timeout and trigger spurious resets;
+- A bad `HAL_IWDG_Init` / init timeout risks a boot-loop;
+- A false mid-air IWDG reset causes an immediate mid-air disarm and triggers airborne gyro recalibration on reboot, which is far worse than the rare unmitigated FC hang;
+- Upstream INAV 8, 9, and 10 intentionally omit IWDG for these reasons.
+
+Watchdog protection lives on the companion Xiao (L6, 1 s control-loop stall reset + L2 armed-reboot latch) only. `MSP2_AUTOC_STATE` / flight log v7 bit 24 (`AUTOC_STATUS_IWDG_RESET` / `kStatusIwdgReset`) remains reserved as `0`.
+
+### [045 US9 / platform, filed 2026-11-30 · INAV fork · AFTER Article 2 flight] Replatform `~/inav` fork from INAV 8.0 to INAV 10
+
+Trigger: **after stable Article 2 flight is proven** on the current INAV 8.0 base. Because our entire custom delta in `~/inav` (`autoc` branch) is intentionally kept to **3 tiny, isolated files** — (1) F-01 deterministic semantic `status_flags` + v2 trailer in `src/main/fc/fc_msp.c`, (2) L8 simplified 1-file non-MSP UART skip in `src/main/msp/msp_serial.c` (zero `PG_SERIAL_CONFIG`/CLI/EEPROM changes; aligns with INAV 9 removing `reboot_character`), and (3) C1 comment-only preservation note in `src/main/rx/msp_override.c` — rebasing onto upstream INAV 10 is clean and low-risk once both airframes have a proven flight baseline.
+
+### [045 US4 / N1, filed 2026-11-12 · operator · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-03)] Sensor-alignment variations in the simulator: FC board alignment and compass alignment
+> 🔶 **2026-11-30**: All 12 `craftImuMisalign*` / `craftGyroScale*` / `craftAccelScale/Bias*` globals are wired into CRRCSim `rawImuSample()` and the ACRO gyro feed in **045 Phase 0c (F-03)**, covering FC board/IMU misalignment. Attitude-dependent *compass* misalignment simulation stays deferred here.
+
+The re-fly's board-alignment correction (`align_board_roll/pitch` 1700 / 0 → 1736 / 7 on article 1,
+[change set](045-m2-tracking/config-changeset-art1.md) row 9) was ruled an **accuracy fix** (operator 2026-11-12): the sim already
+assumes perfectly aligned axes, so it moves flight toward what g800 trained on. But it shows the real airframe carries alignment
+error the sim never sees, and every article and every remount differs (foam-tape mounts, FR-007b):
+- **FC board misalignment**: rotates the rate loop's gyro axes (on article 1 the old setting was 3.6° off, ~6 % roll↔yaw
+  coupling inside the ACRO loop) **and** biases the attitude quaternion the policy observes (3.7° nose-up on article 1).
+- **Compass misalignment**: a tilt between the compass and the FC (research R19: up to ~15–18° of heading- and attitude-dependent
+  error for a 10° mismatch); N1 also saw a −8.6 to −18.8° pre-engage heading offset (drift-report.md), still to be attributed.
+
+Candidate: a per-scenario variation class (joint PRNG draw, like the 040 camera-mount variations) for board alignment (roll / pitch
+/ yaw, applied to both the rate-loop gyro axes and the observed attitude) and for compass alignment (heading error as a function
+of attitude), sized from the measured spread across articles and remounts. Trigger: after the re-fly measures the residuals
+(cal_verify.py, nav_heading_check.py), and before the next M1 bake. Pairs with N5 (estimator-error parity) in 045.
+
+### [045 US2, filed 2026-11-12 · xiao] The core's `nrfx_qspi_mem_busy_check` reports a spurious BUSY after reads
+
+Measured with the console `QPROF` (research R2): after any QSPI read at a new address, the precompiled SDK 15 driver call reports
+BUSY (0x11) for ~60 ms (max ~200 ms) while the flash's own status byte (custom RDSR) reads 0x00. The download read path no longer
+polls (fixed in 045). The **program / erase waits in `flash_logger.cpp` still use it**: a spurious BUSY there costs time, not data
+(it waits longer than needed). Candidate: a busy check from our own RDSR custom instruction for the write path, then measure the
+logger's flush timing in the 20 Hz loop. Trigger: any flash-write latency question in the flight loop.
+
+### [045 US2, filed 2026-11-12 · xiao, low] ArduinoBLE's 256 B HCI receive ring caps the BLE download window
+
+Download v2 loses notifications above window ~4 (window 8: heavy loss and a disconnect) because `HCICordioTransport::handleRxData`
+drops incoming HCI traffic (ACKs, completed-packet events) when its 256 B ring is full. Window 2 gives 15.6 kB/s, which is plenty
+(SC-002). A larger ring in a patched ArduinoBLE would allow bigger windows; not needed now.
+
+### [045 T056 / B10, filed 2026-11-18 · xiao, low] A xiao that reboots while the FC is armed writes an unreadable flight log
+
+The 11-13 Test B logs #5 and #7, the only two opened by a xiao that rebooted into an armed FC, fail to decode (`header slot-name table does not hash to its layout signature`): correct for the first 164 / 212 bytes, garbled for ~2–3 kB. The cut-short logs before the reset (#4, #6) decode fine. Suspect: on reboot the logger resumes from the last persisted write address (`METADATA_SAVE_INTERVAL` = one block), which lags the bytes already written, so the new file lands on programmed flash; not proven (the bytes are not a pure AND of old and new). The write / metadata path is unchanged since the 11-08 build, so it likely predates 045. Effect: only after an in-air xiao reboot; the blackbox covers that flight. Reproduce on the bench with a console `RESET` while armed, then `xiao_serial_dump.py` + `flightlog_decode.py`. Evidence: [bench-results-20261118.md](045-m2-tracking/bench-results-20261118.md).
+
+### [045 T056 B6, filed 2026-11-13 · xiao, low · ✅ ACTIVE → 045 Phase 0c (US9 / L4)] A disarm while engaged loses the span summary
+> ✅ **Active in 045 Phase 0c (2026-11-30, US9 / L4)**: `stopAutoc` ordered before `flashLoggerEndFlight` on disarm alongside neutral stop frames.
+
+On a disarm the arm-transition block in `msplink.cpp` closes the flight file (`flashLoggerEndFlight`, line 729) before
+`stopAutoc` (line 758) writes the span summary, so the write fails (`Flight log: SpanSummary write failed`, seen on both B6 runs,
+flights #9 and #10). It happens on any disarm with autoc engaged (a DROP failsafe, or a pilot disarm with RC9 high); the per-tick
+records are intact. Fix: stop autoc before closing the file on the disarm edge. Do it with the next xiao change that touches
+`stopAutoc` (ladder L4 / L2), not on its own.
+
+### [045 US4 / FR-010 (T047), filed 2026-11-12 · INAV fork, after G2] Build the reduced-role INAV
+
+The design is written ([research R8](045-m2-tracking/research.md), per-dependency table and Decision 2): during autoc, INAV is the
+rate loop + the MSP override + receiver failsafe + estimator-free gates, and the full estimator is kept only for RTH after
+disengage. The rate loop already reads no estimate; what INAV lacks is an **estimator-free altitude floor** (relative to the engage
+altitude, baro-based, its lag stated), and the state message carries no validity at all (the item below). The companion-side stall
+watchdog is now safety-ladder step L6. A fork change, so it is kept out of the re-fly's build surface. Trigger: after G2; order it
+against the fork step of the safety ladder (L8; L9 INAV IWDG deferred) so each flies on its own.
+
+### [045 US5 (T055), filed 2026-11-12 · xiao + INAV fork · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-01 + log v7)] Per-tick companion fault flags: state message v2, flight log v7 tick fields, on-board derivation
+> 🔶 **2026-11-30**: **F-01** deterministic semantic `status_flags` (`ARMED`, `FAILSAFE_ACTIVE`, `ANGLE_MODE`, `MSPRCOVERRIDE_ACTIVE`, `RX_LINK_OK`, `NAV_POS_VALID`) in `MSP2_INAV_LOCAL_STATE` and **flight log v7** (`timestamp_us` + `status_flags`) are **active in 045 Phase 0c (US9)**. Full EPH/EPV numeric fields and companion-side freeze/step derivation remain deferred here (covered offline from the blackbox via US5).
+
+Deferred (spec § Clarifications 2026-11-12): the blackbox already records the signals (navEPH / EPV, navFlags, numSat, failsafe
+phase, flight modes; accWeight through `debug_mode = VIBE`), so US5 is met from the blackbox (B1 + the offline flags, T051–T054),
+and the change is a structural one to proven firmware. Design of record:
+[contracts/msp-autoc-state-v2.md](045-m2-tracking/contracts/msp-autoc-state-v2.md) and
+[contracts/flight-log-v7.md](045-m2-tracking/contracts/flight-log-v7.md). A revived v2 also needs `failsafe_phase`,
+receiver-signal flags and box bits 32–63 (R16 B-5; bench A3: MSP RC OVERRIDE is bit 40 on article 1, outside the 32 bits v1
+carries). Trigger: a safety step that needs the companion to act on a fault the box bits cannot show, the reduced-role INAV
+(above), or a flight where the blackbox flags prove insufficient.
+
+## 044 deferrals (filed 2026-11-08, from the acceptance flight)
+
+### [044 close, filed 2026-11-08 · ⭐ OPEN GATE · deferred behind 045 M2 fidelity work] SC-002 pitch missed in flight — separate airframe from policy before any corrective bake
+> **Operator 2026-11-10**: not a 045 gate. The pitch result is close, and M2 fidelity work comes before fine-tuning basic control.
+11-08 g800 flight: pitch 2–3 Hz RMS 52 → **70 °/s** (+35 %, line ≤ 51), 3–5 Hz −11 % (needed −15 %); SC-005 load level (1.90 vs
+< 1.88). The same flight's airframe FRF differs from 10-18 with the same streamer, no wind and no configuration change: pitch `Cm_q`
+−3.5 → −1.1 (ζ 0.55 → 0.38, |H| peak 1.61 → 2.21 at 2.9 Hz) and roll corner 5.05 → 2.97 Hz. Operator suspects **oxidized wing-retention
+bands** (a compliant wing mount). Cheapest discriminator: **fresh bands, re-fly g800 as-is, MANUAL pitch/roll doublets in the same
+sortie, rerun `airframe_id.py` + `flight_gates.py`** ([flight-analysis-20261108.md](044-m1-craft-history/flight-analysis-20261108.md)).
+If the airframe returns to the 10-18 fit and pitch 2–3 Hz drops, the miss was the airframe; if not, it is the policy (gate_estimate
+already showed g800 no better than g752 at 2–3 Hz in sim) and a pitch-side change is the next M1 lever. 045 may fly first (operator).
+**Update 2026-11-09**: span 1 of 11-08 was flown on a faulted nav estimate (item below). Without it, SC-005 passes (1.79 g) and pitch
+3–5 Hz passes mean-removed (−15.4 %), but **pitch 2–3 Hz is still +36 %** (spans 2–4 each 70–76 °/s) — this gate is unchanged
+([flight-analysis § 7](044-m1-craft-history/flight-analysis-20261108.md#7-the-gates-without-span-1)). Re-fly with `flight_gates.py --drop`
+for any span whose nav estimate faulted.
+
+### [044 flight analysis, filed 2026-11-09 · ✅ PROMOTED 2026-11-09 → 045 PRE-TASK N2/N3] Nav-estimator integrity — the 11-08 span 1 was flown on a faulted estimate and nothing noticed
+> ✅ **Promoted 2026-11-09** into the [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) (N1 measure, N2 GPS/sensor hygiene incl. `gps_dyn_model` AIR_4G, N3 detection, N4 xiao-owned span-local inertial frame, N5 sim parity). That section governs; the text below is the filing record.
+11-08 span 1: GPS (GPS constellation only, 5–7 sats, HDOP 2.5–3.5) fell to 5 < `gps_min_sats = 6` in a climb/reversal; INAV's horizontal
+estimate coasted on the accelerometer (north velocity wrong by ~25 m/s), went invalid at `inav_max_eph_epv` and froze for 2.3 s
+(`inav_allow_dead_reckoning = OFF`), then **reset 105 m** to GPS; near the end of the span the altitude estimate **hard-reset 26 m** (and
+31 m back after disengage) through the GPS↔baro fade. The policy flew ~4.7 of 17 s on it
+([flight-analysis § 6](044-m1-craft-history/flight-analysis-20261108.md#6-span-1-was-flown-on-a-faulted-nav-estimate-added-2026-11-09)).
+10-18 flight 1 span 1 shows the same vertical family (−82 / +101 / −52 m steps). Three parts:
+1. **GPS quality** — enable Galileo (± GLONASS) on the u-blox; GPS-only leaves 5–7 sats and one dropout below `gps_min_sats` per
+   aggressive manoeuvre. Joined with the 043 item's `GPS_ONLY` decision (§ 043 close · flights owed): `GPS_ONLY` removes the
+   GPS↔baro fade that produced both Z resets, but only with enough satellites for a usable GPS vertical (EPV was 6–8 m). ⚠️ Changes the
+   estimator, so it is a config-of-record change; weigh it against the SC-002 re-fly, which wants g800 "as-is".
+2. **Make the fault visible to the xiao** — `MSP2_AUTOC_STATE` carries no estimator validity; `state_valid` only means the fetch
+   succeeded. Add EPH / EPV and the XY / Z valid bits (INAV fork + `msp_autoc_state_t` + flight log), then disengage (new
+   `DisengageReason`) or at least log the tick when either goes invalid or the estimate steps. The NN-pathology item (after M2) is the
+   policy's *robustness*; this is *detection*, and belongs now.
+3. **Analysis** — have `flight_gates.py` / `bench_join.py` flag spans with nav steps or frozen velocity (the check is ~10 lines on the
+   tick CSV) instead of finding them by eye; `--drop` exists for excluding them.
+
+### [operator 2026-11-08 · field workflow · ✅ PROMOTED 2026-11-10 → 045 FRONT TASK F2] BLE flight-log downloader — resume a partial download, and find out why it is so slow
+> ✅ **Promoted 2026-11-10** to [045 FRONT TASK F2](045-m2-tracking/README.md#-front-task-f2--ble-flight-log-downloader-filed-2026-11-08-promoted-2026-11-10). That section governs; the text below is the filing record.
+Field download of a 300 kB xiao flight log took **~10 minutes** (~0.5 kB/s). BLE 4.2/5 with a sane MTU and connection interval should
+move that in seconds, so something is fundamentally wrong in the transport, not just slow. (1) **Resume**: continue from the last
+acknowledged offset after a drop instead of restarting. (2) **Harden / speed up the transport**: measure first — negotiated ATT MTU,
+connection interval, notifications vs read-per-chunk, write-with-response round trips, QSPI read size, any per-chunk delay or
+flush — then fix the dominant cost. Applies to `xiao/web/flight_logger.html` and the xiao BLE service.
+
+### [044 flight analysis, filed 2026-11-08 · small · ✅ LOGGING DONE (045 log v7) · 🔶 PARITY FOLLOW-UP OPEN (~24–25 ms vs 10 ms sim)] Log the INAV sample time on every tick — measure the real command transport delay
+> ✅ **Logging DONE (2026-11-30 → 045 Phase 0c, US9 / T108)**: `inav_timestamp_us` (`autoc_state.timestamp_us`) landed in flight log v7 alongside semantic `status_flags` (decoded in `tools/renderer.cc`, `flight_logger.html`, `flightlog_decode.py`; verified clean 341/341 ticks in `eval-results/bench-20261201/`).
+> 🔶 **Latency settled (2026-12-01, `eval-results/bench-20261201/`) — follow-up parity item OPEN (future bake only, NOT mid-current-bake):** Powered bench cross-correlation using v7 `inav_timestamp_us` settled the real closed-loop MSP command delay at **`24.3 ± 6.1 ms`** (`Roll 23.5–25.0 ms`, `Pitch 23.0–25.6 ms`, `Thr 25.1–25.5 ms`) vs CRRCSim's `10 ms` (`COMPUTE_LATENCY_MSEC_DEFAULT`), with **`10 ms` `TASK_SERIAL` (100 Hz) quantization** on the INAV side. Follow-up parity options for a future bake (do **not** change mid-current 045 M1 bake): either raise INAV's `TASK_SERIAL` loop rate or match CRRCSim's command delay/quantization to the measured `~24–25 ms` hardware reality.
+`bench_join.py` finds the xiao PWM → FC `rcCommand` correlation peaking with the xiao clock shifted +60–70 ms (bench and flight), but
+the clock map cannot resolve it: the tick timestamp is taken after the fetch and the `INAV_CLOCK` anchors carry the last fetch's INAV
+time (up to a tick stale), so the map is biased by up to 50 ms. The sim models 10 ms (`COMPUTE_LATENCY_MSEC_DEFAULT`). Add
+`autoc_state.timestamp_us` (or its ms) to the v6 tick record, re-join, and settle whether the aircraft carries tens of ms the sim does
+not — at 2.5 Hz every 10 ms is 9° of phase, in the band SC-002 missed.
+
+---
+
+## Infrastructure
+
+### [filed 2026-11-11 · 💸 COST, low priority] Thin the `autoc-m1` archive — 302 GB of `retain=keep`, ~255 GB recoverable
+Survey 2026-11-11: 17 runs, 313 GB. Ten fully `keep` runs (035-t6, 037-t10, 07-06 = 038/039/040 source, 041-t7, 043-t2…t6,
+044-t1) hold 302 GB; seven small 044 smoke / attribution runs (7 GB) are `expire` and age out on their own. Storage ≈ $7/month, small
+next to egress (the 045 F1 cache comes first). Old runs are pre-schema-6 and unreadable by current tools without an old build;
+their knowledge lives in each feature's outcome / MANIFEST / artifact extracts. **Policy when picked up** (Constitution VIII):
+keep 044-t1 whole (current baseline + M2 source). For every other run, keep gen 1, the flown gen(s), the final gen and every gen
+a doc cites, and retag the rest `retain=expire` (the 30-day lifecycle is the undo window). Retag one run at a time with a
+readback. 043-t4 (stalled at 413, never flown, 20.5 GB) may go whole if its MANIFEST suffices. ⚠️ `autoc-generator` cannot read
+the bucket lifecycle (`s3:GetLifecycleConfiguration` denied): confirm the rule from an account that can, before relying on it.
+
+### [filed 2026-10-25 · 💸 COST · ✅ PROMOTED → 045 FRONT TASK] Write-through dmp cache — reporters re-download every dmp 2–7× from S3
+
+Oct 2026 egress = 378 GB / $25.04 of a $32.33 bill. S3 access logs attribute it to `generate_pngs.sh` on the training box:
+each report pass fetches the same dmp separately (150 GB unique → 422 GB transferred). Fix: write-through + read-through
+local cache in `s3PutDmpBlob` / `s3GetDmpBlob`. S3 stays the immediate archive for other hosts; the training box's
+reporters read local. Full design + acceptance:
+[045 README § FRONT TASK](045-m2-tracking/README.md#-front-task--write-through-dmp-cache-on-the-training-box-filed-2026-10-25).
+Supersedes the 2026-07-06 *Trainer-populated (write-through) analytics cache* entry further down (same re-fetch tax,
+narrower fix: the trainer appending run-summary rows only). Caching at the blob level covers every report pass, not just run-summary.
+
+---
+
+## 043 deferrals (filed 2026-10-13, at the t5 checkpoint — [checkpoint-20261013.md](043-acro-dual-loop/checkpoint-20261013.md); 043 continues)
+
+> **Routing (operator 2026-10-13)**: 043 is **not closed** — its intent (smoother control) is unmet, so sim pitch fidelity
+> continues inside 043 as **Phase 10e** (measure `I_yy`, fit the short period, honest latency, t6, a flight that shows the
+> cycle reduced = the exit). **044 M2 tracking** follows that exit and inherits the plant (today 6.9 Hz / ζ 0.81 in pitch where
+> the aircraft is ~3 Hz / ζ 0.2–0.3). The flight baseline of record is 043-t5 gen 488 (`1731d937e3af9c1c`).
+
+> **Update (operator 2026-10-16)**: t6 runs on the honest pitch plant and its elites out-track and out-smooth the flown gen 488 on
+> it. **043 wraps on one flight of a t6 genome this week, good or bad** (tasks Phase 10f). The next feature, decided at the wrap:
+> **044 M2**, or the **intermediate feedback feature** below (T121).
+
+### [043 wrap plan · ✅ PROMOTED 2026-10-18 → 044 R1/R2] Craft-sensor history in the input vector (T121)
+Evidence: [policy-temporal-view.md](043-acro-dual-loop/policy-temporal-view.md) §§ 4–8. The input vector carries history of the
+*target* only; no craft sensor has history. The short-period state is observable today (pitch rate + accel z now + the remembered
+command: R² 0.76 in flight), but the rate *derivative* — the damping term — is mostly not: memory holds ≤ 0.11 of it, the body-frame
+bearing history 0.18 (linear) for the current elite. Proposal B: **gyro p, q, r and accel z at 50 and 100 ms** (+8 slots, +256
+weights; the shared craft block carries it into M2). Aliasing is not a constraint for those channels (≤ 1.6 % folded on 50 ms
+differences, both 10-11 flights); accel x/y alias 17–35 % and get no history. Identified-plant prediction: 10–15 % less 1.5–4 Hz
+pitch rate at equal tracking and 25–70 % calmer commands; in a bake, the smooth regime sooner and a lower dither floor rather than a
+big RMS drop. **Falsifier**: a smoke that is not faster than t6 to t6's gen-370 smoothness. Companion item for the same build: the FC
+sensor filter delays at the FDM sub-step (`sensor_lpf.h` option a: gyro ~6.4 ms, accel ~21 ms). Wire-format change → FR-057
+extraction first, xiao `NNInputs` in lockstep, flight-log version bump. The operator's caveat stands: the hidden layer *can* compute
+this already — the feature tests whether making it explicit changes what evolution finds.
+
+### [043 t6 finding, filed 2026-10-16 · ⚠️ CORRECTNESS · ✅ PROMOTED 2026-10-18 → 044 R6] The per-class scenario PRNG streams are shifted copies of one sequence — variation classes are not independent
+Found while reproducing the wind draws: `ScenarioRootPRNG` and `ClassPRNG` are both Park–Miller with **output = new state**, and
+`deriveClassSubSeeds` seeds each `ClassPRNG` with a root output. So a class stream simply continues the root sequence: the wind class's
+draws are, in order, the rabbit, entry, craft and camera **sub-seeds** (verified on t6 scenario 0: wind-class `next()` = the rabbit
+sub-seed; uSpeed·2³¹ = the entry sub-seed; uTurb·2³¹ = the craft sub-seed; uGust·2³¹ = the camera sub-seed), and every class's k-th
+draw is the next class's (k−1)-th. Consequences: the entry pose's first gaussian pair is built from the same two numbers as the wind
+turbulence and gust draws; the craft class's first draw equals the gust draw; etc. — the 294 scenarios' variation combinations lie on a
+lower-dimensional set than intended, contrary to the header's "independent stream per variation class". Determinism is unaffected.
+Present since the 033 §2.A PRNG chain. **Fix**: pass each sub-seed through a mixing hash (splitmix32 / murmur3 finalizer) before seeding
+`ClassPRNG`, or use a different generator for the class streams; add a unit test that no class stream contains another class's
+sub-seed in its first N draws. Changes every scenario's draws ⇒ new eval baselines and no cross-version replay (expected per the
+replay-scope rule), so land it with the next format break or feature start (T121 build or 044), not mid-run.
+
+### [043 t6, filed 2026-10-16 · small · ✅ PROMOTED 2026-10-18 → 044 R6] Log the wind-envelope draws in the startup scenario table
+The table logs entry pose, airspeed %, the wind **direction** draw and the craft/camera/IMU draws, but not the wind **speed /
+turbulence / gust-length / thermal** draws (they are drawn in the worker from `WindVariationConfig`, RPC-only). autoc can compute them
+from the scenario seeds with the same pure functions (`deriveClassSubSeeds` → `ClassPRNG(wind)` → skip one → `drawWindVariation`)
+and print the full-strength values as four more columns. Until then: `specs/043-acro-dual-loop/wind_draws.cc`.
+
+### [044 implementation, filed 2026-10-19 · 🔶 PARTLY ACTIVE → 045 Phase 0c (F-03 + F-10)] Sim sensor-path gaps found while wiring the FC filters; accel x/y history trigger; roll step-gain coupling
+> 🔶 **2026-11-30**: The first two bullets are **active in 045 Phase 0c (US8, T100)** — **F-03** wires all 12 IMU imperfection globals into `rawImuSample()` and the ACRO gyro feed, and **F-10** feeds the 25 Hz PT1-filtered gyro upstream of P/I/D in `Cntrl_InavFwRate`. Accel x/y history trigger and roll step-gain check remain deferred here.
+- **043 US5 IMU-imperfection axes are drawn but never applied.** `craftImuMisalign*`, `craftGyroScale*`, `craftAccelScale*`,
+  `craftAccelBias*` reach `Global::` per scenario and nothing reads them (043 T015 deferred the "sensed copy" to a later phase). The
+  044 `FcSensorFilterChain` (inputdev, per sub-step) is now the natural place: apply misalign/scale/bias to the raw IMU sample before
+  filtering, so the policy and (if desired) the rate loop see the same sensed IMU. Until then the scenario table's IMU columns describe
+  draws with no effect.
+- **The sim's INAV rate loop reads the raw FDM rate**; the aircraft's loop reads the 25 Hz-filtered gyro (~6 ms). 044 FR-008 scoped the
+  POLICY's signals. If the loop's phase ever matters, feed `Cntrl_InavFwRate` from the same chain.
+- **Accel x / y history** — not given history in 044 (they alias heavily in flight and predicted nothing, README). Revisit trigger: an
+  ablation or attribution showing the policy leans on accel_x/y now values, or the M2 phase needing longitudinal energy cues.
+- **Roll step gain under the class** — `Cl_da/|Cl_p|` is held exactly, but the full-FDM step gain rises 13–20 % at the class centre
+  (lateral–directional coupling, `honesty.md` rung 1). It moves toward the aircraft (~1330 deg/s per unit at 14 m/s, 2026-09-07); check
+  against the 044 flight's roll FRF before any re-tune. The closed-loop roll FRF also lags the flight by ~35–50° at 3 Hz, largely the
+  logging point (sim 20 Hz command vs FC 240 Hz `axisRate`) — log the sim setpoint after the latency if this needs to be closed.
+
+### [044 T013/T014, filed 2026-10-19] Training throughput — worker idle in the per-job round trip; the per-tick payload
+`specs/044-m1-craft-history/profile.md`. After the async dmp upload (adopted in 044, −25 % generation time on the smoke) the workers
+are busy ~16.4 of 20 cores; the rest is the request/response per job — each worker waits while its parent RPC thread deserializes
+~520 B/tick of `EvalTick` records and runs `computeScenarioScores` (~9 % of a core per thread). Fixes, in order of size: pipeline the
+next job before handling the result; score worker-side and return only scenario scores + the elite's ticks (`EvalResultsLite`, the
+older "fitness to worker" item). Check bitwise on the tier-0 replay and the per-gen fitness diff. Also: the 043 t2 → t3 "+47 % per
+tick" is most likely population flight length (crash penalty), not tick cost — confirm on the 044 bake's `#GenTiming
+meanTicksPerSim`.
+
+### [043 wrap, filed 2026-10-18] Servo bench step (T046), `servo_pwm_rate` above 50 Hz (T048/T050), and the per-tick cost of the INAV loop
+The 10-18 airframe ID absorbs servo lag into a fitted 25–40 ms delay; a bench step (T046) would separate it. The 50 Hz servo update
+is up to 20 ms of actuator delay; if the DSM-44 accepts a faster rate it is worth ~9° at 2.5 Hz — model it in the sim first (T049).
+
+### [043 wrap plan · Phase 10e leftovers, filed 2026-10-16] Article-2 inertia and flights, the clean `I_xx` repeat, per-cell step sweep, doublets and the `Cm_a`/`Cm_q` fit (T114 / T116 / T093 / T095 / T096 / T047a)
+`I_yy` = 0.0094 kg·m² is measured on article 1; `I_xx` 0.0069 is provisional (re-hang with the dowel at CG station 8"). Article 2 is
+not built: its bifilar numbers, its flights with gen 488 (does the cycle's frequency follow the airframe?) and the FR-056 review at
+n = 2 wait for it. The step test was run at the nominal cell only; a speed sweep checks f rising with V. Doublets before and after a
+streamer cut (bare vs streamer-on ζ) and the formal fit are optional in the 043 flight; the FRF already places the plant to 2.5 Hz.
+
+### [043 close · t6+ content · 🔶 ENTRY DITHER ACTIVE → 045 Phase 0c (US8)] Entry dither, heading decoupling, per-scenario path library, six random courses (T085 / T086 / T089 / T101)
+> 🔶 **2026-11-30**: Modest **entry position dither** (`EntryPositionRadiusSigma`, `EntryPositionAltSigma`) + **F-05** NED sign fixes + **F-07** arena-derived `ENTRY_SAFE_ALT` clamps are **active in 045 Phase 0c (US8, T100–T101)**. Heading decoupling, per-scenario path library, and six random courses stay deferred here.
+Hand-off attitude is not a variation class: the first second of every flown span is out of distribution by construction
+(flight-analysis-20261011b § 5 — hold the hand-off attitude for a full second *after* the switch, procedurally, until then).
+Plumbing for position dither exists end to end and is untested; heading is capped by the 45° pitch cone. Six shorter random
+courses once cold-start eval shows 2/6 is not enough (t5 tier2-random is 144/144, so not urgent).
+
+### [043 close · ⛔ only after the plant is honest] Command-side smoothness measures (T103 / T104) and the relay-amplitude flight (T115)
+The t5 lesson (MANIFEST-t5 § 7a, first-principles § 11): any measure goes **as a tie-break inside the tracking case**, never
+standalone (t4 stalled on a standalone case; 015's pegged-command exploit cannot win a tie-break because a pegged command does
+not track), and no smoothness measure can see the pitch cycle until the sim exhibits it. A lower pitch-rate cap mirrored on
+both sides is the cheap flight test of the relay hypothesis once Phase 10e's latency sweep says the mechanism is a relay.
+
+### [043 close · flights owed] Windy-day flight on gen 488; `inav_default_alt_sensor = GPS_ONLY` decision (✅ → 045 N2); `flash_erase` before every session
+> The `GPS_ONLY` + Galileo decision is **promoted 2026-11-09 → [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N2**. The windy-day flight and `flash_erase` stay here.
+Two calm days (1.8–2.9 m/s) showed no downwind bias; the envelope-trained genome has not been tested in the wind it was
+trained for. `GPS_ONLY` was recommended 10-04, set in the post-10-11 capture, and **reverted to `GPS` for the 043 exit flight** (2026-10-17)
+so that flight compares like with like against g488 — decide it after the wrap, with Galileo enabled and a same-day A/B; the baro remains the heaviest `pos_d` contributor
+(engaged residual RMS 3.0–3.7 m vs 0.3–1.3 manual). Two flights were nearly lost to an unerased flash / unsaved rate change.
+**2026-11-09**: still `GPS` on 11-08, and the GPS↔baro fade hard-reset the altitude twice (−26 / +31 m) in and just after span 1, while
+GPS-only satellites (5–7) also cost a 2.3 s horizontal outage → now part of the 044 **nav-estimator integrity** item (⛔ before the next
+flight).
+
+### [043 close · spec debt] Observability audit (SC-008 / SC-013, T079 / T080), FR-056 craft-realism review at n = 2 (T047a), INAV phase-delay parameters (T048–T050), roll dead-band (T051c)
+The variation-inventory was never completed to "observable / absorbed / observable-only-at-limits" per axis. The FR-056 review
+is best done on article 2 (T114). The INAV filter/phase candidates dropped in priority: the FRF shows plant phase matching to
+2.5 Hz. Roll full-stick FF = 581 against the ±500 budget clips the top 14 % of stick; decide before the next retune.
+
+### [043 close · hardware] Prop balance (T097 / T098; ✅ → 045 N2) and pitot (T099)
+> Prop balance / Z-vibration source **promoted 2026-11-09 → [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N2**: Z vibration pins INAV's accWeight at its 0.30 floor in every 11-08 span. Pitot stays here.
+Vibration is **excluded** as the Z-estimator cause after five flights (`accClipCount` 0, `navEPV` 541 cm clean with `accVib` at
+its all-time high); balance the prop for its own sake, not as an experiment. Pitot: the policy still flies on groundspeed.
+
+## 043 deferrals (filed 2026-09-13, from the t3 flight)
+
+### [043 t3 flight, filed 2026-09-13 · ⏳ TRIGGER: after solid M2 results] NN pathology handling — the policy is tuned for close tracking, not for when things go wrong
+
+Operator 2026-09-13: *"we've so finely tuned for close tracking, things like loss of signal result in idle
+throttle, or other out of bounds."* Off-nominal handling is a **distinct capability** from tracking, and
+nothing in the current objective asks for it. Every pathology below is already **measured**, not hypothetical:
+
+| pathology | what the policy does | evidence |
+|---|---|---|
+| far / cold-start entry | **throttle rails at idle**, glides into the floor, never enters the cone | t3 eval: **100.0%** of crashed ticks at `out_th` < −0.9 (BACKLOG § patrol/intercept → UPDATE 2026-09-11) |
+| static / OOD airspeed | **pitch rails nose-down** for the whole engagement | t2 bench T069: 93% of max |
+| estimator fault | handed a **36 m and an 87 m `pos_d` step in one tick**; boundary input rails; **pilot rescue** | 09-13 span 2 (flight-analysis-20260913 §3) |
+| vertical estimator divergence | altitude estimate drifts up to 93 m from baro while engaged | 09-13 ADDENDUM A4 — all three ACRO flights |
+| loss of signal (M2 camera) | idle-throttle / out-of-bounds | operator observation |
+
+🔗 **2026-11-09**: *detecting* estimator faults (and not flying on them) is promoted to [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N3/N4. The policy's *robustness* to them stays here.
+
+⭐ **Why after M2, not now** (operator): these are robustness properties of a policy that must first be
+*good*. Consistent with [project_sensor_modality_vs_fault](../../.claude/projects/-home-gmcnutt-autoc/memory/project_sensor_modality_vs_fault.md) — fault-robustness is a later-era problem than extracting information from nominal sensing.
+
+Candidate approaches — **options, not decisions**:
+1. **Input plausibility gating** — reject physically impossible steps (a 36 m / 22.7 m/s single-tick `pos_d`
+   jump is not flight) before they reach the network.
+2. **Train with injected faults** — estimator resets, dropouts, stale inputs, as a variation class.
+3. **Supervisory fallback** — detect the pathology and hand control back to INAV (ANGLE / RTH) rather
+   than expecting the policy to recover. Pairs with § "Failsafe Refinement and Bench Verification".
+4. **Objective terms** — the t3 crash price shows a priced constraint moves behaviour exactly as intended;
+   an off-nominal recovery case could be priced the same way.
+
+⚠️ **Candidate for EARLIER promotion — flagged, not decided**: item 1 for the *estimator* pathology. Unlike
+the others it has already produced a **pilot rescue**, and gating an obviously non-physical input step is
+cheap and does not require retraining. The operator may want it before M2 on safety grounds even if the
+rest waits.
+
+### [043 t3 flight, filed 2026-09-13 · ⭐ early-days hardware] Pitot tube — give the policy true airspeed
+
+Operator 2026-09-13: *"at some point a pitot tube is prob something for early days indeed."*
+
+⭐ **Direct relevance to the wind defect.** The `AIRSPEED` NN input is **groundspeed on both sides** —
+`msplink.cpp:1144` `setRelVel(velocity.norm())` and `inputdev_autoc.cpp:897` `v = velocity_vector.norm()`
+("ground speed magnitude"). In wind, groundspeed ≠ airspeed, so the policy **cannot distinguish wind from
+its own motion**. The ~25 m one-sided downwind tracking bias on 09-13 (flight-analysis-20260913 §2) is what
+that costs. A pitot gives:
+- a **true-airspeed** input the sim can already produce (the FDM has TAS);
+- a much better **INAV wind estimate** — today's is heavily filtered and understates gust peaks
+  (ADDENDUM A3);
+- stall-margin awareness, relevant to the stall cycle in `actuator-pin.md` §8/§9.
+
+⚠️ **Cost**: hardware + INAV config + an MSP field + a changed NN input semantic ⇒ `kNNHistoryLayoutVersion`
+bump and a retrain. ⭐ Overlaps the static-port re-site (flight-analysis-20260913 §6 #5) — a pitot-static
+head could solve both, and the static port is chronically eating ~4.5 m RMS of altitude in flight.
+
+---
+
+## 043 deferrals (filed 2026-09-04, from the t2 post-bake eval)
+
+### [operator 2026-09-07 · LOW COST, needs open ground · ✅ PROMOTED 2026-11-09 → 045 N2] Compass calibration is under-covered on one axis
+> ✅ **Promoted 2026-11-09 → [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N2.** 11-08: attitude/heading error ±10–25° in manoeuvres, during which INAV's AHRS runs on gyro + mag.
+
+**Measured, not suspected.** A magnetometer sees the *same field magnitude in every direction*, so a good
+calibration lands the three per-axis gains close together. The 2026-09-07 attempt made that worse:
+
+| | maggain (x, y, z) | spread |
+|---|---|---:|
+| before (in the config of record) | 1409, 1347, 1370 | **4.5%** |
+| 2026-09-07 attempt | 1344, **1179**, 1388 | **16.0%** |
+
+`magzero_x` also moved 158 counts. ⇒ Under-covered rotation on the Y axis, not a better fit. **Reverted
+2026-09-07**; the config of record keeps the 4.5%-spread values.
+
+⛔ **Why it matters here**: `mag_hardware = QMC5883` is active with `inav_auto_mag_decl = ON`, so the
+compass sets the AHRS heading → the **quaternion** → and `quat_w/x/y/z` are **4 of the NN's 45 inputs**. A
+mis-scaled axis produces heading error that varies with attitude, which lands directly in the policy's
+input vector. ⚠️ Second path: heading also feeds the nav estimator — the one that diverged **85 m** from
+baro and force-reset three times on the 2026-09-05 flight.
+
+**To do it properly** (operator: needs a long cable and outdoors): full continuous tumble through every
+orientation on all three axes, well away from the battery, ESC leads and any steel. ⭐ **Then check the
+gains land within ~5% of each other.** If Y stays low after thorough coverage, that is a real soft-iron
+effect from something in the airframe rather than a procedure problem — which is worth knowing either way,
+and would be a finding rather than a retry.
+
+ⓘ Contrast with the accel, done the same day: that one **succeeded** —
+`ins_gravity_cmss 1014.233 → 980.104`, +0.04% from true g, best on record. The difference was six-position
+placement, and it is why `acczero_z` moved −150 → −68 while the gains barely changed.
+
+
+### [043 t2 eval, filed 2026-09-04 · ✅ PROMOTED 2026-09-07 INTO THE 043 RUN — see tasks.md T084] The streak multiplier outbids the crash cost, so M1 buys tracking with altitude
+
+⭐ **NO LONGER DEFERRED.** Operator 2026-09-07: *"what about the lack of care of crashing given the rest
+track? that should be part of this run, not a separate feature."* Applied to `autoc.ini` as T084 — see
+that task for the settings and the gotcha that `EnableHullCrashPenalty` gates the OOB branch too. The
+analysis below stands as the derivation.
+
+**Measured on the finished 043-t2 bake (gen 800).** Crash rate ran 4–7% against 041-t7's 0.7%, and it is
+**100% `egFloor` / `egRadius` — `hullStrike=0` for all 800 generations**. The aircraft is descending
+through the 25 m AGL arena deck, not hitting ground.
+
+⛔ **M1 charges NOTHING for that.** `EnableHullCrashPenalty = 0` and `OobCrashPenaltyWeight = 0.0`
+(`autoc.ini`; the comment says "M1 keeps score-stop"), so `applyCrashPenalty()` returns on its first line
+for every M1 genome. The entire cost of an arena egress is the points forgone from the bust tick to the
+end of that scenario.
+
+⭐ **And the streak rule makes the trade actively favour pressing on.** `FitStreakMultiplierMax = 5.0`
+ramped over `FitStreakRampSec = 5.0` s, with the counter reset to **0** on a cliff the instant
+`stepPoints < 0.5` (`fitness_computer.cc:64-71`) — no decay. Breaking a streak costs the whole 5 s climb
+back from 1× to 5×; busting the floor costs only the scenario tail. **Late in a scenario a floor bust is
+cheaper than backing off.**
+
+Why now and not before: ACRO lets the policy *hold* a commanded descent (zero pitch rate ≠ return to
+level), and the energy objective rewards spending altitude for airspeed. Altitude became a cheap,
+precisely-spendable resource with nothing pushing back.
+
+**Lever**: `OobCrashPenaltyWeight` already exists — curriculum-ramped, smooth, never clamps to 0. Turning
+it on for M1 *states the envelope constraint* rather than tuning the streak coefficient. ⛔ Per
+[feedback_clear_objectives_not_tuning], the fix is making the objective clear, NOT dialing the multiplier
+down — the multiplier is doing its job (pctInStreak 54.6% vs t7's 51.3%).
+
+⚠️ Operator framing (2026-09-04): *"now that this thing trains super good we get to the point where the
+streak overwhelms some crash — hence higher crash rate."* Confirmed structurally, not just correlationally.
+
+---
+
+### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE · 🔶 ENTRY DITHER ACTIVE → 045 Phase 0c] It is excellent on the six paths we train, and does not generalize to the patrol/intercept start
+> 🔶 **2026-11-30**: Candidate (2)'s entry-position-dither recommendation (`EntryPositionRadiusSigma` / `EntryPositionAltSigma`) is **active in 045 Phase 0c (US8, T101)** for the fresh 045 M1 800-gen baseline bake; the cold-start random acquisition probe runs at T112.
+
+**The decisive measurement**, gen-800 genome, identical config, ONLY `PathGeneratorMethod` changed:
+
+| generator | first-tick dist to rabbit | median ticks | terminal AGL (floor 25) | completed |
+|---|---:|---:|---:|---:|
+| `aeroStandard` (trained) | **0.2 m** | 418 | 54.7 m | **279/294 (94.9%)** |
+| `random` | **30.9 m** (min 25.1) | 80 | **25.4 m** | 83/294 (28.2%) |
+
+⭐ **`random` not co-locating the rabbit is INTENTIONAL — it is the real patrol → intercept case**
+(operator 2026-09-04). So this is not a harness defect; it is the generalization gap stated plainly. The
+policy starts 25–39 m behind, never enters the scoring cone, dives to close, and lands on the deck.
+
+Score comparison on random courses (same 49-scenario harness, 038-t5 genome vs 043-t2):
+
+| genome | avg score | avg strkSteps |
+|---|---:|---:|
+| 038-t5 (`autoc-038-t10-m1-random49-eval`) | 141.7 | 127.1 |
+| 038-t5 (`autoc-040-t5-m1-novel-eval`) | 155.2 | 151.5 |
+| **043-t2 gen800** | **94.3** | **95.1** |
+
+⛔ Two confounds, recorded so the number is not over-read: (1) those older evals ran a **different arena**
+— radius 80, floor **5 m AGL** — so their 0% crash rate is substantially the floor being 20 m lower, not
+better airmanship; (2) 043-t2's random scores are depressed by early termination (fewer ticks ⇒ less
+accumulated score). A clean comparator would be **per-tick score rate**, not per-scenario totals.
+
+⚠️ Operator framing: *"it is so good, but only for the paths we have, including a single patrol/intercept
+hard coded case."* History: there used to be many random courses, then two, then one seed; there was even
+a period of training on `random` alone. **Hardening candidate**: put random/patrol-intercept geometry back
+into the TRAINING mix rather than only the eval mix.
+
+---
+
+#### ⭐ UPDATE 2026-09-04 — the mechanism is OOD SATURATION, and the geometry is exonerated
+
+**Not the arena.** Pinned-seed sweep, `random`, arena the only variable — floor **25 → −25 m AGL** (80 m
+below engage) and radius 70 → 90: completion **26.2 / 26.5 / 25.5 / 26.2 / 26.5%**. Flat.
+⛔ Retracts the earlier claim in this file's sibling entries that the old 0%-crash random evals were
+"substantially the 5 m floor". They were not. (⚠️ The first attempt at this sweep was invalid twice over:
+it ran `Seed = -1` so each arena drew a DIFFERENT scenario table, and it ran against the M1 arena bug
+below. Only the pinned-seed post-fix numbers are valid.)
+
+**Not the entry move either** — it went the helpful direction: 037 had **20 m** below engage (engage 25,
+floor 5) and completed 100%; today has **30 m** (engage 55, floor 25) and completes 26%.
+
+**Not where `random` is placed** — rabbit radius med 25.0 / **max 42.0** against a 70 m cylinder, and
+rabbit AGL med 72.7 / **min 54.0** against a 25 m floor. It never even descends below engage.
+
+⭐ **It is the policy railing on an unseen initial condition.** Of 294 random scenarios, **218 die on the
+floor at 3.8 s**, mid-cylinder (radius 31 of 70) — the ones visible at the cylinder EDGE are only the 38
+long 49 s flights. Through those 3.8 s the policy commands sustained nose-down (`out_pt` median **−0.927**,
+`gyrQ` −0.141 rad/s, signs agreeing 82% — the ACRO rate loop tracks fine) and descends at **9.3 m/s** while
+the rabbit sits ABOVE it at 54–87 m AGL.
+
+| pitch command railed (\|out_pt\|>0.95) | |
+|---|---:|
+| `aeroStandard` (trained) | 2.3% |
+| `random`, survivors | 1.1% |
+| **`random`, floor-dying** | **33.5%** (33.2% on the nose-down rail) |
+
+**15× the in-distribution rail rate.** Handed a target 29 m away instead of 0.2 m, the network pegs one
+output and holds it into the ground — the same policy whose in-distribution command stream is the smoothest
+ever measured (pitch `<|Δ|>` 0.235 → 0.109). Compounds with ACRO exactly as `spec.md` § What ACRO is warns:
+zero pitch command means *keep descending*, there is no self-levelling, and training never required the
+policy to learn recovery because the rabbit was always already glued to it.
+
+#### ✅ DECISION 2026-09-04 (operator) — 043-t2 IS FLYABLE; this is next-run work
+
+The real flight puts the rabbit **right ahead** — first-tick distance 0.2 m, i.e. the `aeroStandard`
+geometry, which is the **94.9%** case. The 26% case is patrol/intercept, which this article does not fly.
+So this does **not** block the 043-t2 flight. It blocks the patrol/intercept ambition.
+
+⛔ **OPEN ROUTING QUESTION**: fix it in a 043 follow-on, or accept and move to **M2 / 044**? Inputs to that
+call — the two candidate fixes are cheap and independent:
+1. `OobCrashPenaltyWeight` > 0 (the sibling entry above) — makes the deck cost something.
+2. Put `random` / cold-start geometry back into the TRAINING mix — makes the state distribution cover it.
+⚠️ Neither is tuning: (1) states the envelope constraint, (2) fixes a coverage hole. But both need a bake,
+so the cost is a run either way.
+
+---
+
+#### ⭐ UPDATE 2026-09-11 — 043-t3 ran candidate (1) ALONE. It bought most of the gap, and the saturation MIGRATED.
+
+t3 = t2 + `OobCrashPenaltyWeight 0 → 10.0` (plus plant/aircraft alignment: latency 30→10 ms, `rc_expo`
+20→0, gyro Kalman off). ⛔ Candidate (2) was **NOT** activated — the training mix is still 6 `aeroStandard`
+paths, and `EntryPositionRadiusSigma` / `EntryPositionAltSigma` are still **0.0**, so every one of the 294
+training scenarios still starts the rabbit **glued at ~0.3 m**. Entry-geometry diversity in the regiment
+is literally one sample. This gap is untouched by t3.
+
+**Candidate (1) alone moved cold-start completion from ~28–34% to 84.7%.**
+
+| | 043-t2 | **043-t3** |
+|---|---:|---:|
+| `random` completion | 83/294 (28.2%) · 49/144 (34.0%) on the 12×12 tier | **122/144 (84.7%)** |
+| `aeroStandard` completion | 279/294 (94.9%) | **294/294 (100%)** |
+
+⭐ **The OOD pitch saturation this entry diagnosed is GONE**, measured the same way:
+
+| pitch railed (\|out_pt\|>0.95) | 043-t2 | **043-t3** |
+|---|---:|---:|
+| `aeroStandard` (trained) | 2.3% | 1.2% |
+| `random`, survivors | 1.1% | 1.0% |
+| `random`, floor-dying / crashed | **33.5%** | **0.0%** |
+
+⚠️ **But the saturation MIGRATED to throttle** — it did not resolve. The residual 22 failures rail the
+*other* axis:
+
+| throttle at idle (`out_th` < −0.9) | 043-t3 |
+|---|---:|
+| `aeroStandard` (trained) | 6.9% |
+| `random`, survivors | 8.5% |
+| **`random`, crashed** | **100.0%** |
+
+Every crashed tick is at idle throttle. The aircraft no longer pitches into the deck; it now **glides**
+— throttle pinned at −0.99 from tick 1, `dist` growing monotonically (38 → 75 m), `maxStrk=0`, descending
+into the floor at ~150 ticks having never entered the cone. Same OOD story, different axis, and consistent
+with [project_bangbang_axis_migration](../.claude/projects/-home-gmcnutt-autoc/memory/project_bangbang_axis_migration.md):
+the railed axis moves when the pressure on the previous one is priced.
+
+**Aggravating factor, not the cause**: crash rate rises monotonically with initial heading error (0% below
+60°, 3.8% at 60–120°, 17.9% at 120–150°, **72.2% above 150°**). ⛔ Heading is NOT sufficient on its own —
+`aeroStandard` carries the same heading spread (median 106°, 13.9% above 150°) at **zero** crashes, because
+at 0.3 m range the heading barely matters. **Range at t=0 is the discriminator**; heading only bites once
+you are far enough away to have to turn and close.
+
+⇒ **Routing input**: (1) is banked and did the heavy lifting. What remains is squarely (2), and it is
+cheaper than this entry assumed — it does **not** need `random` in the training mix or a pathgen change.
+`aeroStandard` / `progressiveDistance` / `longSequential` all anchor path[0] at (0,0,0) (only
+`GenerateRandom` does not), so **dithering entry position — some standoff distance plus attitude — covers
+the geometry using the existing generators and the already-plumbed
+`EntryPositionRadiusSigma` / `EntryPositionAltSigma` knobs** (they flow through `VariationSigmas::fromDegrees`,
+`src/autoc.cc:2010`, as meters). Operator 2026-09-11: *"we can dither the entry position up to any attitude
+and some distance. Prob enough."*
+
+⚠️ **Eval-threshold caveat for whoever reads the next suite run**: `run_eval()` fails tier2-random /
+tier3-stress below 95%. That bar has never been met by any M1 genome (t2 28%, t3 85%) and describes the
+trained geometry, not this one. Treat those two tiers as an **acquisition probe with its own baseline**
+(t3's 84.7% is the number to beat) rather than a pass/fail gate, until the threshold is re-derived.
+
+---
+
+### [043 t2 eval, filed 2026-09-04 · ⭐ HIGH VALUE, config correctness · 🔶 INTERIM MITIGATION ACTIVE → 045 Phase 0c (US8)] Move off hand-rolled ini to a standard, validated config format
+> 🔶 **2026-11-30**: The cheap interim `inih` mitigation is **active in 045 Phase 0c (US8, T101)** — `INI_INLINE_COMMENT_PREFIXES ";#"` (after auditing every `#` across all `.ini` files, incl. `LexicaseEpsilonMode`), unknown-key fail-loud pass, parse error line numbers, and `INI_MAX_LINE ≥ 2048`. Full TOML migration / typed schema remains deferred here.
+
+⛔ **The config format fails silently in three separate ways, and all three bit on the same afternoon.**
+This is not a style complaint — a config that lies is indistinguishable from a code bug, and costs a run
+to find.
+
+**1. Inline `#` silently poisons string values.** inih ships
+`INI_INLINE_COMMENT_PREFIXES ";"` — only `;` terminates a value inline. A trailing `#` becomes *part of the
+string*. Numeric keys survive it (`atoi` stops at the `#`), which is exactly why it hid for months.
+
+Live case, found 2026-09-04: `autoc.ini:32` reads `LexicaseEpsilonMode = mad        # 035 FR-003 …`, and
+`autoc.cc:1775` tests `cfg.lexicaseEpsilonMode == "mad"` → **false**. Since `eb769dd` (2026-06-05) **every
+run has used `constant` epsilon while its config said `mad`** — 035-t6, 038-t5, 041-t7 and 043-t2 all log
+the identical poisoned value. The run's own startup echo looks correct at a glance, which is what made it
+survive: `LexicaseEpsilonMode: mad        # 035 FR-003 …`.
+⚠️ Not yet fixed deliberately — flipping those 5 lines to `;` ACTIVATES MAD and changes selection
+behaviour in the next bake. That is an operator decision, not a cleanup.
+
+**2. A missing key is silent.** `config.cc:112` is
+`config->field = readIniField<type>(reader, key, config->field)` — absent ⇒ keep the compiled default.
+`autoc-eval.ini` was missing all five 043 craft-IMU sigmas; the eval ran on compiled defaults that
+*happened* to match `autoc.ini`, so it was accidentally correct. The next time a default and an ini
+disagree, the eval silently measures a different aircraft than the one trained.
+
+**2b. A key can be read into config and still never reach the sim.** `FlightArena{Radius,FloorAGL,
+CeilingAGL}` were **dead keys for M1** until 2026-09-04 (fixed, `54c3dd8`): `buildWorkerInit()` assigned
+them below the tracker-only early return, so pathgen workers ran the compiled default `{70, 25, 105}`.
+The startup echo AND the dmp's `RecordedRunConfig` both reported the *ini* value — `autoc.cc:176` even
+claimed "the recorded cylinder is the enforced one" — so log, dmp and config all asserted an arena the sim
+was not enforcing, and it hid because the defaults happened to equal the ini. ⛔ A validated format does not
+catch this one; it argues for **echoing what the WORKER received**, not what the parent parsed.
+
+**3. A typo'd key is ignored entirely.** Nothing reads keys the X-macro does not name, so
+`CraftCmQSigmaa = 0.5` parses fine, changes nothing, and reports nothing.
+
+**Requirements for the replacement**
+- ⛔ **Unambiguous comment syntax** — one comment character, and strings that can contain it must be quoted.
+- ⛔ **Fail loud on unknown keys** (catches typos and stale keys after a rename) and on **type mismatch**.
+- ⭐ **Explicit missing-key policy per field**: required vs defaulted, declared in one place — never
+  "silently inherit whatever the struct initialiser said".
+- **Typed values** — no `atoi`-stops-at-junk semantics.
+- **Echo the PARSED value, not the raw line**, at startup. The current echo prints the poisoned string and
+  looks right.
+
+**Candidate: TOML** (`toml++`, header-only). `#` is *the* comment character, strings are quoted, values are
+typed, and the file stays diff-friendly and hand-editable — which the ini format was chosen for and TOML
+keeps. YAML is more expressive than this needs and brings its own footguns; JSON has no comments, which is
+a non-starter for files whose comments carry the derivation.
+
+⭐ **The migration is mechanical.** All **153** keys are already enumerated with their C++ types in one
+place — `AUTOC_CONFIG_FIELDS` in `include/autoc/util/config.h:~440-600`. The same X-macro that reads them
+can generate the schema, the unknown-key check, and a one-shot `.ini → .toml` converter. The blast radius
+is the parser and the config files, not the call sites.
+
+**Cheap interim mitigation if the full move is deferred**: keep inih, but (a) add
+`INI_INLINE_COMMENT_PREFIXES ";#"`, (b) add an unknown-key pass over the X-macro name list that dies on a
+miss, (c) echo parsed values. That kills all three failure modes without a format change — but leaves the
+untyped `atoi` semantics.
+
+⚠️ **Related**: `[040 wrap] A baseline's WEIGHTS expire when the dmp schema moves` is the same family —
+a stored artifact whose meaning drifts out from under its label.
 
 ---
 
@@ -114,9 +834,31 @@ Hardware binds at step 3 (PPO sample counts) and step 4 (larger contexts), not b
 
 ---
 
+### [043 Phase 8 / FR-030, filed 2026-08-31 · DEFERRED from 043] Arm's-length inputs — does the outer loop need to see the inner loop?
+
+⚠️ **Deferred by the operator 2026-08-31**, after the 043-t2 bake was already running. 043's plan had
+T062 (the verdict) as a hard predecessor of T064 (the bake), because a "yes" changes the NN input vector.
+That ordering was not honoured — the bake launched without the question being settled.
+
+**The candidate**: rate-tracking error as a 46th input. The Gaussian attenuation means loop authority
+*falls* as commanded rate rises, so a large setpoint is tracked worse and nothing in the current 45
+reports it. Measured on the arm-A smoke, the policy achieved only 57% of what it commanded.
+
+⭐ **The case weakened while it sat.** The motivation was a policy pegged at the attenuation floor
+(aP ~0.035). The production bake does NOT peg — roll 0.2% / pitch 6.0% of ticks at full command, aP 0.290
+roll / 0.122 pitch. The inner loop is closed and damping, so the policy is not obviously blind to
+something it needs. The earlier saturation was substantially a smoke-config artifact (16 scenarios, one
+longSequential path, ramp off).
+
+**How to settle it cheaply**: rather than 043's prescribed separate 45-input baseline (T060), the t2 bake
+itself is the baseline — measure rate-tracking error over its dmps and ask whether it carries information
+the existing 45 do not. Only add the input if that says yes; it costs an input-vector change plus a
+re-bake and a xiao forward-pass regeneration.
+
 ## 041 deferrals
 
-### [041 P2-8 follow-up, filed 2026-08-20 · ⭐ HIGH VALUE, LOW COST] Formal input normalization — measured statistics, not hand-derived constants
+### [041 P2-8 follow-up, filed 2026-08-20 · ⭐ HIGH VALUE, LOW COST · partly → 046 (quick domain check only)] Formal input normalization — measured statistics, not hand-derived constants
+> 🔗 **2026-11-30**: The quick tracker input-domain check (former 045 FR-022) moved to [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.3, changing a constant only where an input is saturated or dead; M1 inputs stay roughly as they are. **This formal item stays here.**
 
 **Trigger**: P2-8 fixed input scaling **by hand**, and the hand-fix was the third swing at the same problem.
 
@@ -218,7 +960,13 @@ does not exist** — the signature is `computeScenarioScores(EvalResults&)`. A s
 very feature that was never built; delete it or implement it, but it should not keep claiming both.
 
 
-### [041 P3-4 tooling, filed 2026-08-18] `nnextractor -g` takes the FILE number; `dmp-dump --gen` takes the GENERATION
+### [041 P3-4 tooling, filed 2026-08-18 · ✅ RESOLVED 2026-08-25 by 043 T022] `nnextractor -g` takes the FILE number; `dmp-dump --gen` takes the GENERATION
+
+✅ **DONE (043 T022).** `nnextractor -g` now takes the **actual generation**, resolving against
+`extractGenNumber` (the shared 10000-N decoder) so it agrees with `dmp-dump --gen`. `--help` records that
+the meaning CHANGED and the misleading `-g 50 # generation 50` example is corrected. Kept below for the
+history; no further work.
+
 
 ⛔ **Same flag name, opposite meaning, on two tools used in the same breath.** The dmp filename encodes
 `10000 − actual_gen`, and the two readers disagree about which side of that the operator is expected to do:
@@ -243,6 +991,17 @@ a one-line note in the tool's `--help` recording that the meaning CHANGED, since
 behaviour for years.
 
 Related: [reference_dmp_filename_gen_encoding](../.claude/projects/-home-gmcnutt-autoc/memory/reference_dmp_filename_gen_encoding.md).
+
+### [043 T025 / FR-074, filed 2026-08-25 · DEFERRED from 043 Phase 4] Simulator sampling-time variation (20 Hz tick dither)
+
+⚠️ **Deferred, not dropped.** 043's Phase-4 housekeeping did the build-hygiene + tooling items (T021/T021a/T022)
+but held T025 back: real hardware jitters the sensor→command cadence around the nominal 20 Hz, and dithering the
+sim tick would model that. It is **not** open-file housekeeping — it is a new **determinism-affecting** variation
+feature (the dither must be per-scenario seeded and bit-replayable, drawn draw-and-discard so toggling shifts no
+other class), and it changes trained results, so it carries bake risk. It is also the FR-074 member of the 043
+implementation-strategy cut list (cut T023/T024/T025 first if the path tightens). Land it as its own change with
+its own determinism check, ideally alongside the Phase-5 plant work where the inner-loop cadence is already under
+review. Owner call on whether it rides the 043 bake or waits.
 
 
 ### [041 TA03 follow-up, filed 2026-08-17 · ⚠️ DOWNGRADED 2026-08-18] The virtual coordinate origin sits half-way up the band
@@ -593,6 +1352,34 @@ the target actually leaves frame.
 **Trigger**: the next M1/M2 rebake moment (an objective change needs one), **or** the field-of-view-narrowing
 feature — whichever comes first. Pairs with 041's envelope-input work and with the blind-gap distribution 041
 produces.
+
+---
+
+## 042 deferrals
+
+### [042 bring-up, filed 2026-08-20] Thermal-event sensing + logging on the flight hosts — REQUIRED before outdoor/flight use
+
+The Pi 5 throttles unforgivingly and the flight article will sit in an enclosure, in the sun, doing
+sustained 100+ MB/s NVMe writes with a DRAM-less SN7100S (a known hot-runner) and a camera pipeline whose
+deadline miss rate (§11.1) is exactly the thing throttling silently destroys. Bench bring-up 2026-08-20
+started at 40 °C with the active cooler in free air — the best case this hardware will ever see.
+
+**What to build** (small; belongs with T062's deadline instrumentation in `beacon_trackd`, or a sidecar):
+1. **Sample at ~1 Hz**: SoC temp (`/sys/class/thermal` / `vcgencmd measure_temp`), NVMe temp
+   (`nvme smart-log` / hwmon), and **`vcgencmd get_throttled`** — the load-bearing one: its STICKY bits
+   distinguish "under-voltage occurred", "freq-capped occurred", "throttled occurred" since boot, so a
+   transient event survives until read.
+2. **Log alongside the record stream** (timestamped file next to the recording, not inside the versioned
+   record — no schema change), so post-flight analysis can correlate thermal events with deadline_margin
+   dips and frame gaps.
+3. **Alert on state change** — a throttle bit flipping mid-sortie should be loud in the trackd stderr /
+   telemetry, not discovered post-hoc.
+4. Field data informs the enclosure/airflow design for the flight pod (spec §16.5's power section already
+   flags the Pi 5's undervolt sensitivity; heat is its twin).
+
+**Why filed rather than done now**: bench Phases 3-5 (camera move, A/B gate, high-fps evening) come
+first; thermal logging matters the moment sustained outdoor runs start — build it before the first
+parking-lot session, not after the first mystery brownout.
 
 ---
 
@@ -1281,11 +2068,30 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - **What stays in 030 v1 from D15**: error bars on the camera-POV display (CEP as visible ellipse spread) — cheap, directly load-bearing for smoke-test signal-or-not assessment.
 - **Why deferred**: research-grade analytics; not required for smoke-test 4th deliverable.
 
-### [031 — BACKLOG] OG0VA design-house inquiry (register spec + eval module)
+### [031 → 043 — TRIGGER FIRED 2026-08-21] OG0VA design-house inquiry (register spec + eval module)
 
 - **Trigger**: when the OG0VA moves from paper-primary to an actual bring-up target (camera/040 work resumes, or the emitter power/osc study needs the real integration-time + FSIN/STROBE timing).
 - **Scope**: OEM/design-house engagement (OmniVision direct, or Leopard Imaging / e-con) for (a) the full OG0VA register spec — exact integration-time min/granularity, FSIN/STROBE timing diagrams, gain map; (b) a stocked eval module or the OC0VA CameraCubeChip; (c) lead time + MOQ. Resolves research R4.
 - **Why deferred (2026-07)**: sticking with OG0VA on paper for now. The [product brief](https://www.ovt.com/wp-content/uploads/2022/06/OG0VA-PB-v1.3-WEB.pdf) (480 fps @ 320×240, 60% QE @ 850 nm, global shutter, FSIN frame-sync + built-in STROBE, 1-lane MIPI, manual gain) is enough to design against. Exposure range is bounded mechanically (~tens of µs → ~2 ms full-frame @ 480 fps); exact numbers only needed at bring-up.
+- **TRIGGER FIRED 2026-08-21** (platform discussion): the single-board flight article makes OG0VA a real
+  bring-up target, and OEM lead time is calendar that cannot be compressed later. This is a phone call,
+  not engineering — **run it during 042, not after.** The board is laid out for OV9281-on-a-flex unless
+  R4 returns in time (see the 043/044 flight-article entries).
+- **What to actually ask** (channel: OmniVision direct, else Leopard Imaging / e-con / Arducam OEM):
+  1. **Availability first** — is there a *stocked* eval module, or the OC0VA CameraCubeChip? MOQ, lead
+     time, and unit price at qty 5 / 25 / 100. If the answer is "1 k MOQ, 26 weeks", the rest is moot and
+     OV9281 wins by default.
+  2. **Register spec under NDA** — full map, not the product brief.
+  3. **Integration time**: exact min and granularity (the brief only bounds it mechanically, ~tens of µs →
+     ~2 ms full-frame @ 480 fps). This sets the bright-day saturation floor — see 042 spec §289, where the
+     OV9281 already bottoms out inside ~2 m.
+  4. **FSIN / STROBE timing diagrams** — setup/hold, latency from FSIN edge to integration start, STROBE
+     assertion window vs actual integration. This is the load-bearing one for chip-phase locking.
+  5. **Gain map** — manual gain steps, linearity, and where read noise sits per step.
+  6. **Driver situation** — is there a reference Linux/V4L2 driver, or is it write-from-scratch? Ask
+     specifically whether anything exists against libcamera / the RPi kernel tree.
+  7. **QE curve** at 850 nm, not just the headline 60 % — and dark current vs temperature for a sensor
+     that will sit in a sunlit enclosure.
 
 ### [031 — STUDY] Code-derived shutter sync + sub-100% chip-on pulsing
 
@@ -1333,7 +2139,8 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - **Update 2026-05-06**: trigger fired during 030 M6a (PathgenStepper extraction) + M6c/d/e (tracker-mode dispatch wired in minisim per session 2026-05-06 routing decision). Per operator call, minisim stays alive through v1 tracker mode rather than retiring. Retirement decision now contingent on 030 smoke outcome.
 - **CLOSED 2026-05-30 (034 US1)**: `tools/minisim.cc` deleted, build target removed, config field renamed `Minisim*` → `Worker*` across all `.ini` files (no back-compat alias per Constitution III). `PathgenStepper.{h,cc}` deleted (was minisim-only). crrcsim is the sole worker path. Test-of-record was the M1 eval-parity gate, satisfied implicitly across all 034 bakes.
 
-### [BACKLOG] Airframe self-occlusion calibration (re-enable D10)
+### [BACKLOG · ➡️ MOVED → 046-m2-tracking] Airframe self-occlusion calibration (re-enable D10)
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.5 alongside `SignalAmbientKnee` field trials.
 
 - **Surfaced 030 M8b (2026-05-07)**: spec D10 specifies airframe self-occlusion via a chase-body-frame AABB proxy; ray from camera to beacon hitting the proxy ⇒ beacon flagged occluded (sentinel). The placeholder hb1 proxy used through M5/M6/M8 is too coarse — `box ∈ [(-0.6, -0.6, -0.05), (+0.4, +0.6, +0.20)]` puts the camera mount (`z=-0.05`) **exactly on the proxy top boundary**, so any forward-and-slightly-down ray (the geometry seen at every M8b smoke tick) clips the proxy at t=0 and exits via the wing leading edge. Result: every beacon flags occluded for the first half-meter of any descending ray.
 - **Workaround in M8b**: compile-time constant `kAirframeOcclusionEnabled = false` in `include/autoc/eval/camera_projection.h`. Production tracker mode currently runs **transparent** (no occlusion check). Per operator routing 2026-05-07: this is intentionally compile-time, not a runtime knob — once sim training shifts to real-flight prep, occlusion is on forever, so a .ini knob would just be lifecycle drag. One-line code change to flip when ready.
@@ -1372,7 +2179,8 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - **Trigger to act**: when the next milestone adds 5+ knobs (likely M7 tracker fitness), before the manual-print drift bites.
 - Files: `include/autoc/util/config.h`, `src/util/config.cc`, `src/autoc.cc:1402-1462` (startup print block).
 
-### [BACKLOG 037] Config system: stack INI files (base + overrides, last-value-wins)
+### [BACKLOG 037 · 🔶 PARTLY ACTIVE → 045 Phase 0c (`INI_MAX_LINE` + line numbers)] Config system: stack INI files (base + overrides, last-value-wins)
+> 🔶 **2026-11-30**: The 2026-07-07 asks (`INI_MAX_LINE` bump + parse-error line numbers + unknown-key fail-loud + `;#` comment handling) are **active in 045 Phase 0c (US8, T101)**. Stacked multi-file INI / `[section]` TOML migration remains deferred here.
 
 - **Surfaced 037 (2026-06-09)**: the six `autoc*.ini` files duplicate most keys, so any change (new key,
   retuned value) must be hand-applied to each and they silently drift -- the 037 `ControlIntervalMsec`,
@@ -1438,7 +2246,12 @@ environment/perception question, which is what t7 was built to answer. Not a def
 - Files: `src/util/config.cc` (load + `ParseError()` line-number surfacing), `include/autoc/util/config.h`,
   `tests/contract_tracker_config_tests.cc` (decouple from production ini), the six `autoc*.ini`.
 
-### [BACKLOG — pre-work for the feature after 039] Trainer-populated (write-through) analytics cache — kill the S3 re-fetch tax
+### [BACKLOG — pre-work for the feature after 039 · ✅ SUPERSEDED 2026-10-25] Trainer-populated (write-through) analytics cache — kill the S3 re-fetch tax
+
+> ✅ **SUPERSEDED 2026-10-25** by the blob-level write-through/read-through dmp cache, now
+> [045 FRONT TASK](045-m2-tracking/README.md#-front-task--write-through-dmp-cache-on-the-training-box-filed-2026-10-25)
+> (indexed under § Infrastructure at the top). That cache sits under every report pass, so a trainer-side run-summary row no longer
+> saves an S3 fetch. Kept for the history.
 
 > **Scheduling (operator 2026-07-06)**: NOT an 038 item. Slate as pre-work / early task for the feature
 > *after* 039 (touches the trainer hot-path + analytics format + generate_pngs; wants its own careful
@@ -1495,6 +2308,7 @@ flip to re-enable) or "investigate before retraining":
   cadence7 plateau — failure mode not yet diagnosed.
 
 ### [NEXT — 028] C2 stability lexicase axis (027 v4)
+> ⭐ **SUPERSEDED 2026-10-05 → 043 T102 (excess rotation over the path's demand).** The amplitude form `Σ(|out|−1)` was the wrong quantity; the rate form `Σ|Δu|` was tried as a lexicase dimension in 015 and reverted (pegged output ⇒ Δ=0 ⇒ "perfectly smooth"); fixed-cap load forms are parameter tuning. The parameter-free measure is the craft's rotation **minus what the path demands** (measured 4.9× on t3) — see `043-acro-dual-loop/tempered-control-first-principles.md` § 6. This also realises the deferred "Path-Relative Smoothness" entry below.
 
 - `Σ_t (|out_pt|-1)+(|out_rl|-1)` per scenario, on `ScenarioScore`.
 - Plumbed in `src/eval/fitness_decomposition.cc` and
@@ -1530,7 +2344,8 @@ flip to re-enable) or "investigate before retraining":
   is not regenerated/built/flashed.
 - Triggered by 028's sim gate clearing — same discipline as 027.
 
-### [041 CANDIDATE — operator direction 2026-08-01] Make the predictor earn its keep
+### [041 CANDIDATE — operator direction 2026-08-01 · ➡️ MOVED → 046-m2-tracking] Make the predictor earn its keep
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.1–3.2 (paired with audit finding **F-13a** `SPAN_RATE` aux predictor `tanh` clipping and the two 1-tick alignment bugs below).
 
 **Status change 2026-08-01**: this entry was first written around *design*
 hypotheses. It has been rewritten around **measurement** — the span/closure head
@@ -1658,7 +2473,8 @@ actor-critic machinery. Biggest swing here, lowest confidence.
 **Prerequisite**: 040 closes and its t2 bake lands, so the predictor is judged
 against a finished perception model rather than a moving one.
 
-### [041 / BUG — found 2026-08-02] `prediction_score` is scored one tick out of alignment
+### [041 / BUG — found 2026-08-02 · ➡️ MOVED → 046-m2-tracking] `prediction_score` is scored one tick out of alignment
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.2 (must fix before E2).
 
 **Found while chasing a renderer artefact** (the POV reticle swimming during
 playback of a single scenario). The renderer bug is fixed; this one is real,
@@ -1700,7 +2516,8 @@ mid-run would switch the objective underneath a live run.
 
 **Trigger**: after the 040 t2 bake completes, and before 041 E2.
 
-### [041 — BUG, DEFERRED ON PURPOSE 2026-08-02] The main M2 objective scores against the target one tick late
+### [041 — BUG, DEFERRED ON PURPOSE 2026-08-02 · ➡️ MOVED → 046-m2-tracking] The main M2 objective scores against the target one tick late
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.2.
 
 **Found by asking "where else does this shape appear?" after three display bugs
 of the same kind** — which is the leverage argument in miniature: feature work
@@ -1918,7 +2735,8 @@ straight back in the search-space problem.
 Related: [[project_perception_control_two_loop]] — this is a third loop beside
 perception and control, on a slower time constant.
 
-### [SMALL — surfaced 2026-07-30 during 040 t1 launch] `tracker_dmp_inspect` bucket + .zst warts
+### [SMALL — surfaced 2026-07-30 during 040 t1 launch · ➡️ MOVED → 046-m2-tracking] `tracker_dmp_inspect` bucket + .zst warts
+> ➡️ **2026-11-30**: Seeded into [`046-m2-tracking/README.md`](046-m2-tracking/README.md) §3.4.
 
 Two papercuts hit while spot-checking the first gen of an M2 run. Neither is
 load-bearing; both cost a few minutes each time.
@@ -2192,7 +3010,13 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 - **Type-domain grep audit** (T028/T046, Principle VI): grep `src/eval/ src/nn/` for float/double drift on
   the 037-touched paths; confirm `gp_scalar`/`gp_fitness` convention. Cleanup, non-blocking.
 
-### `wind_velocity` not recorded in the dmp (honest-recording gap)
+### `wind_velocity` not recorded in the dmp (honest-recording gap) · ⚠️ PARTLY RESOLVED (status 2026-09-13)
+
+> ⭐ **Status 2026-09-13**: 038 P0-D-3 now sets it from `eom01->getLastLocalAirmass()`
+> (`inputdev_autoc.cpp:~955`), and the dmp's `wN,wE,wD` columns carry real values — the 09-13 ADDENDUM A2
+> used them. ⚠️ **But that is steady wind + thermals only.** Turbulence lives in a separate `gustBody`
+> channel (`getLastGustBody()`, recorded in `PhysicsTraceEntry`) that the pathgen CSV does not expose, so
+> the realized **gusty** wind is still not auditable per tick. The remaining gap is gusts, not the steady wind.
 
 - **Found 2026-06-16** (wind-study): `AircraftState::wind_velocity` is serialized but **never set** in
   the crrcsim→AircraftState record path — it is **zero in every dmp** (M1 + M2). The actual wind lives
@@ -2563,6 +3387,7 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 - **Scope: BOTH minisim AND crrcsim mod_inputdev** for the same reason as priming (minisim is still the only working tracker path).
 - **Out of scope for v1**: changing dmp on-disk format. Elite-reeval still produces the full v=2 EvalResults dump as today; we're trimming the wire payload, not the artifact.
 - **Trigger**: after priming validates at production scale and operator wants to push autoc-side memory further down. Naturally pairs with the V2 LRU demand-fetch direction in the priming entry — if we're refactoring the protocol anyway, do both directions in the same wire-format pass.
+- **Measured 2026-10-14 (043 t6, gen 182, 1 s CPU samples; full record in [artifacts-t6/MANIFEST.md § 5d](043-acro-dual-loop/artifacts-t6/MANIFEST.md))** — this is now a *time* item as much as a memory one. During the eval phase the parent runs at **161 % of a core** the whole time (deserialising ~1.7 G `EvalTick`s per generation and scoring parent-side) on a 20-core box that is 96 % busy, so the 20 workers get **84 % of a core each**; between generations there is a **25 s single-threaded parent phase** (selection ≈ 1 s, the rest dmp serialise/zstd/S3 + data.dat) with every worker idle. On a 520 s generation that is ~15 % contention and ~5 % serial. Separately, generation time across the 043 bakes went 310 s (t2) → 465 (t3) → 577 (t5) at identical sims/gen: t3→t5 is the randomA course (+28 % ticks per flight — real work), but **t2→t3 is a +47 % per-tick cost at the same flight length**, candidates being the INAV rate loop moving into the 5 ms physics loop (10× the calls) and the per-tick `stepScore`/`envelopeSecs` on every sim's `EvalResults` — a step-test A/B with and without `<controllers>` settles it. Order of attack when the box is free: (1) the A/B, (2) `EvalResultsLite` + worker-side scoring, (3) overlap the dmp write with the next generation's dispatch.
 
 ### [DEFERRED] Output Cleanup
 - OutputDir config key, auto-created run subdirectory, clean eval prefix naming
@@ -2650,7 +3475,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
   mode-aware); selective restart (e.g., load weights but reset variation
   ramp).
 
-### [NEXT] Make pathgen.h Portable for Embedded
+### [NEXT · 🔶 IMMEDIATE FIX ACTIVE → 045 Phase 0c (US9)] Make pathgen.h Portable for Embedded
+> 🔶 **2026-11-30**: Immediate `FortyFiveDegreeAngledLoop` `0.5 → 0.05 rad` step sync is **active in 045 Phase 0c (US9, T107)**. Full single-source desktop/embedded refactor stays deferred here.
 - Single pathgen.h that works on both desktop and embedded
 - Current state: embedded_pathgen_selector.h is a manual clone of desktop pathgen.cc
   with different helpers — changes don't propagate (e.g. FortyFiveDegreeAngledLoop
@@ -2662,7 +3488,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 
 ## Embedded / Hardware
 
-### [NEXT] USB Log Download from Xiao
+### [DONE — 045 US2 T016] USB Log Download from Xiao
+> ✅ **Done in 045 Phase 0 (US2 T016)**: USB-serial `DUMP:<file>` console command + `specs/045-m2-tracking/xiao_serial_dump.py` shipped alongside BLE v2 windowed/resumable download.
 - BLE log download is slow (BLE bandwidth-limited) AND unreliable in the
   field — drops/stalls observed even when no other 2.4 GHz interference is
   present. Pre-flight log retrieval blocks turnaround between flights.
@@ -2680,12 +3507,14 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 - Log RC commands throughout entire flight for full playback visualization
 - Location: xiao/src/msplink.cpp
 
-### [ACTIVE → 021] Xiao Onboard IMU as AHRS Cross-Check
+### [021 · never built · ✅ PROMOTED 2026-11-09 → 045 N4] Xiao Onboard IMU as AHRS Cross-Check
+> ✅ **Promoted 2026-11-09 → [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N4**, revived as the **primary** span-local inertial frame (GPS as soft cross-check, INAV as safety fallback), not only a cross-check. 021 never implemented it (no IMU code in `xiao/src`).
 - Moved to [specs/021-xiao-ahrs-crosscheck/spec.md](021-xiao-ahrs-crosscheck/spec.md)
 - P0 blocker: Mar 27 flight showed uncontrolled rotation — cannot tell if AHRS or gain mismatch
 - LSM6DS3 + Madgwick on Xiao, log alongside INAV quat, compare post-flight
 
-### [DEFERRED] GPS Dropout Handling During NN Control
+### [DEFERRED · ✅ PROMOTED 2026-11-09 → 045 N3] GPS Dropout Handling During NN Control
+> ✅ **Promoted 2026-11-09 → [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N3.** It happened on 11-08: frozen position, zero velocity for 2.3 s, then a 105 m reset; nothing flagged it.
 - What happens when GPS drops out during NN-active control? Position freezes, NN sees stale data
 - Need: xiao detects stale position (no update for N ms) and either disables autoc or flags it
 - Also consider MSP communication loss detection and safe fallback
@@ -2736,7 +3565,8 @@ M2 a cleaner first-pass CEP. Builds on the item above.
   stakes on reliable control handoff, so failsafe refinement is pre-flight
   prerequisite work, not "nice to have."
 
-### [NEXT / 023 follow-up] INAV Fork Patch: mspOverrideInit First-Frame Bug (C1)
+### [CLOSED / WONTFIX 2026-11-30 — 045 Phase 0c audit] INAV Fork Patch: mspOverrideInit First-Frame Bug (C1)
+> ✅ **Audited & deliberately preserved in 045 Phase 0c (2026-11-30, US9 / T106)**: Git history (`52374cb37` / revert `c412bfd76`) and `specs/043-acro-dual-loop/bench-notes.md:43-58` proved `rxDataRecoveryPeriod` in `src/main/rx/msp_override.c` is load-bearing (~700 ms handoff window primes the NN's 0.8 s history buffer, matching CRRCSim `EngageDelayMsec = 750`). Preserved intentionally with an explanatory comment in `msp_override.c`.
 - **Source**: `docs/failsafe-behavior-audit.md` §Latent Bug Assessment → C1.
 - **Bug**: Even with `failsafe_recovery_delay = 0`, MSPRCOVERRIDE engage still
   pays a 200 ms floor because `mspOverrideCalculateChannels()` runs at 50 Hz
@@ -2873,6 +3703,207 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 
 ---
 
+## 042 spin-offs — sensing beyond the cooperative beacon (filed 2026-08-17, from the 042 strategy discussion)
+
+### [M3/M4] ST VL53L9CX multizone ToF (~9 m / 30 ft) — terminal ranging AND non-broadcasting targets (operator 2026-08-17)
+
+**Operator note**: *"we've noted this before as perhaps the mode to use when close in — and for the cases
+where the target does NOT broadcast their position — this is m3 or m4 stuff … st vl53l9cx — 9m (30ft) —
+an impressive piece of hardware to use for target locked-in mode."*
+
+- **Why it is interesting beyond ranging**: the whole 031/042 chain discriminates by Gold code, so it only
+  ever sees a *cooperative* target. A 2-D ToF array sees geometry, not cooperation — it is the natural
+  sensor for an opponent that does not carry a beacon. That is an M3/M4 capability question, not a 042 one.
+- **Second use**: ToF is the only thing that resolves **multipath** directly — metres of path difference is
+  exactly its resolution and is ~10⁻⁹ of a chip in code phase (see 042 spec §9). But the cheaper answer to
+  multipath is the birded stereo pair already on the roadmap, so ToF is not needed *for that*.
+- **The fit is better than it first looks**: 9 m at 13–25 m/s closure is ~0.4–0.7 s — a *terminal* sensor,
+  not a tracking one. But that window is exactly where the beacon correlator is weakest: near field means
+  maximum apparent angular rate (248°/s at 3 m) and therefore minimum usable integration time (042 spec
+  §2.5). ToF is per-frame geometry with no code lock to lose — **the two sensors fail in opposite
+  directions.**
+- ⚠ **Datasheet check before anything leans on it**: FOV (this family is typically ~60–65° diagonal —
+  narrow vs the 95° camera field), zone count, frame rate vs the 20 Hz tick, sunlight and water
+  performance, mass and power.
+- **Tradeoff the operator flagged**: *"tradeoffs on too many sensors of course."* Each added sensor costs
+  mass, power, wiring, a coordinate convention, a calibration and a failure mode. Ranking for the airframe:
+  stereo pair (already committed, solves multipath + ranging + photons) > AHRS (already aboard) >
+  polarizer (grams, passive, 3 dB) > ToF (heaviest, narrowest, but the only non-cooperative sensor).
+
+### [042-D data, research later] Multipath over water — the pond at the park
+
+A specular pond reflection **carries the same Gold code** and is **near-equal brightness at grazing
+incidence**, so the code — the entire discrimination scheme — is blind to it. Full analysis, the ranked
+discriminators (`q_fine/q_coarse` extent, scintillation, mirror-pair geometry, stereo disparity), the
+Brewster-polarizer experiment, and the height-above-water inversion are written up in
+[042 spec §9](042-camera-receiver/spec.md). **042 buys option value only**: record the three fields, apply
+the same-code pair rule, and capture raw over the pond (plus a bench water-tray proxy on the pan rig).
+Research proper is 043-or-later.
+
+---
+
+### [Build tree] Retrofit xiao / beacon-pod / stepfpga into one meta-target (operator 2026-08-19)
+
+*"Today xiao build is separate from the main autoc/crrcsim build — maybe it shouldn't be so we detect
+latent faults earlier … a super clean CMake build seems right, across this box or WSL — prob same for
+FPGA."*
+
+042 establishes the pattern on greenfield code (plan.md §Build-tree principle): **tier 0** native host,
+**tier 1** `--with-embedded` cross targets needing no hardware, **tier 2** opt-in (Diamond/Windows,
+hardware-attached). The retrofit is the remaining work:
+
+- Wrap `xiao` (PlatformIO) and `firmware/beacon-pod` (avr-gcc Makefile) as CMake custom targets under
+  `all-targets`, propagating exit codes. **No migration required** — CMake invokes, it does not need to
+  understand them.
+- **Contracts at arm's length, not shared headers** (operator 2026-08-19: *"shared headers wind up being
+  sprinkled with `#ifdef xiao` … maybe arm's-length contracts like we have with INAV"*). Each interface
+  (record stream, NN01 format, Gold tables) gets a contract document that emits **golden byte vectors**;
+  every implementation verifies against the same vectors with its **own** codec, in its **own** test suite.
+  Zero shared source, zero `#ifdef`, zero build coupling — MSP's separation with MSP's runtime-only drift
+  detection fixed. A shared header is permitted only if it is pure data description (fixed-width, explicit
+  endianness and padding, no bitfields, no enums-as-storage, no platform includes); **one `#ifdef` means it
+  should have been a contract**. The ATtiny412 (8-bit `int`, different alignment) never shares a header.
+- `stepfpga` stays tier 2 (Diamond is GUI-oriented, licensed, Windows-hosted; the FPGA route is parked).
+- Constraint: avr-gcc on the ATtiny412 is 8-bit — anything shared down to the pod needs strict `stdint`
+  discipline.
+
+**Governance follow-on**: Constitution IV mandates the top-level CMakeLists as single source of truth while
+Constitution II lists `rebuild.sh` *and* `pio run` as separate commands. Once the meta-target is real,
+Principle II can collapse to one command — an amendment to make **when the mechanism exists**, not before.
+
+---
+
+## 043/044 flight article — single-board integration (filed 2026-08-21, from the platform discussion)
+
+### [043/044 — the headline hardware item] Single-board flight article: CM5 carrier + sensor + XIAO on one PCB
+
+**Operator note (2026-08-21)**: *"was thinking a single board solution for the camera, xiao — and arguably
+the inav but we can keep that separate as a safety consideration — is in the back of my mind given low
+volume FPGA is pricey."* Preceded by the platform challenge: *"the Pi might be the wrong choice here —
+rather at these prices several jetson embedded systems are lighter and more powerful."*
+
+**Three things this discussion settled, so they are not re-litigated:**
+
+1. **INAV stays on its own board.** Different failure domains and different update cadence. Vision is
+   best-effort and gets reflashed at the field; flight control must not. The MSP link stays the only
+   coupling, which preserves the property that a hung correlator is a degraded mission rather than a
+   lawn dart. The operator's own framing, and it is correct.
+
+2. **The FPGA is already out of the flight receiver — do not re-add one.** [042 spec §10](042-camera-receiver/spec.md)
+   already carries the verdict (*"the correlator bank does not need an FPGA on this host"*); the
+   CrossLink-NX-EVN in the [040 plan](040-camera-redo/camera-hardware-phase/plan.md) existed to receive
+   MIPI and record, which any Pi-class SoC does natively, and the StepFPGA is a **bench decoder**, not
+   flight hardware. The low-volume FPGA economics the operator is reacting to are real, but the fight is
+   already won. **The trap to watch for is an FPGA sneaking back in as a MIPI ingest bridge.**
+
+3. **The XIAO cannot be the vision processor.** The nRF52840 is a 64 MHz Cortex-M4F with no MIPI CSI-2
+   receiver and no parallel DCMI. Against §10's 640 Mops/s front-end budget it is ~10× short, and more
+   fundamentally it cannot ingest pixels at all. So "single board camera + xiao" resolves to *one board
+   carrying a vision SoC **and** the nRF52840* — a carrier design, not an MCU design.
+
+**The design that fits the constraint (volume 1–5, no NDA, no MOQ, no gateware NRE):**
+
+| block | part | why |
+|---|---|---|
+| vision SoC | **CM5** (BCM2712, 2×4-lane MIPI CSI) | keeps libcamera, keeps `core/`, keeps the patched `ov9282` as the de-risk path, keeps all three build paths in [042 spec §16.1](042-camera-receiver/spec.md) intact |
+| sensor | OG0VA when R4 lands; **OV9281 on a flex until then** | board is not gated on procurement — see the sensor entry below |
+| MCU | **XIAO soldered down** (castellated), not a bare nRF52840 | keeps the PlatformIO build and the 039 flight-log format, and keeps a **pre-certified radio** — skips RF layout, antenna tuning and cert entirely |
+| storage | NVMe | [042 spec §8](042-camera-receiver/spec.md) continuous full raw |
+| power | 5 V POL + damped bulk leg | per §16.3; see the power entry filed alongside this one |
+
+Estimated ~60–70 g against the present 100–130 g **plus** XIAO plus harness. Cost is a CM5 plus a 4–6
+layer carrier at qty 5.
+
+**Why not Jetson (checked 2026-08-21, so it is not re-opened on vibes):**
+
+- **The compute is already free.** §10 budgets the steady-state front end at *20 % of one A53*. The
+  [bench journal](031-beacon-camera/bench-journal.md) measured the Pi 5's A76 at 6.2× the A53
+  (`mac_i16` 7.6 GMAC/s, `reduce4` NEON 27 G/s) → **~3 % of one Pi 5 core**. Cold acquire (123 MMAC) is
+  ~16 ms on one core and is threaded off capture by design. A Jetson's 67 TOPS of Ampere + tensor cores
+  addresses a workload this project does not have — there is **no DNN on the camera path**, and NN01 runs
+  on an nRF52840 at 20 Hz with 54 inputs.
+- **Not actually lighter at system level.** The Orin module is light (~30–35 g); the dev kit with carrier
+  and heatsink is heavier than the Pi 5 stack, and 7–25 W against the Pi 5's measured 7–12 W means a
+  bigger thermal solution *and* more pack (§16.3 budgets the Pi 5 at ~1 A, ~8 % of the 4 Ah pack).
+- **CPU is a wash** on the part this workload uses: 6× A78AE @ 1.7 GHz vs 4× A76 @ 2.4 GHz.
+- **The switching cost is a sensor driver port, and it is the work just completed.** NVIDIA's ISP does
+  not support OV9281 (mono, the ISP wants Bayer) → pure V4L2/VI bypass, so Argus gives nothing. A custom
+  sensor needs a `tegra_cam_platform_sensor_ops` driver, a DTS mode table with hand-computed MIPI
+  timings, registration in `nvidia-kernel-oot`, and correct NVCSI **and** VI DMA config. Every custom
+  high-fps mode is another DTS entry. [plan.md](042-camera-receiver/plan.md) also names libcamera
+  per-frame metadata + request-level control as a dependency, with no clean V4L2-bypass equivalent.
+  *(The core/shell split does protect `core/` — Jetson is aarch64, so it cross-compiles and the
+  DGX-native NEON oracle still holds. The loss is confined to `io/` + `app/` + the kernel driver.)*
+
+**Why not the full MCU collapse yet — but keep the trigger.** The genuinely interesting single-chip
+option is **STM32N6**: Cortex-M55 @ 800 MHz with **Helium (MVE)** int8/int16 vector SIMD, a **MIPI CSI-2
+host + DCMIPP** pixel pipeline doing crop/decimate/format in hardware, and a 600 GOPS Neural-ART NPU idle
+until a learned detector appears. More credible than it sounds because **`core/` already gates on scalar
+reference paths and scalar-vs-NEON equivalence tests** — a Helium backend is structurally the case that
+architecture anticipates, and the existing tests prove it. Bare-metal would also turn §11.1's delivery
+deadline from a `SCHED_FIFO` argument into a provable property. **What it costs, plainly**: it kills the
+continuous-full-raw recorder (no MCU writes 116 MB/s, and §8 made that the flight design point), and it
+is a custom board *plus* MIPI bring-up on a non-Linux stack *plus* a new SIMD backend — three new things
+at once. **M4, conditional**, triggered only if flight mass or the recorder's necessity forces it.
+
+**Couplings to record now:**
+
+- **This is coupled to 042-E2 (xiao transport, → 043).** If the XIAO ends up on the carrier, the transport
+  becomes a board trace and the design space changes completely. **Do not over-invest in a cable-based
+  UART/I2C transport in 043** — or pick one that survives becoming a trace.
+- **Thermal**: the enclosure/airflow question in the 042-deferral thermal entry is the same question this
+  board answers; build the board with the thermal instrumentation already in hand.
+- **Power**: §16.3's separate BEC + damped bulk leg becomes an on-board POL. Injection lands on the CM5's
+  5 V rail with `PSU_MAX_CURRENT=5000` in the bootloader EEPROM (the same setting the 52Pi EP-0241 PoE HAT
+  documents, since it feeds the 5 V rail via the header and bypasses PD negotiation).
+
+**Sequencing — the part that matters most:**
+
+1. **Now** — fire the OG0VA R4 inquiry (below). Zero engineering, long lead, unblocks everything.
+2. **042** — finish on Pi 5 + OV9281 as planned; publish the °/s knee that [§12](042-camera-receiver/spec.md)
+   says buys the platform decision.
+3. **043/044** — the CM5 carrier. Matches [plan.md](042-camera-receiver/plan.md)'s verification-ladder
+   rung 3 (*"043 — new host, new frame rate, new capture regime"*).
+4. **M4, conditional** — STM32N6 collapse.
+
+⚠ **Do not build a board during 042.** A custom board mid-algorithm-bringup means every tracker anomaly
+has a hardware suspect, which is exactly what makes 042 tractable today.
+
+### [043+ — decide with R4] Sensor for the flight article: OG0VA vs the incumbent OV9281
+
+**Operator note (2026-08-21)**: *"we aren't stuck on this camera — we had gone down a path of OG0VA sensor
+which probably does work at our speeds."* Checked against the repo's own numbers, and it holds up:
+
+| | OV9281 (incumbent) | OG0VA (040-era paper-primary) |
+|---|---|---|
+| QE @ 850 nm | **0.38** ([camera-era-knobs](031-beacon-camera/camera-era-knobs.md)) | **0.60** (product brief) |
+| Fast mode | 1280×800; fighting the PLL for a small window | **480 fps @ 320×240** native |
+| Measured reality | 288 fps @ 640×400, ~326 fps ceiling; [continue.md](042-camera-receiver/continue.md): *"cannot reach [480] at stock PLL"* | 480 fps is the datasheet mode |
+| Frame sync | `ov9281_trigger` GPIO hack, parked in [research.md](042-camera-receiver/research.md) | **FSIN + built-in STROBE** |
+| Lanes | MIPI + DVP | 1-lane MIPI |
+
+Three reasons this is more than a swap:
+
+1. **1.6× the photons at the beacon line**, straight into the link budget of a system whose entire job is
+   pulling a modulated point source out of noise — 1.26–1.6× SNR depending on whether the regime is
+   shot- or read-noise limited. Run it through the ¼-power code-rate law in camera-era-knobs for the range
+   number.
+2. **We are currently using a 1 MP sensor and discarding ~90 % of it to buy frame rate.** The OG0VA is
+   natively the sensor being emulated — 320×240 @ 480 fps against the M2 grid's 320×200 @ 0.304°/px. No
+   custom mode tables, no PLL fight, no pisp frame-duration-floor hack.
+3. **FSIN/STROBE is architectural, not a nicety**, for a temporal-code correlator. It is the clean version
+   of the frame-exact phase-locking question research.md parks behind the GPIO path.
+
+**The catch, stated honestly: R4 is the same low-volume problem as the FPGA in a different costume.** No
+public register spec, OEM/design-house channel, unknown MOQ and lead time — plus a sensor driver written
+from scratch. *(That last part is the work already done once on `ov9282`, on a stack that documents its
+driver model — unlike the Jetson case above.)*
+
+**Decision rule**: the flight-article board is laid out for **OV9281 on a flex** unless R4 returns a
+stocked eval module and a tolerable MOQ before layout freeze. The sensor must not gate the board.
+
+---
+
 ## Completed / Superseded
 
 - ~~Sigma Floor~~ — done (015 Phase 1)
@@ -2890,3 +3921,28 @@ M2 a cleaner first-pass CEP. Builds on the item above.
 - ~~Upper-Level Intercept Director~~ — superseded by entry variation training
 - ~~Future State Predictor NN~~ — superseded by temporal history + forecast inputs
 - ~~Behavioral Cloning Bootstrap~~ — not needed, direct NN training working
+
+### [043 framing, filed 2026-08-25] A dedicated fast inner loop — xiao-hosted or other AHRS, replacing INAV in the control path
+> 🔗 **2026-11-09**: [045 PRE-TASK](045-m2-tracking/README.md#-pre-task--navigation--attitude-integrity-filed-2026-11-09) N4 builds the xiao IMU frame this would run on (navigation only; the inner loop stays a separate, later step).
+
+Operator 2026-08-25, while scoping 043: *"isn't clear we really want the added complexity of INAV in here —
+it's there for safety and, sure, a FF system… sure, xiao or some other AHRS can replace INAV to be
+dedicated inside our fast loop — but for now, this experiment is to see if offloading basic stability over
+to a high speed loop helps and how much."*
+
+- **What 043 actually tests** is architectural: does a high-speed inner rate loop fix the 2–5 Hz
+  oscillation, and by how much. INAV is the fast loop that already exists and already carries the safety
+  case — not a finding that it is the right host.
+- **Why a dedicated loop might win**: removes the MSP round trip (13 ms mean) from the picture entirely,
+  removes a whole firmware's worth of complexity from the control path, and lets the rate loop and the
+  policy share one clock and one IMU frame. The xiao already has an LSM6DS3 (see
+  [project_xiao_imu_crosscheck]) and already runs the 20 Hz loop.
+- **Why not now**: INAV's fixed-wing loop is *tuned and flying*, and 043's whole premise is to change one
+  thing. Replacing the host and the architecture in one step would make the result unattributable.
+- **What 043 must produce to make this decidable**: ⭐ **the magnitude** (043 SC-001a) — how much the
+  offload helped. A large win argues for investing in a dedicated loop; a small one argues the bottleneck
+  is elsewhere.
+- **Keep the seam clean meanwhile**: 043's action space and policy contract are vendor-neutral by
+  construction (rate setpoint out; rates and accels back). Do not entangle INAV specifics into them.
+- **Trigger**: a decisive 043 magnitude, plus the safety story for whatever would host the loop —
+  INAV currently owns arming, failsafe and the pilot's override.

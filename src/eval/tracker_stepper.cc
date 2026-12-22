@@ -36,7 +36,8 @@ TrackerStepper::TrackerStepper(NNControllerBackend& nn,
                                gp_scalar trail_distance,
                                gp_scalar cep_gate_threshold,
                                const EnvelopeEstimatorConfig& envelope_cfg,
-                               gp_scalar fit_streak_ramp_sec)
+                               gp_scalar fit_streak_ramp_sec,
+                               gp_scalar fit_streak_decay_ratio)
     : nn_(nn),
       state_(state),
       source_(source),
@@ -60,7 +61,8 @@ TrackerStepper::TrackerStepper(NNControllerBackend& nn,
       trail_distance_(trail_distance),
       cep_gate_threshold_(cep_gate_threshold),
       envelope_cfg_(envelope_cfg),
-      fit_streak_ramp_sec_(fit_streak_ramp_sec) {}
+      fit_streak_ramp_sec_(fit_streak_ramp_sec),
+      fit_streak_decay_ratio_(fit_streak_decay_ratio) {}
 
 void TrackerStepper::initScenario() {
     nn_.reset();  // zero recurrent state at scenario start (no-op for feedforward)
@@ -180,10 +182,16 @@ void TrackerStepper::projectAndShiftHistory(const SourceTickSample& target) {
     rule_cfg.acquisition = hb1AcquisitionConfig();
     rule_cfg.control_interval_ms = static_cast<gp_scalar>(SIM_TIME_STEP_MSEC);
     rule_cfg.obstruction_mount_offset = camera_.mount_offset_body;
+    // 046 US3 — test-only TrackerStepper defaults to REALISTIC (L1+L2 on) so
+    // acquisition-reset contract tests continue exercising the carried FSM.
+    rule_cfg.signal_mode = TrackerSignalMode::REALISTIC;
+    rule_cfg.signal_layers = hb1DefaultSignalLayers();
+    rule_cfg.signal_layers.snr_quality = true;
+    rule_cfg.signal_layers.acquisition = true;
     applyCameraVariation(rule_cfg, camera_variation_);
 
     const PerceptionTickResult tick =
-        projectPerceptionTick(state_, target, rule_cfg, perception_carry_);
+        projectPerceptionTick(state_, state_.getOrientation(), target, rule_cfg, perception_carry_);
     const BeaconObservation& left = tick.left;
     const BeaconObservation& right = tick.right;
 
@@ -255,34 +263,19 @@ CrashReason TrackerStepper::stepOnce() {
     // drift even though the rule itself is single-sourced in
     // autoc/eval/envelope_state.h, so the reference has to run it too.
     envelope_.advance(perceivedInEnvelope(history_, envelope_cfg_),
-                      static_cast<double>(SIM_TIME_STEP_MSEC));
+                      static_cast<double>(SIM_TIME_STEP_MSEC),
+                      static_cast<double>(fit_streak_ramp_sec_),
+                      static_cast<double>(fit_streak_decay_ratio_));
     state_.setInEnvelope(envelope_.in_envelope);
     state_.setEnvelopeSecs(envelope_.normalizedSecs(fit_streak_ramp_sec_));
 
     // Step 1d (041 P2-2): Es + boundary closure rate, from the same `arena_`
-    // the gather and the egress check use. Producer writes, gather copies —
-    // and the reference stepper has to run it for the same reason it runs the
-    // envelope estimator: the ORDERING is what can drift.
+    // the gather and the egress check use. (046 Layout v5 retired SCORE_GRAD_*.)
     autoc::eval::writeCraftObservations(state_, arena_);
 
-    // ⛔ 041 P2-2 — SCORE_GRAD_* IS DELIBERATELY ZERO IN M2, and the explicit
-    // write is here so the zero is a DECISION in the code rather than a
-    // default nobody looked at.
-    //
-    // The slot exists because the format break happens once and 043 will want
-    // it. It is not FILLED because M2 cannot legitimately have it yet: today's
-    // M2 tracks a RECORDED flight and perceives it only through the camera, so
-    // handing it the exact ∂score/∂position — which is computed from the true
-    // target geometry — would be an oracle it has no way to reproduce in the
-    // air. That is precisely what T038 refused for the M2 envelope estimator,
-    // and the same refusal applies here.
-    //
-    // 043 decides the source: phase 1 (virtual target + synthetic camera) can
-    // use the exact closed form legitimately; phase 2 (real craft, real
-    // beacons) must proxy it from span-based range estimation.
-    state_.setScoreGradBody(gp_vec3::Zero());
-
-    // Step 2: gather tracker NN inputs.
+    // Step 2: gather tracker NN inputs. 044 FR-001: the shared craft block's
+    // history ring is recorded here, once per tick, from this tick's sensors.
+    state_.recordCraftHistory(state_.craftSampleNow());
     TrackerInputs inputs = {};
     gather_tracker_inputs(state_, history_, arena_,
                           static_cast<float>(cep_gate_threshold_),  // raw-ok: gp_scalar→NN-byte-format boundary (gather takes float)

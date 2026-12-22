@@ -14,11 +14,13 @@
 #include <vector>
 #include <type_traits>
 #include <cstdint>
+#include <cmath>
 #include <sstream>
 
 #include "autoc/util/config.h"  // 034 FR-010 — AUTOC_CONFIG_FIELDS macro
+#include "autoc/nn/nn_inputs.h" // 045 F-07 — kAccelScale_g
 #include <INIReader.h>          // 041 T007 — parse a malformed fixture ini
-#include <ini.h>                // 041 T005 — INI_MAX_LINE
+#include <ini.h>                // 041 T005 — INI_MAX_LINE, INI_INLINE_COMMENT_PREFIXES
 
 // For now we test the contract by writing a temp ini file and verifying
 // that key names and value types are correct. The actual parser will change
@@ -153,12 +155,11 @@ TEST(ContractConfig, IniFormatComments) {
 }
 
 // ============================================================
-// Contract: New 014 config keys (to be added)
+// Contract: Historical 014 INI line-format fixture
 // ============================================================
 
 TEST(ContractConfig, NewKeysFromSpec014) {
-    // These keys are defined in contracts/config.md and must be
-    // supported after this feature is implemented.
+    // Verifies multi-key INI file line layout round-trip (fixture only).
     std::string ini =
         "NNSigmaFloor = 0.05\n"
         "OptimizerType = sep-cma-es\n"
@@ -250,8 +251,63 @@ TEST(ContractConfig, ConfigFieldsMacroCount) {
     // 041 P2-2 RETIRED EnableEnvelopeInputs -> 147: IN_ENVELOPE and ENVELOPE_SECS
     // are no longer NN inputs, so a knob named "enable the envelope inputs"
     // gated nothing. Removed rather than left inert.
-    EXPECT_EQ(n, 147u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
+    // 043 US5 added 5 craft IMU/pitch-damping sigmas -> 152: CraftImuMisalignSigma,
+    // CraftGyroScaleSigma, CraftAccelScaleSigma, CraftAccelBiasSigma, CraftCmQSigma.
+    // 043 T008a added ExpectedScenarioCount (regiment pre-run gate) -> 153.
+    // 043 t4 added RandomPathSeedA + AeroStandardPath3 (T100) and the 9 wind-
+    // envelope keys WindSpeed{Min,Max}Mps, WindTurbIntensity{Min,Max},
+    // WindGustLengthScale{Min,Max}, ThermalStrengthScale{Min,Max},
+    // ThermalCountMax (T087/T087a/T087b/T088) → 164; 043 T102 added
+    // EnableExcessRotationAxis → 165; 043 t5 added ExcessRotationAxisMode
+    // (independent | conditional, required when the axis is on) → 166.
+    // 044 added CraftClPSigma (the roll-damping craft axis, FR-006) and
+    // EvalVariationScale (explicit eval strength, FR-011) → 168.
+    // 045 parity upgrade added ComputeLatencyMsec, ComputeLatencyJitterSigmaMsec,
+    // CraftGyroBiasSigmaDps, CraftCompassYawSigmaDeg → 172.
+    // 045 Phase 0d retired EnableExcessRotationAxis + ExcessRotationAxisMode (−2)
+    // and added FitCoreRadius, FitApexOffset, FitGoalAlong, FitCoreAngleDeg,
+    // FitStreakDecayRatio, ControlEffortTiebreak, ControlEffortSlewTau,
+    // InavRcExpo, LexicographicElitismBand, NNWeightDecay (+10) → 180.
+    // 046 US3 added CameraMaxHalfAngleDeg + TrackerSignalMode + 4 SignalLayer* +
+    // SignalHoldMode + 4 layer thresholds (+11) → 191; Layout v5 retired
+    // EnablePredictorHead (−1) → 190.
+    // 046 t6 added LexicaseStandaloneEnergy, LexicaseScoreEpsScale,
+    // NNMultiScaleMutation (+3) → 193.
+    EXPECT_EQ(n, 193u) << "AUTOC_CONFIG_FIELDS field count changed — update the "
                          "expected count and confirm parse+print still match";
+}
+
+// ============================================================
+// 044 FR-011 — EvalVariationScale: explicit eval strength
+// ============================================================
+// -1 (the default) keeps today's behaviour: evaluate at the variation_scale
+// stored in the weights file. 0..1 overrides it so genomes saved at different
+// ramp steps can be compared in ONE environment (replaces 043's weights-copy
+// patch, set_eval_scale.py). Anything else is a startup error.
+TEST(ContractConfig, EvalVariationScaleDefaultAndRange_044) {
+    AutocConfig cfg;
+    EXPECT_EQ(cfg.evalVariationScale, -1.0);
+    EXPECT_TRUE(evalVariationScaleValid(-1.0));
+    EXPECT_TRUE(evalVariationScaleValid(0.0));
+    EXPECT_TRUE(evalVariationScaleValid(0.5));
+    EXPECT_TRUE(evalVariationScaleValid(1.0));
+    EXPECT_FALSE(evalVariationScaleValid(-0.5));
+    EXPECT_FALSE(evalVariationScaleValid(-2.0));
+    EXPECT_FALSE(evalVariationScaleValid(1.01));
+    EXPECT_FALSE(evalVariationScaleValid(std::nan("")));
+}
+
+// 044 FR-006 — CraftClPSigma: the roll-damping axis width, a macro field
+// like every craft sigma (parsed AND auto-printed), default 0.10.
+TEST(ContractConfig, CraftClPSigmaKey_044) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.craftClPSigma, 0.10);
+    std::set<std::string> keys;
+#define X(type, field, key) keys.insert(key);
+    AUTOC_CONFIG_FIELDS(X)
+#undef X
+    EXPECT_EQ(keys.count("CraftClPSigma"), 1u);
+    EXPECT_EQ(keys.count("EvalVariationScale"), 1u);
 }
 
 // ============================================================
@@ -330,4 +386,286 @@ TEST(ContractConfig, IniMaxLineCapRaised_T005) {
     EXPECT_GE(INI_MAX_LINE, 1024)
         << "INI_MAX_LINE must stay far above the ~216-byte commented-knob lines "
            "that 041 adds; see CMakeLists.txt target_compile_definitions(inih ...)";
+}
+
+// ============================================================
+// 045 F-07 — AccelScaleG compile-time coherence & beaconMountY defaults
+// ============================================================
+
+TEST(ContractConfig, AccelScaleGValidMatchesCompileTimeConstant_F07) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.accelScaleG, static_cast<double>(kAccelScale_g));
+    EXPECT_TRUE(accelScaleGValid(static_cast<double>(kAccelScale_g)));
+    EXPECT_FALSE(accelScaleGValid(4.0));
+    EXPECT_FALSE(accelScaleGValid(16.0));
+    EXPECT_FALSE(accelScaleGValid(0.0));
+    EXPECT_FALSE(accelScaleGValid(-8.0));
+    EXPECT_FALSE(accelScaleGValid(std::nan("")));
+}
+
+TEST(ContractConfig, BeaconMountYDefaultsMatchMeasuredSeparation_F07) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.beaconLeftMountY, -0.386);
+    EXPECT_DOUBLE_EQ(cfg.beaconRightMountY, +0.386);
+    EXPECT_NEAR(cfg.beaconRightMountY - cfg.beaconLeftMountY, 0.772, 1e-9);
+    EXPECT_FLOAT_EQ(static_cast<gp_scalar>(cfg.beaconRightMountY),
+                    autoc::eval::kBeaconMountY);
+}
+
+// ============================================================
+// 045 config hygiene — inih inline '#' comment stripping & unknown-key fail-loud
+// ============================================================
+
+TEST(ContractConfig, InihStripsInlineHashAndSemicolonComments_045) {
+    const std::string prefixes(INI_INLINE_COMMENT_PREFIXES);
+    EXPECT_NE(prefixes.find(';'), std::string::npos);
+    EXPECT_NE(prefixes.find('#'), std::string::npos);
+
+    const std::string path = "/tmp/contract_config_test_inline_hash.ini";
+    {
+        std::ofstream out(path);
+        out << "LexicaseEpsilonMode = mad        # 035 FR-003 inline hash comment\n"
+            << "SelectionMode = lexicase         ; inline semicolon comment\n"
+            << "CraftCmQSigma = 0.5              # numeric with inline hash\n";
+    }
+    INIReader reader(path);
+    ASSERT_EQ(reader.ParseError(), 0);
+    EXPECT_EQ(reader.Get("", "LexicaseEpsilonMode", ""), "mad");
+    EXPECT_EQ(reader.Get("", "SelectionMode", ""), "lexicase");
+    EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCmQSigma", 0.0), 0.5);
+    std::remove(path.c_str());
+}
+
+TEST(ContractConfig, UnknownIniKeysDetectedFailLoud_045) {
+    const std::string badPath = "/tmp/contract_config_test_unknown_key.ini";
+    {
+        std::ofstream out(badPath);
+        out << "PopulationSize = 100\n"
+            << "CraftCmQSigmaa = 0.5   # typo'd key\n"
+            << "[UnexpectedSection]\n"
+            << "Seed = 1\n";
+    }
+    const auto unknowns = findUnknownIniKeys(badPath);
+    ASSERT_EQ(unknowns.size(), 2u);
+    EXPECT_EQ(unknowns[0], "CraftCmQSigmaa");
+    EXPECT_EQ(unknowns[1], "[UnexpectedSection] Seed");
+    std::remove(badPath.c_str());
+
+    const std::string goodPath = "/tmp/contract_config_test_known_only.ini";
+    {
+        std::ofstream out(goodPath);
+        out << "PopulationSize = 100\n"
+            << "LexicaseEpsilonMode = mad  # comment\n"
+            << "CraftCmQSigma = 0.5\n";
+    }
+    EXPECT_TRUE(findUnknownIniKeys(goodPath).empty());
+    std::remove(goodPath.c_str());
+}
+
+#ifdef AUTOC_SOURCE_DIR
+TEST(ContractConfig, AllProductionInisParseCleanWithZeroUnknownKeys_045) {
+    for (const char* name : {"autoc.ini", "autoc-eval.ini", "autoc-eval-visual.ini",
+                             "autoc-basic-m1.ini", "autoc-basic-m1-eval.ini",
+                             "autoc-tracker.ini", "autoc-eval-tracker.ini",
+                             "autoc-eval-tracker-visual.ini",
+                             "autoc-basic-m2.ini"}) {
+        const std::string path = std::string(AUTOC_SOURCE_DIR) + "/" + name;
+        INIReader reader(path);
+        ASSERT_EQ(reader.ParseError(), 0) << name << " failed to parse";
+        const auto unknowns = findUnknownIniKeys(path);
+        EXPECT_TRUE(unknowns.empty())
+            << name << " has unknown key(s): " << (unknowns.empty() ? "" : unknowns[0]);
+        EXPECT_EQ(reader.Get("", "LexicaseEpsilonMode", ""), "mad")
+            << name << " LexicaseEpsilonMode must parse cleanly as 'mad' (inline '#' stripped)";
+        EXPECT_TRUE(accelScaleGValid(reader.GetReal("", "AccelScaleG", 8.0)))
+            << name << " AccelScaleG must match kAccelScale_g";
+        EXPECT_EQ(reader.GetInteger("", "ComputeLatencyMsec", -1), 40)
+            << name << " must set ComputeLatencyMsec = 40";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "ComputeLatencyJitterSigmaMsec", -1.0), 6.0)
+            << name << " must set ComputeLatencyJitterSigmaMsec = 6.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftPitchEffSigma", -1.0), 0.18)
+            << name << " must set CraftPitchEffSigma = 0.18";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCmQSigma", -1.0), 0.4)
+            << name << " must set CraftCmQSigma = 0.4";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftGyroBiasSigmaDps", -1.0), 0.6)
+            << name << " must set CraftGyroBiasSigmaDps = 0.6";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "CraftCompassYawSigmaDeg", -1.0), 4.0)
+            << name << " must set CraftCompassYawSigmaDeg = 4.0";
+        // 045 Phase 0d locked Unified Surface 2 (S2B) knobs across all 8 production inis
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitDistScaleBehind", -1.0), 5.0)
+            << name << " must set FitDistScaleBehind = 5.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitDistScaleAhead", -1.0), 2.0)
+            << name << " must set FitDistScaleAhead = 2.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitConeAngleDeg", -1.0), 45.0)
+            << name << " must set FitConeAngleDeg = 45.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitCoreRadius", -1.0), 0.0)
+            << name << " must set FitCoreRadius = 0.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitApexOffset", -1.0), 0.5)
+            << name << " must set FitApexOffset = 0.5";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitGoalAlong", 1.0), -3.0)
+            << name << " must set FitGoalAlong = -3.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitCoreAngleDeg", -1.0), 0.0)
+            << name << " must set FitCoreAngleDeg = 0.0";
+        if (std::string(name).find("tracker") != std::string::npos ||
+            std::string(name).find("m2") != std::string::npos) {
+            EXPECT_DOUBLE_EQ(reader.GetReal("", "TrailDistance", -1.0), 0.0)
+                << name << " must set TrailDistance = 0.0 (FitGoalAlong = -3.0 owns the 3 m offset)";
+        }
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "FitStreakDecayRatio", -1.0), 4.0)
+            << name << " must set FitStreakDecayRatio = 4.0";
+        EXPECT_TRUE(reader.GetBoolean("", "ControlEffortTiebreak", false))
+            << name << " must set ControlEffortTiebreak = true";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "ControlEffortSlewTau", -1.0), 2.0)
+            << name << " must set ControlEffortSlewTau = 2.0";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "InavRcExpo", -1.0), 65.0)
+            << name << " must set InavRcExpo = 65.0";
+        const bool isM2Ini = (std::string(name).find("tracker") != std::string::npos ||
+                              std::string(name).find("m2") != std::string::npos);
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicographicElitismBand", -1.0),
+                         isM2Ini ? 0.02 : 0.005)
+            << name << " must set LexicographicElitismBand = " << (isM2Ini ? 0.02 : 0.005);
+        EXPECT_FALSE(reader.GetBoolean("", "LexicaseStandaloneEnergy", true))
+            << name << " must set LexicaseStandaloneEnergy = false (047 M1/M2 unified)";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "LexicaseScoreEpsScale", -1.0), 1.5)
+            << name << " must set LexicaseScoreEpsScale = 1.5 (047 M1/M2 unified)";
+        EXPECT_TRUE(reader.GetBoolean("", "NNMultiScaleMutation", false))
+            << name << " must set NNMultiScaleMutation = true (047 FR-011)";
+        EXPECT_DOUBLE_EQ(reader.GetReal("", "NNWeightDecay", -1.0), 0.003)
+            << name << " must set NNWeightDecay = 0.003";
+    }
+}
+#endif
+
+TEST(ContractConfig, Phase0dDefaultsAndValidation_045) {
+    AutocConfig cfg;
+    EXPECT_DOUBLE_EQ(cfg.fitDistScaleBehind, 5.0);
+    EXPECT_DOUBLE_EQ(cfg.fitDistScaleAhead, 2.0);
+    EXPECT_DOUBLE_EQ(cfg.fitConeAngleDeg, 45.0);
+    EXPECT_DOUBLE_EQ(cfg.fitCoreRadius, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.fitApexOffset, 0.5);
+    EXPECT_DOUBLE_EQ(cfg.fitGoalAlong, -3.0);
+    EXPECT_DOUBLE_EQ(cfg.fitCoreAngleDeg, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.fitStreakDecayRatio, 4.0);
+    EXPECT_TRUE(cfg.controlEffortTiebreak);
+    EXPECT_DOUBLE_EQ(cfg.controlEffortSlewTau, 2.0);
+    EXPECT_DOUBLE_EQ(cfg.inavRcExpo, 65.0);
+    EXPECT_DOUBLE_EQ(cfg.lexicographicElitismBand, 0.005);
+    EXPECT_DOUBLE_EQ(cfg.nnWeightDecay, 0.003);
+    EXPECT_TRUE(phase0dConfigValid(cfg));
+
+    // Boundary values for InavRcExpo [0, 100] and FitGoalAlong <= 0 are valid
+    {
+        AutocConfig ok = cfg;
+        ok.inavRcExpo = 0.0;
+        ok.fitGoalAlong = 0.0;
+        EXPECT_TRUE(phase0dConfigValid(ok));
+        ok.inavRcExpo = 100.0;
+        EXPECT_TRUE(phase0dConfigValid(ok));
+    }
+
+    AutocConfig bad = cfg;
+    bad.fitApexOffset = 0.0;  // must be strictly > 0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.fitGoalAlong = 0.1;   // must be <= 0.0 (peak behind or at target/rabbit)
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.fitDistScaleBehind = 0.0;  // must be strictly > 0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.nnWeightDecay = 1.0;  // must be < 1.0
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.lexicographicElitismBand = -0.01;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.controlEffortSlewTau = -1.0;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = -0.1;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = 100.1;
+    EXPECT_FALSE(phase0dConfigValid(bad));
+
+    bad = cfg;
+    bad.inavRcExpo = std::nan("");
+    EXPECT_FALSE(phase0dConfigValid(bad));
+}
+
+TEST(ContractConfig, SimParityDefaultsAndValidation_045) {
+    AutocConfig cfg;
+    EXPECT_EQ(cfg.computeLatencyMsec, 10);
+    EXPECT_DOUBLE_EQ(cfg.computeLatencyJitterSigmaMsec, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.craftGyroBiasSigmaDps, 0.0);
+    EXPECT_DOUBLE_EQ(cfg.craftCompassYawSigmaDeg, 0.0);
+
+    std::set<std::string> keys;
+#define X(type, field, key) keys.insert(key);
+    AUTOC_CONFIG_FIELDS(X)
+#undef X
+    EXPECT_EQ(keys.count("ComputeLatencyMsec"), 1u);
+    EXPECT_EQ(keys.count("ComputeLatencyJitterSigmaMsec"), 1u);
+    EXPECT_EQ(keys.count("CraftGyroBiasSigmaDps"), 1u);
+    EXPECT_EQ(keys.count("CraftCompassYawSigmaDeg"), 1u);
+
+    EXPECT_TRUE(simParityConfigValid(10, 0.0, 0.0, 0.0));
+    EXPECT_TRUE(simParityConfigValid(25, 6.0, 0.6, 4.0));
+    EXPECT_TRUE(simParityConfigValid(0, 0.0, 0.0, 0.0));
+    EXPECT_TRUE(simParityConfigValid(45, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(-1, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(46, 0.0, 0.0, 0.0));
+    EXPECT_FALSE(simParityConfigValid(25, -0.1, 0.6, 4.0));
+    EXPECT_FALSE(simParityConfigValid(25, 6.0, -0.1, 4.0));
+    EXPECT_FALSE(simParityConfigValid(25, 6.0, 0.6, -0.1));
+    EXPECT_FALSE(simParityConfigValid(25, std::nan(""), 0.6, 4.0));
+}
+
+TEST(ContractConfig, TrackerCameraAndSignalValidation_046) {
+    AutocConfig cfg;
+    std::string err;
+
+    // Constitution VII: missing (empty) TrackerSignalMode MUST fail loud.
+    EXPECT_TRUE(cfg.trackerSignalMode.empty());
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    EXPECT_NE(err.find("TrackerSignalMode"), std::string::npos);
+
+    // Invalid TrackerSignalMode MUST fail loud.
+    cfg.trackerSignalMode = "perfect";  // wrong case
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+
+    // Valid PERFECT mode with 1.26 mm circular clip passes.
+    cfg.trackerSignalMode = "PERFECT";
+    cfg.cameraCount = 1;
+    cfg.cameraMaxHalfAngleDeg = 73.5;
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
+
+    // Valid REALISTIC mode passes.
+    cfg.trackerSignalMode = "REALISTIC";
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
+
+    // CameraCount != 1 fails loud.
+    cfg.cameraCount = 2;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraCount = 1;
+
+    // CameraMaxHalfAngleDeg out of (0, 90] fails loud.
+    cfg.cameraMaxHalfAngleDeg = 0.0;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraMaxHalfAngleDeg = 90.5;
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.cameraMaxHalfAngleDeg = 73.5;
+
+    // Invalid SignalHoldMode fails loud.
+    cfg.signalHoldMode = "HOLD";
+    EXPECT_FALSE(trackerCameraAndSignalConfigValid(cfg, &err));
+    cfg.signalHoldMode = "EXPANDING_CONE";
+    EXPECT_TRUE(trackerCameraAndSignalConfigValid(cfg, &err)) << err;
 }

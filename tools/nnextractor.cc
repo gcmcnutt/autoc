@@ -27,9 +27,15 @@ void printUsage(const char* progName) {
   std::cout << "Usage: " << progName << " [OPTIONS]\n";
   std::cout << "Options:\n";
   std::cout << "  -k, --keyname KEYNAME    Specify run key name (autoc-timestamp)\n";
-  std::cout << "  -g, --generation GEN     Specify generation number (default: latest)\n";
+  std::cout << "  -g, --generation GEN     Actual generation number, e.g. 800 (default: latest).\n";
+  std::cout << "                           Same numbering as `dmp-dump --gen`.\n";
+  std::cout << "                           ⚠️ CHANGED in 043 (T022): -g used to take the FILE number\n";
+  std::cout << "                           (10000-gen); it now takes the actual generation. Old\n";
+  std::cout << "                           `-g 9995`-style invocations must be revisited.\n";
   std::cout << "  -o, --output FILE        Output NN weight file (default: nn_weights.dat)\n";
   std::cout << "  -i, --config FILE        Use specified config file (default: autoc.ini)\n";
+  std::cout << "  --allow-s3-fetch         Allow AWS S3 GET on local dmp cache miss (or set\n";
+  std::cout << "                           AUTOC_ALLOW_S3_FETCH=1). Default: fail fast.\n";
   std::cout << "  -h, --help               Show this help message\n";
   std::cout << "\n";
   std::cout << "Extracts the best NN genome from an S3 evolution archive.\n";
@@ -39,7 +45,7 @@ void printUsage(const char* progName) {
   std::cout << "Examples:\n";
   std::cout << "  " << progName << "                          # Extract latest run, latest generation\n";
   std::cout << "  " << progName << " -k autoc-20250101-12345  # Extract specific run\n";
-  std::cout << "  " << progName << " -g 50                    # Extract generation 50\n";
+  std::cout << "  " << progName << " -g 800                   # Extract generation 800 (actual gen, like dmp-dump --gen)\n";
   std::cout << "  " << progName << " -o my_weights.dat        # Custom output file\n";
 }
 
@@ -47,11 +53,13 @@ void printUsage(const char* progName) {
 // autoc::s3_run_selector (autoc/util/s3_run_selector.h); local copy removed.
 
 int main(int argc, char** argv) {
+  enum { kOptAllowS3Fetch = 1000 };
   static struct option long_options[] = {
     {"keyname", required_argument, 0, 'k'},
     {"generation", required_argument, 0, 'g'},
     {"output", required_argument, 0, 'o'},
     {"config", required_argument, 0, 'i'},
+    {"allow-s3-fetch", no_argument, 0, kOptAllowS3Fetch},
     {"help", no_argument, 0, 'h'},
     {0, 0, 0, 0}
   };
@@ -69,6 +77,7 @@ int main(int argc, char** argv) {
       case 'g': specifiedGeneration = std::stoi(optarg); break;
       case 'o': outputFile = optarg; break;
       case 'i': configFile = optarg; break;
+      case kOptAllowS3Fetch: autoc::setDmpCacheAllowS3Fetch(true); break;
       case 'h': printUsage(argv[0]); return 0;
       case '?': printUsage(argv[0]); return 1;
       default: break;
@@ -80,13 +89,21 @@ int main(int argc, char** argv) {
     computedKeyName = argv[optind];
   }
 
-  // Initialize configuration and AWS
+  // Initialize configuration and AWS (RAII guard ensures s3_client is destroyed
+  // BEFORE Aws::ShutdownAPI runs on EVERY exit path, error or success).
   ConfigManager::initialize(configFile);
 
-  Aws::SDKOptions options;
-  Aws::InitAPI(options);
+  struct AwsSdkGuard {
+    Aws::SDKOptions options;
+    AwsSdkGuard() { Aws::InitAPI(options); }
+    ~AwsSdkGuard() { Aws::ShutdownAPI(options); }
+  } awsGuard;
 
   auto s3_client = ConfigManager::getS3Client();
+  if (!s3_client) {
+    std::cerr << "nnextractor: no S3 client available (check ini profile/creds)" << std::endl;
+    return 1;
+  }
   std::string bucket = ConfigManager::getConfig().s3Bucket;
 
   // 035 FR-P07 — run/gen selection via the shared selector (fail-loud).
@@ -98,30 +115,27 @@ int main(int argc, char** argv) {
       computedKeyName = autoc::findLatestRun(*s3_client, bucket);
     }
     if (specifiedGeneration >= 0) {
-      // -g passes the raw FILE gen number (10000 - actualGen), as before.
-      //
-      // ⚠️ Resolve against what is actually in the bucket rather than
-      // synthesizing the extension. Every dmp is zstd-compressed
-      // (`gen<N>.dmp.zst`), so the old hardcoded `.dmp` could never find one —
-      // `-g` was simply broken, and its error ("The specified key does not
-      // exist") looked like a wrong gen number rather than a wrong suffix.
-      const std::string wanted = "gen" + std::to_string(specifiedGeneration) + ".dmp";
+      // 043 T022 — `-g` takes the ACTUAL generation and now AGREES with
+      // `dmp-dump --gen` (both take the actual gen). It previously took the raw
+      // FILE number (10000 - actualGen), a footgun with no upside: two tools
+      // over the same dmps interpreted the same flag differently. Resolve the
+      // actualGen decoded from each key via the shared extractGenNumber (which
+      // inverts the 10000-N reverse-sort encoding), so this matches whatever
+      // dmp-dump would select for the same --gen.
       const auto keys = autoc::listRunGenKeys(*s3_client, bucket, computedKeyName);
       for (const auto& k : keys) {
-        const std::string base = k.substr(k.find_last_of('/') + 1);
-        if (base == wanted || base == wanted + ".zst") { keyName = k; break; }
+        if (autoc::extractGenNumber(k) == specifiedGeneration) { keyName = k; break; }
       }
       if (keyName.empty()) {
-        std::cerr << "nnextractor: no dmp for gen " << specifiedGeneration
+        std::cerr << "nnextractor: no dmp for generation " << specifiedGeneration
                   << " under " << computedKeyName << " (" << keys.size()
                   << " gen objects present)." << std::endl;
         if (!keys.empty()) {
-          std::cerr << "  first: " << keys.front() << "\n  last : "
-                    << keys.back() << std::endl;
+          // listRunGenKeys is ascending by actualGen, so front=lowest, back=highest.
+          std::cerr << "  actualGen present: " << autoc::extractGenNumber(keys.front())
+                    << " .. " << autoc::extractGenNumber(keys.back())
+                    << " (same numbering dmp-dump --gen uses)." << std::endl;
         }
-        std::cerr << "  NOTE: -g takes the FILE number (10000 - actualGen), "
-                     "unlike dmp-dump --gen which takes the actual generation."
-                  << std::endl;
         return 1;
       }
     } else {
@@ -141,6 +155,10 @@ int main(int argc, char** argv) {
     std::istringstream iss(retrievedData, std::ios::binary);
     cereal::BinaryInputArchive ia(iss);
     ia(evalResults);
+  }
+  catch (const autoc::DmpCacheMissError& e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
   }
   catch (const std::exception& e) {
     std::cerr << "Error fetching/deserializing " << keyName << ": " << e.what() << std::endl;
@@ -166,6 +184,15 @@ int main(int argc, char** argv) {
                       evalResults.gp.size(), genome)) {
     std::cerr << "Error deserializing NN genome from archive" << std::endl;
     return 1;
+  }
+  // 044 FR-016 — refuse a genome trained on another input layout (incl. a
+  // same-count reorder) BEFORE re-serializing it, which would restamp it.
+  {
+    const std::string layoutErr = nn_check_genome_layout(genome);
+    if (!layoutErr.empty()) {
+      std::cerr << "Error: " << layoutErr << std::endl;
+      return 1;
+    }
   }
 
   // Set provenance: profile:bucket/key
@@ -198,6 +225,5 @@ int main(int argc, char** argv) {
   std::cout << "  Sigma:      " << std::fixed << std::setprecision(6) << genome.mutation_sigma << std::endl;
   std::cout << "  File size:  " << evalResults.gp.size() << " bytes" << std::endl;
 
-  Aws::ShutdownAPI(options);
   return 0;
 }

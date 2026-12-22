@@ -24,12 +24,15 @@
 // - Custom Eigen serialization (gp_vec3, gp_quat) uses element-wise saves (portable)
 // - Current implementation: deterministic within same architecture
 
+#include <algorithm>
 #include <cmath>
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 
 #include "autoc/util/socket_wrapper.h"
 #include "autoc/eval/aircraft_state.h"
+#include "autoc/nn/nn_inputs.h"         // 045 F-14 — kTargetDistScale_m, kClosingRateScale_mps, kCruiseSpeed_mps
+#include "autoc/eval/wind_variation.h"  // 043 t4 -- wind envelope (RPC-only)
 #include "autoc/eval/arena.h"               // FlightArena (030 M7a)
 #include "autoc/eval/beacon_config.h"
 #include "autoc/eval/camera_config.h"
@@ -236,6 +239,16 @@ struct WorkerInit {
   // run regardless (draw-and-discard, same convention as wind above).
   bool servoModelEnabled = false;
 
+  // 043 t4 (T087) -- per-scenario WIND ENVELOPE ranges: speed, turbulence
+  // intensity, gust length scale, thermal strength/count. HERE and not in
+  // ScenarioMetadata for the same load-bearing reason as cameraVariations:
+  // WorkerInit is RPC-only and never persisted, so adding it orphans no dmp.
+  // All ranges default to OFF (no change) -- with the ini keys absent the
+  // worker realizes the base wind exactly and t3's tier0 stays bitwise.
+  // The worker draws from the scenario's wind subseed AFTER drawnWindSeed
+  // (draw-and-discard), so the thermal/gust seed stream is unchanged.
+  autoc::eval::WindVariationConfig windVariation;
+
   // 041 T035 (FR-018a) — the fitness cone, primed to the worker so the step
   // score can be computed IN the tick path. The worker has no ConfigManager, so
   // without these it cannot score a tick at all. RPC-only struct, so adding
@@ -289,9 +302,37 @@ struct WorkerInit {
   // ablated dmp readable by the same analytics as an unablated one.
   std::vector<uint8_t> nnInputMask;  // raw-ok: per-slot flag buffer
 
+  // 045 latency/jitter + gyro-bias + compass-yaw parity upgrade (RPC-only,
+  // never persisted in .dmp.zst). Safe compiled defaults match pre-upgrade
+  // behavior; production .ini files set live 25 / 6.0 / 0.6 / 4.0 values.
+  int computeLatencyMsec = 10;
+  double computeLatencyJitterSigmaMsec = 0.0;
+  double craftGyroBiasSigmaDps = 0.0;
+  double craftCompassYawSigmaDeg = 0.0;
+
+  // 045 Phase 0d — Unified Surface 2 (S2B default / S2A via coreRadius, coreAngleDeg)
+  // + leaky streak + composite control-effort slew weight + min rabbit speed for
+  // crash-padding tick horizon (RPC-only; zero .dmp v6 break).
+  double fitCoreRadius = 0.0;
+  double fitApexOffset = 0.5;
+  double fitGoalAlong = -3.0;
+  double fitCoreAngleDeg = 0.0;
+  double fitStreakDecayRatio = 4.0;
+  double controlEffortSlewTau = 2.0;
+  double inavRcExpo = 65.0;
+  double rabbitSpeedMin = 8.0;
+
+  // 046 FR-005b — shared-wind airspace flag (RPC-only; zero .dmp schema break).
+  bool trackerChaseUseSourceWind = false;
+
+  // 046 US3 (FR-006/FR-007) — signal mode & composable REALISTIC layers (RPC-only).
+  autoc::eval::TrackerSignalMode trackerSignalMode = autoc::eval::TrackerSignalMode::PERFECT;
+  autoc::eval::SignalLayerConfig signalLayerConfig = autoc::eval::hb1DefaultSignalLayers();
+
   template<class Archive>
   void serialize(Archive& ar) {
     int m = static_cast<int>(mode);
+    int8_t sm = static_cast<int8_t>(trackerSignalMode);
     ar(m, sourceList, cameraConfig, beaconLeftConfig, beaconRightConfig,
        airframeObstruction, flightArena,
        signalConfig, acquisitionConfig, cameraVariations,
@@ -308,8 +349,21 @@ struct WorkerInit {
        // 041 T038 -- M2 envelope estimator, appended, no version bump
        envelopeSpanLo, envelopeSpanHi, envelopeCentroidRadius,
        // 041 T049 -- ablation mask, appended, no version bump
-       nnInputMask);
+       nnInputMask,
+       // 043 t4 T087 -- wind envelope ranges, appended, no version bump
+       windVariation,
+       // 045 parity upgrade -- latency/jitter + gyro-bias + compass-yaw
+       computeLatencyMsec, computeLatencyJitterSigmaMsec,
+       craftGyroBiasSigmaDps, craftCompassYawSigmaDeg,
+       // 045 Phase 0d -- Unified Surface 2 + leaky streak + control-effort tau/expo + rabbitSpeedMin (RPC-only)
+       fitCoreRadius, fitApexOffset, fitGoalAlong, fitCoreAngleDeg,
+       fitStreakDecayRatio, controlEffortSlewTau, inavRcExpo, rabbitSpeedMin,
+       // 046 FR-005b -- shared-wind airspace flag (RPC-only)
+       trackerChaseUseSourceWind,
+       // 046 US3 -- signal mode & composable layers (RPC-only)
+       sm, signalLayerConfig);
     mode = static_cast<Mode>(m);
+    trackerSignalMode = static_cast<autoc::eval::TrackerSignalMode>(sm);
   }
 };
 
@@ -334,13 +388,19 @@ struct EvalData {
   gp_scalar pCrashThisGen = static_cast<gp_scalar>(0.0);  // 030 M7d.b — gen-varying ramp
   gp_scalar variationScale = static_cast<gp_scalar>(1.0); // 030 V1.5 — gen-varying ramp [0..1]
 
+  // 045 perf #1 — when true, worker computes per-scenario ScenarioScore
+  // in-worker (via computeSingleScenarioScore) and replies with EvalResultsLite
+  // instead of full EvalResults. False for EliteReeval and EvaluateMode=1 so
+  // .dmp.zst persistence and tools are 100% unchanged.
+  bool liteResults = false;
+
   template<class Archive>
   void serialize(Archive& ar, const std::uint32_t version) {
     ar(gp, gpHash, isEliteReeval);
     int ct = static_cast<int>(controllerType);
     ar(ct);
     controllerType = static_cast<ControllerType>(ct);
-    ar(rabbitSpeedConfig, scenarioSequence, pCrashThisGen, variationScale);
+    ar(rabbitSpeedConfig, scenarioSequence, pCrashThisGen, variationScale, liteResults);
   }
 };
 CEREAL_CLASS_VERSION(EvalData, 1)
@@ -500,6 +560,21 @@ struct RecordedRunConfig {
   // the FLOOR, so a reader without the floor cannot recompute it.
   autoc::eval::FlightArena flightArena;
 
+  // 045 Phase 0d — Unified Surface 2 + leaky streak + post-expo control-effort
+  // tie-break + weight decay provenance (EvalResults v7). Stamped autoc-side so
+  // every v7 dmp is 100% self-describing for renderer, dmp-dump, and analytics
+  // without reading a drifted .ini or falling back to compiled defaults.
+  double fitCoreRadius = 0.0;
+  double fitApexOffset = 0.5;
+  double fitGoalAlong = -3.0;
+  double fitCoreAngleDeg = 0.0;
+  double fitStreakDecayRatio = 4.0;
+  double inavRcExpo = 65.0;
+  bool controlEffortTiebreak = true;
+  double controlEffortSlewTau = 2.0;
+  double lexicographicElitismBand = 0.005;
+  double nnWeightDecay = 0.003;
+
   template<class Archive>
   void serialize(Archive& ar) {
     ar(fitDistScaleBehind, fitDistScaleAhead, fitConeAngleDeg,
@@ -512,7 +587,12 @@ struct RecordedRunConfig {
        envelopeSpanLo, envelopeSpanHi, envelopeCentroidRadius,
        // 041 P2-4 — appended; the EvalResults v4 bump is what makes older dmps
        // fail loud rather than mis-read this tail.
-       flightArena);
+       flightArena,
+       // 045 Phase 0d — appended; the EvalResults v7 bump makes v6 and older
+       // dmps fail loud rather than mis-read this tail.
+       fitCoreRadius, fitApexOffset, fitGoalAlong, fitCoreAngleDeg,
+       fitStreakDecayRatio, inavRcExpo, controlEffortTiebreak,
+       controlEffortSlewTau, lexicographicElitismBand, nnWeightDecay);
   }
 };
 
@@ -587,6 +667,62 @@ struct ScenarioTicks {
   }
 };
 
+// 045 F-15 — Direct aerospace ZYX Tait-Bryan extraction returning [roll, pitch, yaw]
+// in radians (roll, yaw in (-pi, pi], pitch in [-pi/2, +pi/2]). Avoids Eigen's
+// eulerAngles(2,1,0) which returns [yaw, pitch, roll] and forces yaw into [0, pi],
+// flipping pitch/roll by pi whenever yaw < 0.
+inline gp_vec3 quatToTaitBryanRPY(const gp_quat& qIn) {
+  gp_quat q = qIn;
+  const gp_scalar n = q.norm();
+  if (!std::isnan(n) && n > static_cast<gp_scalar>(0) &&
+      std::abs(n - static_cast<gp_scalar>(1)) > static_cast<gp_scalar>(1e-6)) {
+    q.normalize();
+  }
+  const double qw = q.w(), qx = q.x(), qy = q.y(), qz = q.z();
+  const double sinr = 2.0 * (qw * qx + qy * qz);
+  const double cosr = 1.0 - 2.0 * (qx * qx + qy * qy);
+  const double roll = std::atan2(sinr, cosr);
+
+  const double sinp = std::clamp(2.0 * (qw * qy - qz * qx), -1.0, 1.0);
+  const double pitch = std::asin(sinp);
+
+  const double siny = 2.0 * (qw * qz + qx * qy);
+  const double cosy = 1.0 - 2.0 * (qy * qy + qz * qz);
+  const double yaw = std::atan2(siny, cosy);
+
+  return gp_vec3(static_cast<gp_scalar>(roll),
+                 static_cast<gp_scalar>(pitch),
+                 static_cast<gp_scalar>(yaw));
+}
+
+// 045 F-14 — Xiao playback RC & NN-unit unscaling helpers (single source of
+// truth shared by tools/renderer.cc text/binary loaders and unit tests).
+// Xiao encodes MSP PWM as (xiao/src/msplink.cpp:1205-1219):
+//   rc[0] roll     = 1500 + cmd * 500   (+1 = RWD)
+//   rc[1] pitch    = 1500 - cmd * 500   (+1 = nose UP -> inverted PWM!)
+//   rc[2] throttle = 1500 + cmd * 500   (+1 = full)
+inline gp_scalar xiaoRcToRollCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>((rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoRcToPitchCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>(-(rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoRcToThrottleCmd(float rc_us) {
+  return std::clamp(static_cast<gp_scalar>((rc_us - 1500.0f) / 500.0f),
+                    static_cast<gp_scalar>(-1.0f), static_cast<gp_scalar>(1.0f));
+}
+inline gp_scalar xiaoDistToMeters(float nn_dist) {
+  return static_cast<gp_scalar>(nn_dist * kTargetDistScale_m);
+}
+inline gp_scalar xiaoClosingRateToMps(float nn_closing_rate) {
+  return static_cast<gp_scalar>(nn_closing_rate * kClosingRateScale_mps);
+}
+inline gp_scalar xiaoAirspeedToMps(float nn_airspeed) {
+  return static_cast<gp_scalar>(nn_airspeed * kCruiseSpeed_mps);
+}
+
 struct EvalResults {
   std::vector<char> gp;
   uint64_t gpHash = 0;  // FNV-1a hash of gp buffer for verification
@@ -633,7 +769,19 @@ struct EvalResults {
   // ⚠️ The pre-break comparator CSVs had to be extracted BEFORE this bump —
   // see specs/041-m2-depth/measure/README.md. After it, the t1 dmps are
   // unreadable by any current binary, permanently.
-  static constexpr std::uint32_t kSchemaVersion = 4;
+  // 044 US2 — v4 → v5: ScenarioMetadata (serialized in scenario + scenarioList)
+  // gained craftClP. A v4 dmp read by this binary would mis-frame every
+  // scenario record after the first. The 043 dmps are read by tag `043-final`.
+  // 044 US1 — v5 → v6: the NN input vector grew 45 → 53 (M2 66 → 74) with the
+  // craft-sensor history (layout v4). AircraftState's count check already
+  // refuses a 45-wide tick; the bump names the cause. v5 dmps (smoke A, the
+  // 45-input baselines) are read by tag `044-last-45in`.
+  // 045 Phase 0d — v6 → v7: RecordedRunConfig gained the 10 Phase 0d provenance
+  // fields (Unified Surface 2 geometry, leaky streak decay, INAV RC expo,
+  // control-effort tie-break, lexicographic elitism band, weight decay) so
+  // renderer and dmp-dump carry zero silent fallback defaults. v6 dmps fail
+  // loud on v7 readers (Constitution V & VII).
+  static constexpr std::uint32_t kSchemaVersion = 7;
 
   template<class Archive>
   void serialize(Archive& ar, const std::uint32_t version) {
@@ -662,9 +810,11 @@ struct EvalResults {
           std::to_string(version) + ", this reader expects v" +
           std::to_string(kSchemaVersion) +
           (version < kSchemaVersion
-               ? " — the artifact predates the 041 contract break (FR-005) and"
-                 " cannot be read; re-bake it, or check out the code that"
-                 " produced it. There is deliberately no migration path."
+               ? " — the artifact predates this binary's schema and cannot be"
+                 " read; re-bake it, or check out the code that produced it"
+                 " (043 artifacts: tag 043-final; 044 pre-history: 044-last-45in)."
+                 " There is deliberately no"
+                 " migration path."
                : " — the artifact is NEWER than this binary; rebuild."));
     }
 
@@ -761,18 +911,16 @@ struct EvalResults {
           orientQuatF.normalize();
         }
 
-        Eigen::Matrix<gp_scalar, 3, 1> euler = orientQuatF.toRotationMatrix().eulerAngles(2, 1, 0);
-        gp_vec3 eulerWrapped;
-        for (int axis = 0; axis < 3; ++axis) {
-          eulerWrapped[axis] = std::atan2(std::sin(euler[axis]), std::cos(euler[axis]));
-        }
+        // 045 F-15: direct Tait-Bryan ZYX extraction in [roll, pitch, yaw] order
+        // (avoids Eigen eulerAngles(2,1,0) YPR order & yaw<0 branch flip).
+        const gp_vec3 rpy = quatToTaitBryanRPY(orientQuatF);
         snprintf(buf, sizeof(buf),
           "  Path %3zu:%3zu: Time %5ld Index %3d: pos[%8.2f %8.2f %8.2f] orientRPY[%8.2f %8.2f %8.2f] quat[%+7.4f %+7.4f %+7.4f %+7.4f] vel[%8.2f] pitch[%5.2f] roll[%5.2f] throttle[%5.2f]\n",
           i, j,
           aircraftState.getSimTimeMsec(),
           aircraftState.getThisPathIndex(),
           aircraftState.getPosition()[0], aircraftState.getPosition()[1], aircraftState.getPosition()[2],
-          eulerWrapped.x(), eulerWrapped.y(), eulerWrapped.z(),
+          rpy.x(), rpy.y(), rpy.z(),
           orientQuatF.w(), orientQuatF.x(), orientQuatF.y(), orientQuatF.z(),
           aircraftState.getRelVel(),
           aircraftState.getPitchCommand(),
@@ -797,15 +945,129 @@ struct EvalResults {
 //
 // ⚠️ Keep this in step with EvalResults::kSchemaVersion — the static_assert
 // below makes a one-sided edit a compile error rather than a runtime surprise.
-CEREAL_CLASS_VERSION(EvalResults, 4)
-static_assert(EvalResults::kSchemaVersion == 4,
+CEREAL_CLASS_VERSION(EvalResults, 7)
+static_assert(EvalResults::kSchemaVersion == 7,
               "EvalResults::kSchemaVersion and CEREAL_CLASS_VERSION(EvalResults, N) "
               "must agree — bump both or neither.");
+
+// 030 M11.wrap T088 — tracker-mode per-scenario diagnostics (moved here from
+// fitness_decomposition.h in 045 perf #1 so EvalResultsLite can serialize
+// ScenarioScore over RPC without circular includes). All fields observation-only.
+struct TrackerDiag {
+  int loss_geom_too_far = 0;     // computeStepScore < threshold, distTermSq dominates
+  int loss_geom_angle = 0;       // computeStepScore < threshold, angleTermSq dominates
+  int loss_geom_overshoot = 0;   // along > 0 (chase forward of rabbit, sharp ahead-ramp)
+  int loss_hull = 0;             // hull strike fired this tick (scenario-terminating; max 1)
+
+  // Visibility + ramp eligibility (per-scenario fractions, [0,1]).
+  float vis_frac = 0.0f;         // ticks with >=1 beacon visible / total ticks
+  float in_fit_ramp_frac = 0.0f; // ticks computeStepScore >= threshold / total ticks
+
+  // Range / closure / overrun stats (chase->target).
+  float range_min = 0.0f;        // m, min chase->target distance over scenario
+  float range_med = 0.0f;        // m, median
+  float range_p95 = 0.0f;        // m, 95th percentile
+  int closure_flips = 0;         // sign reversals of d(range)/dt (overshoot-recover count)
+  float max_closure_rate = 0.0f; // m/s, peak signed closure rate (+= closing)
+
+  // Forward-looking diagnostics (327-330 backlog entry).
+  int max_lost_sight_run = 0;    // ticks, longest run of "both beacons sentinel"
+  float spiral_ratio = 0.0f;     // mean per-tick |gyro| / max(|vel|, 1) — high = spiraling
+  float thrash_rate_pt = 0.0f;   // pitch-axis transitions per second (|d(out_pt)| > 0.5)
+  float thrash_rate_rl = 0.0f;   // roll-axis transitions per second
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    ar(loss_geom_too_far, loss_geom_angle, loss_geom_overshoot, loss_hull,
+       vis_frac, in_fit_ramp_frac,
+       range_min, range_med, range_p95, closure_flips, max_closure_rate,
+       max_lost_sight_run, spiral_ratio, thrash_rate_pt, thrash_rate_rl);
+  }
+};
+
+// Per-scenario fitness score (022 + 027 v4 + 043 T102; moved here in 045 perf #1
+// so EvalResultsLite can carry compact precomputed scores over RPC).
+// Re-exported via fitness_decomposition.h (which includes protocol.h).
+struct ScenarioScore {
+  gp_fitness score;            // Tracking (negated accumulated points, lower = better)
+  gp_fitness stability_score;  // Diagnostic only: per-tick (|out_pt|-1) + (|out_rl|-1) summed
+  gp_fitness energy_score;     // Convex throttle-power integral (>= 0, crash-padded; lower = better)
+  gp_fitness control_effort = 0.0; // 045 Phase 0d: composite magnitude+slew effort (crash-padded, RPC-only; lower = better)
+  gp_fitness excess_rotation = 0;  // 043 T102 diagnostic: craft_rotation - path_rotation (rad)
+  gp_fitness craft_rotation = 0;
+  gp_fitness path_rotation = 0;
+  bool crashed;
+  CrashReason crashReason;
+  autoc::eval::ArenaEgressKind egress_kind;  // 041 P2-4: bound attribution for Eval crashes
+  int steps_completed;
+  int steps_total;
+
+  // Streak diagnostics (tracking-only, for diagnostics not selection)
+  int maxStreak;
+  int totalStreakSteps;
+  gp_fitness maxMultiplier;
+
+  // 030 M11.wrap — tracker-mode diagnostics; zero in pathgen mode.
+  TrackerDiag tracker_diag;
+
+  ScenarioScore()
+      : score(0.0), stability_score(0.0), energy_score(0.0),
+        control_effort(0.0),
+        crashed(false), crashReason(CrashReason::None),
+        egress_kind(autoc::eval::ArenaEgressKind::NONE),
+        steps_completed(0), steps_total(0),
+        maxStreak(0), totalStreakSteps(0), maxMultiplier(1.0) {}
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    int cr = static_cast<int>(crashReason);
+    int ek = static_cast<int>(egress_kind);
+    ar(score, stability_score, energy_score, control_effort,
+       excess_rotation, craft_rotation, path_rotation,
+       crashed, cr, ek,
+       steps_completed, steps_total,
+       maxStreak, totalStreakSteps, maxMultiplier,
+       tracker_diag);
+    crashReason = static_cast<CrashReason>(cr);
+    egress_kind = static_cast<autoc::eval::ArenaEgressKind>(ek);
+  }
+};
+
+// 045 perf #1 — Compact worker->autoc RPC reply when EvalData::liteResults == true.
+// RPC-only (NEVER persisted to .dmp.zst; elite reeval and EvaluateMode=1 use full
+// EvalResults unchanged). Carries precomputed ScenarioScore[N] (computed in-worker
+// via computeSingleScenarioScore for 100% bitwise parity with full scoring) plus
+// summary counters, cutting per-individual wire payload ~2,000x (~44 KB vs ~80 MB)
+// and eliminating parent 12.8 GB RSS / deserialization overhead.
+struct EvalResultsLite {
+  uint64_t gpHash = 0;
+  std::vector<ScenarioScore> scenarioScores;
+  uint64_t totalTicks = 0;
+  int workerId = -1;
+  int workerPid = 0;
+  int workerEvalCounter = 0;
+
+  template<class Archive>
+  void serialize(Archive& ar) {
+    ar(gpHash, scenarioScores, totalTicks,
+       workerId, workerPid, workerEvalCounter);
+  }
+
+  void clear() {
+    gpHash = 0;
+    scenarioScores.clear();
+    totalTicks = 0;
+    workerId = -1;
+    workerPid = 0;
+    workerEvalCounter = 0;
+  }
+};
 
 struct WorkerContext {
   std::unique_ptr<TcpSocket> socket;
   pid_t childPid = 0;
   EvalResults evalResults;
+  EvalResultsLite evalResultsLite;
   int workerId = -1;
 };
 

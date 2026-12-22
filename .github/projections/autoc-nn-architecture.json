@@ -1,0 +1,27 @@
+{
+  "id": "autoc-nn-architecture",
+  "title": "M1 & M2 NN Architecture & Input Layout",
+  "extractor": {
+    "sources": [
+      ".github/projections/autoc-nn-architecture/extract.py"
+    ],
+    "command": [
+      "python3",
+      ".github/projections/autoc-nn-architecture/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "include/autoc/nn/nn_inputs.h",
+      "include/autoc/nn/topology.h",
+      "include/autoc/eval/aircraft_state.h",
+      "include/autoc/eval/selection.h",
+      "src/nn/evaluator.cc",
+      "tools/nn2cpp.cc",
+      "xiao/include/flight_log_format.h",
+      "xiao/src/msplink.cpp"
+    ]
+  },
+  "renderer": "graph-horizontal"
+}

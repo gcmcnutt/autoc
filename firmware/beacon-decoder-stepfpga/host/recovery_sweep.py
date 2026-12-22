@@ -18,19 +18,24 @@ Usage:  ~/.venvs/avr/bin/python recovery_sweep.py [--repeats 3] [--ladder "0.005
 import argparse, csv, os, re, subprocess, sys, time
 import serial
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ports import emitter_port
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TICK_MS = 25.0                    # BCN frame period (40 Hz)
 SEQ_MOD = 10000
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--port", default="/dev/ttyACM0")
+    p.add_argument("--port", default=None, help="emitter CDC; default = mEDBG resolved via /dev/serial/by-id")
     p.add_argument("--com", default="COM3")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--ladder", default="0.005,0.025,0.078,0.155,0.5,1,2,4,8",
                    help="comma-sep loss durations in seconds")
     p.add_argument("--csv", default=os.path.join(HERE, "results", "recovery_sweep.csv"))
-    return p.parse_args()
+    a = p.parse_args()
+    if a.port is None: a.port = emitter_port()
+    return a
 
 ATTACH_SH = os.path.abspath(os.path.join(HERE, "..", "..", "beacon-pod", "attach-medbg.sh"))
 
@@ -70,9 +75,22 @@ class Emitter:
                 if attempt == 1 and not self._reattach(): break
         return False
     def stop(self):    return self.cmd(b"\x44\x1f", "D31(stop)")
-    def restore(self): return self.cmd(b"\x52", "R")
+    def restore_200(self): return self.cmd(b"\x52", "R")  # RAW 'R': clears knobs AND jumps to 200 Hz nominal
+    def bench_rate(self): return self.cmd(b"\x48", "H")   # 120 Hz, the rig's rate of record
+    def restore(self):
+        # BENCH POLICY (operator 2026-08-19; completed 2026-08-20 with the 120 Hz retune). The rig is
+        # bench-rate ONLY — pod, decoder gateware and camera receiver are all pinned to 120 Hz, and the
+        # decoder has no 200 Hz template, so a 200 Hz emitter reads as NO LOCK *by design*.
+        # 'R' is the only command that clears the corruption/dropout/pulse knobs, but it ALSO jumps the
+        # chip clock to 200 — so every restore must put 'H' back. Folding that pairing into restore()
+        # itself (rather than leaving it to each caller) is what fixes regression.py: its 12 failures on
+        # 2026-08-20 were ALL "harness left the pod at 200 Hz and then asserted on lock". Callers that
+        # genuinely want the 200 Hz flight nominal must say restore_200() explicitly.
+        ok = self.restore_200()
+        return self.bench_rate() and ok
     def close(self):
-        try: self.restore()
+        try:
+            self.restore()          # already R-then-H; no harness exit leaves the pod at 200 Hz
         except Exception: pass
         finally:
             try: self.s.close()

@@ -11,10 +11,14 @@
 // See data-model.md §1 + plan.md M3.
 
 #include <cstdint>
+#ifndef ARDUINO
 #include <vector>
+#endif
 
 #include "autoc/types.h"
+#ifndef ARDUINO
 #include "autoc/rpc/scenario_metadata.h"  // ScenarioMetadata (factored out 030 M6e)
+#endif
 
 // Minimum tick count for a usable source scenario (3 seconds at 10 Hz NN
 // tick). Source scenarios shorter than this are typically truncated by
@@ -40,13 +44,16 @@ struct SourceTickSample {
     gp_quat orientation;      // target body→world quat
     gp_vec3 velocity;         // target velocity (NED, m/s)
 
+#ifndef ARDUINO
     // 030 M6e — cereal serialize for EvalData wire-protocol carry.
     template <class Archive>
     void serialize(Archive& ar) {
         ar(simTimeMsec, position, orientation, velocity);
     }
+#endif
 };
 
+#ifndef ARDUINO
 // One source scenario worth of target trajectory + the joint-PRNG variation
 // parameters that conditioned its recording. Per FR-001 + spec D13: each
 // tracker-mode scenario inherits its source-scenario's wind/entry/craft
@@ -63,3 +70,4 @@ struct SourceScenarioTrajectory {
         ar(sourceScenarioIndex, variation, samples);
     }
 };
+#endif

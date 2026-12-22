@@ -1,0 +1,2 @@
+heading: 2 static poses for 8 bearings (in order)
+  fewer static poses than bearings: hold each bearing still for >= --min-pose s

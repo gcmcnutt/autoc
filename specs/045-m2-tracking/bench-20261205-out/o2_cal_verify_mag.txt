@@ -1,0 +1,8 @@
+mag: 351 distinct samples
+  |m| (as logged) median 1017.7, 2–98 % spread 8.86%   R6b < 5%: FAIL
+  residual hard iron c = (-5.4, +5.9, +3.5)  (0.9% of the field)
+  residual soft iron (unit determinant):
+    [+0.9853 -0.0152 +0.0185]
+    [-0.0152 +1.0087 -0.0247]
+    [+0.0185 -0.0247 +1.0073]
+  dip: no static segments (hold still for >= 1 s at a few attitudes)

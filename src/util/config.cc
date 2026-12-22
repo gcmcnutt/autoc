@@ -1,9 +1,18 @@
 #include "autoc/util/config.h"
 #include "autoc/eval/aircraft_state.h"   // 037 T001 -- SIM_TIME_STEP_MSEC (cadence master)
+#include "autoc/eval/signal_model.h"     // 046 US3 -- parseTrackerSignalMode / parseSignalHoldMode
+#include "autoc/nn/nn_inputs.h"          // 045 F-07 -- kAccelScale_g
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <fstream>
 #include <cstdlib>
+#include <unordered_set>
 #include <INIReader.h>
-#include <ini.h>                        // 041 T006 -- INI_MAX_LINE, for the diagnostic hint
+#include <ini.h>                        // 041 T006 -- INI_MAX_LINE, ini_parse
+
+static_assert(static_cast<gp_scalar>(0.386) == autoc::eval::kBeaconMountY,
+              "AutocConfig beaconLeftMountY/beaconRightMountY defaults must match kBeaconMountY");
 
 #include <aws/core/Aws.h>
 #include <aws/s3/S3Client.h>
@@ -19,6 +28,9 @@ namespace {
 // expansion. Byte-identical to the prior hand-written reader calls:
 // int / unsigned short → GetInteger, double → GetReal, std::string → Get.
 template <typename T> T readIniField(INIReader& r, const char* key, const T& def);
+template <> bool readIniField<bool>(INIReader& r, const char* key, const bool& def) {
+    return r.GetBoolean("", key, def);
+}
 template <> int readIniField<int>(INIReader& r, const char* key, const int& def) {
     return static_cast<int>(r.GetInteger("", key, def));
 }
@@ -85,6 +97,117 @@ void reportIniParseError(const std::string& filename, int error, std::ostream& o
     }
 }
 
+namespace {
+std::string toLowerCopy(const char* s) {
+    std::string out(s ? s : "");
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+struct UnknownKeyScanCtx {
+    const std::unordered_set<std::string>* knownKeys;
+    std::vector<std::string>* unknowns;
+};
+
+int unknownKeyHandler(void* user, const char* section, const char* name, const char* /*value*/) {
+    if (!name) return 1;
+    auto* ctx = static_cast<UnknownKeyScanCtx*>(user);
+    const std::string sec(section ? section : "");
+    const std::string lowerKey = toLowerCopy(name);
+    if (!sec.empty()) {
+        ctx->unknowns->push_back("[" + sec + "] " + std::string(name));
+    } else if (ctx->knownKeys->find(lowerKey) == ctx->knownKeys->end()) {
+        ctx->unknowns->push_back(std::string(name));
+    }
+    return 1;
+}
+}  // namespace
+
+std::vector<std::string> findUnknownIniKeys(const std::string& filename) {
+    static const std::unordered_set<std::string> kKnownKeys = []() {
+        std::unordered_set<std::string> keys;
+#define X(type, field, key) keys.insert(toLowerCopy(key));
+        AUTOC_CONFIG_FIELDS(X)
+#undef X
+        return keys;
+    }();
+
+    std::vector<std::string> unknowns;
+    UnknownKeyScanCtx ctx{&kKnownKeys, &unknowns};
+    ini_parse(filename.c_str(), unknownKeyHandler, &ctx);
+    return unknowns;
+}
+
+bool accelScaleGValid(double accelScaleG) {
+    return std::isfinite(accelScaleG) &&
+           std::abs(accelScaleG - static_cast<double>(kAccelScale_g)) <= 1e-6;
+}
+
+bool simParityConfigValid(int computeLatencyMsec,
+                          double computeLatencyJitterSigmaMsec,
+                          double craftGyroBiasSigmaDps,
+                          double craftCompassYawSigmaDeg) {
+    return computeLatencyMsec >= 0 && computeLatencyMsec <= 45 &&
+           std::isfinite(computeLatencyJitterSigmaMsec) && computeLatencyJitterSigmaMsec >= 0.0 &&
+           std::isfinite(craftGyroBiasSigmaDps) && craftGyroBiasSigmaDps >= 0.0 &&
+           std::isfinite(craftCompassYawSigmaDeg) && craftCompassYawSigmaDeg >= 0.0;
+}
+
+bool phase0dConfigValid(const AutocConfig& cfg) {
+    return std::isfinite(cfg.fitDistScaleBehind) && cfg.fitDistScaleBehind > 0.0 &&
+           std::isfinite(cfg.fitDistScaleAhead) && cfg.fitDistScaleAhead > 0.0 &&
+           std::isfinite(cfg.fitConeAngleDeg) && cfg.fitConeAngleDeg > 0.0 &&
+           std::isfinite(cfg.fitCoreRadius) && cfg.fitCoreRadius >= 0.0 &&
+           std::isfinite(cfg.fitApexOffset) && cfg.fitApexOffset > 0.0 &&
+           std::isfinite(cfg.fitGoalAlong) && cfg.fitGoalAlong <= 0.0 &&
+           std::isfinite(cfg.fitCoreAngleDeg) && cfg.fitCoreAngleDeg >= 0.0 && cfg.fitCoreAngleDeg <= 180.0 &&
+           std::isfinite(cfg.fitStreakDecayRatio) && cfg.fitStreakDecayRatio >= 0.0 &&
+           std::isfinite(cfg.controlEffortSlewTau) && cfg.controlEffortSlewTau >= 0.0 &&
+           std::isfinite(cfg.inavRcExpo) && cfg.inavRcExpo >= 0.0 && cfg.inavRcExpo <= 100.0 &&
+           std::isfinite(cfg.lexicographicElitismBand) && cfg.lexicographicElitismBand >= 0.0 && cfg.lexicographicElitismBand <= 1.0 &&
+           std::isfinite(cfg.lexicaseScoreEpsScale) && cfg.lexicaseScoreEpsScale > 0.0 &&
+           std::isfinite(cfg.nnWeightDecay) && cfg.nnWeightDecay >= 0.0 && cfg.nnWeightDecay < 1.0;
+}
+
+bool trackerCameraAndSignalConfigValid(const AutocConfig& cfg, std::string* errOut) {
+    auto fail = [&](const std::string& msg) {
+        if (errOut) *errOut = msg;
+        return false;
+    };
+    if (cfg.cameraCount != 1) {
+        return fail("CameraCount = " + std::to_string(cfg.cameraCount) +
+                    " invalid; 046 supports single-camera (CameraCount = 1) only");
+    }
+    if (!std::isfinite(cfg.cameraMaxHalfAngleDeg) ||
+        cfg.cameraMaxHalfAngleDeg <= 0.0 || cfg.cameraMaxHalfAngleDeg > 90.0) {
+        return fail("CameraMaxHalfAngleDeg = " + std::to_string(cfg.cameraMaxHalfAngleDeg) +
+                    " invalid; must be in (0, 90]");
+    }
+    autoc::eval::TrackerSignalMode parsedMode;
+    if (!autoc::eval::parseTrackerSignalMode(cfg.trackerSignalMode, parsedMode)) {
+        return fail("TrackerSignalMode = '" + cfg.trackerSignalMode +
+                    "' invalid or missing; Mode = tracker requires explicit PERFECT or REALISTIC");
+    }
+    autoc::eval::SignalHoldMode parsedHold;
+    if (!autoc::eval::parseSignalHoldMode(cfg.signalHoldMode, parsedHold)) {
+        return fail("SignalHoldMode = '" + cfg.signalHoldMode +
+                    "' invalid; must be SENTINEL or EXPANDING_CONE");
+    }
+    if (!std::isfinite(cfg.signalQFixThreshold) ||
+        cfg.signalQFixThreshold < 0.0 || cfg.signalQFixThreshold > 1.0) {
+        return fail("SignalQFixThreshold must be in [0, 1]");
+    }
+    if (!std::isfinite(cfg.signalRateKneeDps) || cfg.signalRateKneeDps <= 0.0 ||
+        !std::isfinite(cfg.signalRateMaxDps) || cfg.signalRateMaxDps <= cfg.signalRateKneeDps) {
+        return fail("SignalRateKneeDps > 0 and SignalRateMaxDps > SignalRateKneeDps required");
+    }
+    if (!std::isfinite(cfg.signalTerrainPenaltyDb) || cfg.signalTerrainPenaltyDb < 0.0) {
+        return fail("SignalTerrainPenaltyDb must be >= 0");
+    }
+    return true;
+}
+
 void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
     if (initialized) {
         return;
@@ -103,6 +226,19 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
         exit(1);
     }
 
+    // 045 config hygiene — fail-loud on unknown or typo'd .ini keys (BACKLOG.md:589).
+    const std::vector<std::string> unknownKeys = findUnknownIniKeys(filename);
+    if (!unknownKeys.empty()) {
+        out << "FATAL ERROR: Unknown configuration key(s) in '" << filename << "':";
+        for (const auto& k : unknownKeys) {
+            out << " " << k;
+        }
+        out << std::endl
+            << "  Every key must be declared in AUTOC_CONFIG_FIELDS (include/autoc/util/config.h)."
+            << std::endl;
+        exit(1);
+    }
+
     config = new AutocConfig();
 
     // 034 FR-010 — parse every field from the single-source AUTOC_CONFIG_FIELDS
@@ -112,6 +248,18 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
 #define X(type, field, key) config->field = readIniField<type>(reader, key, config->field);
     AUTOC_CONFIG_FIELDS(X)
 #undef X
+
+    // === 045 F-07 — AccelScaleG compile-time coherence ====================
+    // evaluator.cc divides body specific force by compile-time kAccelScale_g.
+    // Changing AccelScaleG in .ini without changing kAccelScale_g would silently
+    // corrupt RecordedRunConfig and analytics while the NN stays on 8.0 g.
+    if (!accelScaleGValid(config->accelScaleG)) {
+        out << "FATAL ERROR: AccelScaleG = " << config->accelScaleG
+            << " != kAccelScale_g = " << kAccelScale_g
+            << ". The .ini accel scale and compiled NN constant (nn_inputs.h) must agree."
+            << std::endl;
+        exit(1);
+    }
 
     // === 037 T001 -- control-loop cadence coherence =====================
     // ControlIntervalMsec defaults to 100 like every other knob (a missing key
@@ -128,6 +276,50 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << ". The .ini cadence and the compiled tick constant must agree "
             << "(change both together when retraining at a new rate). Per "
             << "contracts/cadence-config.md." << std::endl;
+        exit(1);
+    }
+
+    // === 044 FR-011 — EvalVariationScale: -1 or [0, 1] ====================
+    if (!evalVariationScaleValid(config->evalVariationScale)) {
+        out << "FATAL ERROR: EvalVariationScale = " << config->evalVariationScale
+            << " is invalid; use -1 (the weights file's stored variation_scale) "
+            << "or a strength in [0, 1]. Per specs/044-m1-craft-history/"
+            << "contracts/config-keys.md." << std::endl;
+        exit(1);
+    }
+
+    // === 045 parity upgrade — latency/jitter/gyro-bias/compass-yaw ========
+    if (!simParityConfigValid(config->computeLatencyMsec,
+                              config->computeLatencyJitterSigmaMsec,
+                              config->craftGyroBiasSigmaDps,
+                              config->craftCompassYawSigmaDeg)) {
+        out << "FATAL ERROR: Invalid 045 parity parameters: "
+            << "ComputeLatencyMsec=" << config->computeLatencyMsec
+            << " (must be in [0, 45]), "
+            << "ComputeLatencyJitterSigmaMsec=" << config->computeLatencyJitterSigmaMsec
+            << ", CraftGyroBiasSigmaDps=" << config->craftGyroBiasSigmaDps
+            << ", CraftCompassYawSigmaDeg=" << config->craftCompassYawSigmaDeg
+            << " (all sigmas must be finite >= 0)." << std::endl;
+        exit(1);
+    }
+
+    // === 045 Phase 0d — objective / effort / elitism / weight-decay =======
+    if (!phase0dConfigValid(*config)) {
+        out << "FATAL ERROR: Invalid 045 Phase 0d parameters: "
+            << "FitDistScaleBehind=" << config->fitDistScaleBehind << " (> 0)"
+            << ", FitDistScaleAhead=" << config->fitDistScaleAhead << " (> 0)"
+            << ", FitConeAngleDeg=" << config->fitConeAngleDeg << " (> 0)"
+            << ", FitCoreRadius=" << config->fitCoreRadius
+            << ", FitApexOffset=" << config->fitApexOffset << " (must be > 0)"
+            << ", FitGoalAlong=" << config->fitGoalAlong << " (must be <= 0)"
+            << ", FitCoreAngleDeg=" << config->fitCoreAngleDeg << " (must be in [0, 180])"
+            << ", FitStreakDecayRatio=" << config->fitStreakDecayRatio
+            << ", ControlEffortSlewTau=" << config->controlEffortSlewTau
+            << ", InavRcExpo=" << config->inavRcExpo << " (must be in [0, 100])"
+            << ", LexicographicElitismBand=" << config->lexicographicElitismBand << " (must be in [0, 1])"
+            << ", LexicaseScoreEpsScale=" << config->lexicaseScoreEpsScale << " (must be > 0)"
+            << ", NNWeightDecay=" << config->nnWeightDecay << " (must be in [0, 1))."
+            << std::endl;
         exit(1);
     }
 
@@ -168,6 +360,21 @@ void ConfigManager::initialize(const std::string& filename, std::ostream& out) {
             << "(bucket holding TrackerSourceRun, e.g. autoc-m1; no s3Bucket fallback)"
             << std::endl;
         exit(1);
+    }
+    if (config->mode == "tracker") {
+        std::string err;
+        if (!trackerCameraAndSignalConfigValid(*config, &err)) {
+            out << "FATAL ERROR: " << err << std::endl;
+            exit(1);
+        }
+        if (config->trackerSignalMode == "REALISTIC" &&
+            !config->signalLayerSnrQuality &&
+            !config->signalLayerAcquisition &&
+            !config->signalLayerRateSmear &&
+            !config->signalLayerBackdropClutter) {
+            out << "WARNING: TrackerSignalMode = REALISTIC with all four SignalLayer* = 0 "
+                << "(equivalent to PERFECT except emission-darkness gate)" << std::endl;
+        }
     }
 
     // Print S3 configuration

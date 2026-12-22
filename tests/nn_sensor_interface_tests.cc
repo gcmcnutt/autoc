@@ -30,24 +30,18 @@ TEST(NNSensorInterface, PathgenInputCountMatchesNNInputs) {
     // ENVELOPE_SECS are REMOVED (ablation: zeroing IN_ENVELOPE *improves*
     // path-5 score by 0.3%, ENVELOPE_SECS costs 0.2%, both inside noise) and
     // SPECIFIC_ENERGY, BOUNDARY_CLOSURE_RATE and SCORE_GRAD_X/Y/Z are added.
-    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 45);
+    // 044: 45 → 53 — craft-sensor history (gyro p/q/r + accel z at 100/50 ms)
+    // beside each current value in the shared craft block.
+    // 046 Layout v5: 53 → 49 (−SPECIFIC_ENERGY −SCORE_GRAD_X/Y/Z).
+    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 49);
     EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), NN_INPUT_COUNT);
-    EXPECT_EQ(pathgen_meta_size(), 45u);
+    EXPECT_EQ(pathgen_meta_size(), 49u);
 }
 
-TEST(NNSensorInterface, TrackerInputCountIs66) {
-    // 030 M7a Session 2026-05-07 Q1: was 48 with HOME_X/Y/Z/HOME_DIST,
-    // then 45 with single DIST_TO_BOUNDARY_ALONG_VEL.
-    // 032 phase 1: 45 + 9 derived (span[6] + span_rate + tilt sin/cos) = 54.
-    // 038 FR-P0H: 54 + 4 situational-awareness (time_since_seen + inward_body
-    // xyz) = 58. (exit_dir sin/cos removed 038 US3 2026-07-05.)
-    // 041 US4: 58 + 5 (in_envelope + envelope_secs + accel xyz) = 63.
-    // 041 P2-2: 63 → 66, the SAME net +3 as pathgen — which is the point. The
-    // craft block is one struct now, so the modes cannot take different slot
-    // changes; 46 M2 target representation + 20 CraftCommonInputs = 66.
-    // ⚠️ Moves once more to 66 + N after T088 (FR-005a).
-    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 66);
-    EXPECT_EQ(tracker_meta_size(), 66u);
+TEST(NNSensorInterface, TrackerInputCountIs70) {
+    // 046 Layout v5: 74 → 70 (46 target + 24 CraftCommonInputs).
+    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 70);
+    EXPECT_EQ(tracker_meta_size(), 70u);
 }
 
 TEST(NNSensorInterface, PathgenMetaWellFormed) {
@@ -78,33 +72,34 @@ TEST(NNSensorInterface, PathgenAnchorPositions) {
     // explicit, traceable update — not a silent index shift.
     //
     // 041 P2-1/P2-2: 25 M1 target representation + 20 CraftCommonInputs = 45.
+    // 044: the craft block grew to 28 (gyro p/q/r and accel z each with 100/50 ms
+    // history beside the current value) = 53.
     EXPECT_EQ(static_cast<int>(PathgenInput::TARGET_X_TM5), 0);
     EXPECT_EQ(static_cast<int>(PathgenInput::TARGET_X_NOW), 5);
     EXPECT_EQ(static_cast<int>(PathgenInput::TARGET_Y_TM5), 6);
     EXPECT_EQ(static_cast<int>(PathgenInput::TARGET_Z_TM5), 12);
     EXPECT_EQ(static_cast<int>(PathgenInput::DIST_TM5), 18);
     EXPECT_EQ(static_cast<int>(PathgenInput::CLOSING_RATE), 24);
-    // ----- CraftCommonInputs, slots 25..44 -----
+    // ----- CraftCommonInputs, slots 25..48 (046 layout v5) -----
     EXPECT_EQ(static_cast<int>(PathgenInput::QUAT_W), 25);
     EXPECT_EQ(static_cast<int>(PathgenInput::AIRSPEED), 29);
-    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_P), 30);
-    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_R), 32);
-    EXPECT_EQ(static_cast<int>(PathgenInput::ACCEL_X), 33);
-    EXPECT_EQ(static_cast<int>(PathgenInput::ACCEL_Z), 35);
-    EXPECT_EQ(static_cast<int>(PathgenInput::SPECIFIC_ENERGY), 36);
-    EXPECT_EQ(static_cast<int>(PathgenInput::BOUNDARY_CLOSURE_RATE), 37);
-    EXPECT_EQ(static_cast<int>(PathgenInput::DIST_TO_BOUNDARY), 38);
-    EXPECT_EQ(static_cast<int>(PathgenInput::INWARD_BODY_X), 39);
-    EXPECT_EQ(static_cast<int>(PathgenInput::INWARD_BODY_Z), 41);
-    EXPECT_EQ(static_cast<int>(PathgenInput::SCORE_GRAD_X), 42);
-    EXPECT_EQ(static_cast<int>(PathgenInput::SCORE_GRAD_Y), 43);
-    EXPECT_EQ(static_cast<int>(PathgenInput::SCORE_GRAD_Z), 44);
-    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 45);
+    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_P_TM2), 30);
+    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_P), 32);
+    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_Q_TM2), 33);
+    EXPECT_EQ(static_cast<int>(PathgenInput::GYRO_R), 38);
+    EXPECT_EQ(static_cast<int>(PathgenInput::ACCEL_X), 39);
+    EXPECT_EQ(static_cast<int>(PathgenInput::ACCEL_Z_TM2), 41);
+    EXPECT_EQ(static_cast<int>(PathgenInput::ACCEL_Z), 43);
+    EXPECT_EQ(static_cast<int>(PathgenInput::BOUNDARY_CLOSURE_RATE), 44);
+    EXPECT_EQ(static_cast<int>(PathgenInput::DIST_TO_BOUNDARY), 45);
+    EXPECT_EQ(static_cast<int>(PathgenInput::INWARD_BODY_X), 46);
+    EXPECT_EQ(static_cast<int>(PathgenInput::INWARD_BODY_Z), 48);
+    EXPECT_EQ(static_cast<int>(PathgenInput::COUNT), 49);
 }
 
 TEST(NNSensorInterface, TrackerAnchorPositions) {
     // 041 P2-1: 46 M2 target representation (36 beacon + 9 derived + 1
-    // time-since-seen) + 20 CraftCommonInputs = 66.
+    // time-since-seen) + 20 CraftCommonInputs = 66; 044: + 8 history = 74.
     //
     // ⚠️ This enum was REORDERED at 041 P2-1. Pre-041 the craft slots were split
     // by the target block (quat at 36, then span/tilt, then inward at 55). A
@@ -123,18 +118,18 @@ TEST(NNSensorInterface, TrackerAnchorPositions) {
     // 038 FR-P0H (A) — the target-lost cue, tracker-only, so it belongs to the
     // TARGET block and not to the shared one.
     EXPECT_EQ(static_cast<int>(TrackerInput::TIME_SINCE_SEEN), 45);
-    // ----- CraftCommonInputs, slots 46..65 -----
+    // ----- CraftCommonInputs, slots 46..69 (046 layout v5) -----
     EXPECT_EQ(static_cast<int>(TrackerInput::QUAT_W), 46);
     EXPECT_EQ(static_cast<int>(TrackerInput::AIRSPEED), 50);
-    EXPECT_EQ(static_cast<int>(TrackerInput::GYRO_P), 51);
-    EXPECT_EQ(static_cast<int>(TrackerInput::ACCEL_X), 54);
-    EXPECT_EQ(static_cast<int>(TrackerInput::SPECIFIC_ENERGY), 57);
-    EXPECT_EQ(static_cast<int>(TrackerInput::BOUNDARY_CLOSURE_RATE), 58);
-    EXPECT_EQ(static_cast<int>(TrackerInput::DIST_TO_BOUNDARY), 59);
-    EXPECT_EQ(static_cast<int>(TrackerInput::INWARD_BODY_X), 60);
-    EXPECT_EQ(static_cast<int>(TrackerInput::SCORE_GRAD_X), 63);
-    EXPECT_EQ(static_cast<int>(TrackerInput::SCORE_GRAD_Z), 65);
-    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 66);
+    EXPECT_EQ(static_cast<int>(TrackerInput::GYRO_P_TM2), 51);
+    EXPECT_EQ(static_cast<int>(TrackerInput::GYRO_P), 53);
+    EXPECT_EQ(static_cast<int>(TrackerInput::ACCEL_X), 60);
+    EXPECT_EQ(static_cast<int>(TrackerInput::ACCEL_Z), 64);
+    EXPECT_EQ(static_cast<int>(TrackerInput::BOUNDARY_CLOSURE_RATE), 65);
+    EXPECT_EQ(static_cast<int>(TrackerInput::DIST_TO_BOUNDARY), 66);
+    EXPECT_EQ(static_cast<int>(TrackerInput::INWARD_BODY_X), 67);
+    EXPECT_EQ(static_cast<int>(TrackerInput::INWARD_BODY_Z), 69);
+    EXPECT_EQ(static_cast<int>(TrackerInput::COUNT), 70);
 }
 
 // 041 P2-1 — the assertion the refactor exists to make possible.
@@ -258,7 +253,7 @@ TEST(NNSensorInterface, PathgenMetaWalkProducesExistingHeaderText) {
         "  tgZ-5  tgZ-4  tgZ-3  tgZ-2  tgZ-1   tgZ0"
         "   ds-5   ds-4   ds-3   ds-2   ds-1    ds0"
         "  dd/dt"
-        // ----- CraftCommonInputs, slots 25..44 (041 P2-1) -----
+        // ----- CraftCommonInputs, slots 25..52 (041 P2-1; 044 history) -----
         // ⚠️ This walk no longer describes a LIVE output format: the per-step
         // data.dat writer was retired at 035 FR-P05 and the dmp is the training
         // trace. The test still earns its keep as a drift guard between the enum
@@ -267,10 +262,9 @@ TEST(NNSensorInterface, PathgenMetaWalkProducesExistingHeaderText) {
         // specs/019-improved-crrcsim/sim_response.py, which reads HISTORICAL
         // data.dat files frozen at the 021-era layout (see T047).
         "      qw      qx      qy      qz"
-        "     vel   gyrP   gyrQ   gyrR"
-        "    acX    acY    acZ"
-        "      Es    bClR    dBnd"
-        "    inX    inY    inZ"
-        "    sgX    sgY    sgZ";
+        "     vel gyrP-2 gyrP-1   gyrP gyrQ-2 gyrQ-1   gyrQ gyrR-2 gyrR-1   gyrR"
+        "    acX    acY  acZ-2  acZ-1    acZ"
+        "    bClR    dBnd"
+        "    inX    inY    inZ";
     EXPECT_EQ(walk.str(), expected);
 }

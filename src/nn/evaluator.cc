@@ -9,6 +9,9 @@
 #include <cmath>
 #include <array>
 #include <algorithm>
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 
 // ============================================================
@@ -45,41 +48,129 @@ int nn_hidden_state_count(const std::vector<int>& topology,
 }
 
 // ============================================================
-// T035: fast_tanh LUT — 512 entries, domain [-5, 5]
+// T035 / 045 perf #4: branchless fast_tanh LUT — 512 intervals, domain [-5, 5]
 // ============================================================
 
 namespace {
 constexpr int TANH_LUT_SIZE = 512;
 constexpr gp_scalar TANH_DOMAIN = static_cast<gp_scalar>(5.0f);
-std::array<gp_scalar, TANH_LUT_SIZE + 1> TANH_LUT{};
-bool TANH_LUT_INIT = false;
+// 512 / (2 * 5) = 51.2f — replaces fdiv #10.0 with a single multiply-add.
+constexpr gp_scalar kTanhLutScale =
+    static_cast<gp_scalar>(TANH_LUT_SIZE) / (static_cast<gp_scalar>(2.0f) * TANH_DOMAIN);
+constexpr gp_scalar kTanhLutHalf =
+    static_cast<gp_scalar>(TANH_LUT_SIZE) * static_cast<gp_scalar>(0.5f);
 
-inline void initTanhLut() {
-    if (TANH_LUT_INIT) return;
-    for (int i = 0; i <= TANH_LUT_SIZE; ++i) {
-        gp_scalar x = -TANH_DOMAIN + static_cast<gp_scalar>(2.0f) * TANH_DOMAIN
-                       * static_cast<gp_scalar>(i) / static_cast<gp_scalar>(TANH_LUT_SIZE);
-        TANH_LUT[i] = static_cast<gp_scalar>(std::tanh(x));
+struct TanhLutTable {
+    // +2 entries: knots [0..TANH_LUT_SIZE] plus duplicate guard [TANH_LUT_SIZE+1]
+    // so scaled == TANH_LUT_SIZE (i0 == 512, frac == 0) interpolates in-bounds
+    // with zero branches.
+    std::array<gp_scalar, TANH_LUT_SIZE + 2> val{};
+
+    TanhLutTable() {
+        for (int i = 0; i <= TANH_LUT_SIZE; ++i) {
+            const double x = -static_cast<double>(TANH_DOMAIN) +
+                             (2.0 * static_cast<double>(TANH_DOMAIN) * static_cast<double>(i)) /
+                             static_cast<double>(TANH_LUT_SIZE);
+            val[i] = static_cast<gp_scalar>(std::tanh(x));
+        }
+        val[TANH_LUT_SIZE / 2] = static_cast<gp_scalar>(0.0f);  // exact 0 at x = 0
+        val[TANH_LUT_SIZE + 1] = val[TANH_LUT_SIZE];            // guard for i0 == TANH_LUT_SIZE
     }
-    TANH_LUT_INIT = true;
+};
+
+const TanhLutTable kTanhLut{};
+
+inline gp_scalar fast_tanh_inline(gp_scalar x) {
+    // Map [-5, 5] -> [0, 512] via multiply-add, branchless clamp via fmin/fmax.
+    // Clamping scaled to [0, 512] handles +/-domain, +/-inf, and NaN with zero branches.
+    const gp_scalar scaled = std::fmin(
+        static_cast<gp_scalar>(TANH_LUT_SIZE),
+        std::fmax(static_cast<gp_scalar>(0.0f), x * kTanhLutScale + kTanhLutHalf));
+    const int i0 = static_cast<int>(scaled);
+    const gp_scalar frac = scaled - static_cast<gp_scalar>(i0);
+    const gp_scalar y0 = kTanhLut.val[i0];
+    const gp_scalar y1 = kTanhLut.val[i0 + 1];
+    return y0 + (y1 - y0) * frac;
 }
+
+#if defined(__ARM_NEON) && defined(__aarch64__)
+// 045 perf #4: 4-neuron-wide AArch64 NEON column-broadcast GEMV preserving exact
+// i = 0..in_size-1 accumulation order per neuron (lanes 0..3 = rows 0..3).
+// Uses vaddq_f32(acc, vmulq_laneq_f32(...)) so -O1 emits separate fmul+fadd
+// (bit-exact with nn2cpp unrolled scalar code) while -O3 contracts to 4-wide fmla.
+inline float32x4_t gemv_4rows_neon(const float* W_rows,
+                                   int in_size,
+                                   const float* x,
+                                   float32x4_t acc) {
+    const float* w0 = W_rows;
+    const float* w1 = W_rows + in_size;
+    const float* w2 = W_rows + 2 * in_size;
+    const float* w3 = W_rows + 3 * in_size;
+
+    int i = 0;
+    for (; i + 4 <= in_size; i += 4) {
+        const float32x4_t r0 = vld1q_f32(w0 + i);
+        const float32x4_t r1 = vld1q_f32(w1 + i);
+        const float32x4_t r2 = vld1q_f32(w2 + i);
+        const float32x4_t r3 = vld1q_f32(w3 + i);
+        const float32x4_t xv = vld1q_f32(x + i);
+
+        // 4x4 in-register transpose: c_k = [w0[i+k], w1[i+k], w2[i+k], w3[i+k]]
+        const float32x4_t t0 = vtrn1q_f32(r0, r1);
+        const float32x4_t t1 = vtrn2q_f32(r0, r1);
+        const float32x4_t t2 = vtrn1q_f32(r2, r3);
+        const float32x4_t t3 = vtrn2q_f32(r2, r3);
+        const float32x4_t c0 = vcombine_f32(vget_low_f32(t0), vget_low_f32(t2));
+        const float32x4_t c1 = vcombine_f32(vget_low_f32(t1), vget_low_f32(t3));
+        const float32x4_t c2 = vcombine_f32(vget_high_f32(t0), vget_high_f32(t2));
+        const float32x4_t c3 = vcombine_f32(vget_high_f32(t1), vget_high_f32(t3));
+
+        acc = vaddq_f32(acc, vmulq_laneq_f32(c0, xv, 0));
+        acc = vaddq_f32(acc, vmulq_laneq_f32(c1, xv, 1));
+        acc = vaddq_f32(acc, vmulq_laneq_f32(c2, xv, 2));
+        acc = vaddq_f32(acc, vmulq_laneq_f32(c3, xv, 3));
+    }
+    for (; i < in_size; ++i) {
+        const float col_arr[4] = {w0[i], w1[i], w2[i], w3[i]};
+        const float32x4_t col = vld1q_f32(col_arr);
+        acc = vaddq_f32(acc, vmulq_n_f32(col, x[i]));
+    }
+    return acc;
+}
+
+inline float32x4_t fast_tanh_neon4(float32x4_t x) {
+    const float32x4_t vscale = vdupq_n_f32(static_cast<float>(kTanhLutScale));
+    const float32x4_t vhalf  = vdupq_n_f32(static_cast<float>(kTanhLutHalf));
+    const float32x4_t vzero  = vdupq_n_f32(0.0f);
+    const float32x4_t vmax   = vdupq_n_f32(static_cast<float>(TANH_LUT_SIZE));
+    float32x4_t scaled = vaddq_f32(vmulq_f32(x, vscale), vhalf);
+    scaled = vminnmq_f32(vmax, vmaxnmq_f32(vzero, scaled));
+    const int32x4_t idx = vcvtq_s32_f32(scaled);
+    const float32x4_t frac = vsubq_f32(scaled, vcvtq_f32_s32(idx));
+
+    const int i0 = vgetq_lane_s32(idx, 0);
+    const int i1 = vgetq_lane_s32(idx, 1);
+    const int i2 = vgetq_lane_s32(idx, 2);
+    const int i3 = vgetq_lane_s32(idx, 3);
+    const float y0_arr[4] = {kTanhLut.val[i0],     kTanhLut.val[i1],
+                             kTanhLut.val[i2],     kTanhLut.val[i3]};
+    const float y1_arr[4] = {kTanhLut.val[i0 + 1], kTanhLut.val[i1 + 1],
+                             kTanhLut.val[i2 + 1], kTanhLut.val[i3 + 1]};
+    const float32x4_t y0 = vld1q_f32(y0_arr);
+    const float32x4_t y1 = vld1q_f32(y1_arr);
+    return vaddq_f32(y0, vmulq_f32(vsubq_f32(y1, y0), frac));
+}
+#endif
+
+#if defined(ARDUINO) && !defined(AUTOC_MODE_TRACKER)
+constexpr int kNNStackBufCap = 64;
+#else
+constexpr int kNNStackBufCap = 128;
+#endif
 } // namespace
 
 gp_scalar fast_tanh(gp_scalar x) {
-    initTanhLut();
-
-    // Clamp to domain
-    if (x <= -TANH_DOMAIN) return static_cast<gp_scalar>(-1.0f);
-    if (x >= TANH_DOMAIN) return static_cast<gp_scalar>(1.0f);
-
-    // Map x from [-5, 5] to [0, TANH_LUT_SIZE]
-    gp_scalar scaled = (x + TANH_DOMAIN) / (static_cast<gp_scalar>(2.0f) * TANH_DOMAIN)
-                       * static_cast<gp_scalar>(TANH_LUT_SIZE);
-    int i0 = static_cast<int>(scaled);
-    if (i0 < 0) i0 = 0;
-    if (i0 >= TANH_LUT_SIZE) i0 = TANH_LUT_SIZE - 1;
-    gp_scalar frac = scaled - static_cast<gp_scalar>(i0);
-    return TANH_LUT[i0] + (TANH_LUT[i0 + 1] - TANH_LUT[i0]) * frac;
+    return fast_tanh_inline(x);
 }
 
 // ============================================================
@@ -96,9 +187,9 @@ void nn_forward(const float* weights, const std::vector<int>& topology,
     // Double-buffer: alternate between buf_a and buf_b for layer I/O
     int max_layer = *std::max_element(topology.begin(), topology.end());
     // Use stack allocation for typical sizes, heap for unusual
-    float buf_a_stack[64], buf_b_stack[64];
-    float* buf_a = (max_layer <= 64) ? buf_a_stack : new float[max_layer];
-    float* buf_b = (max_layer <= 64) ? buf_b_stack : new float[max_layer];
+    float buf_a_stack[kNNStackBufCap], buf_b_stack[kNNStackBufCap];
+    float* buf_a = (max_layer <= kNNStackBufCap) ? buf_a_stack : new float[max_layer];
+    float* buf_b = (max_layer <= kNNStackBufCap) ? buf_b_stack : new float[max_layer];
 
     // Copy inputs to buf_a
     for (int i = 0; i < topology[0]; i++) {
@@ -117,12 +208,21 @@ void nn_forward(const float* weights, const std::vector<int>& topology,
         const float* W = w_ptr;
         const float* B = w_ptr + in_size * out_size;
 
-        for (int j = 0; j < out_size; j++) {
+        int j = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        for (; j + 4 <= out_size; j += 4) {
+            const float32x4_t acc = gemv_4rows_neon(W + j * in_size, in_size,
+                                                    current_in, vld1q_f32(B + j));
+            vst1q_f32(current_out + j, fast_tanh_neon4(acc));
+        }
+#endif
+        for (; j < out_size; j++) {
             float sum = B[j];
+            const float* w_row = W + j * in_size;
             for (int i = 0; i < in_size; i++) {
-                sum += W[j * in_size + i] * current_in[i];
+                sum += w_row[i] * current_in[i];
             }
-            current_out[j] = static_cast<float>(fast_tanh(static_cast<gp_scalar>(sum)));
+            current_out[j] = static_cast<float>(fast_tanh_inline(static_cast<gp_scalar>(sum)));
         }
 
         w_ptr += in_size * out_size + out_size;
@@ -140,7 +240,7 @@ void nn_forward(const float* weights, const std::vector<int>& topology,
     }
 
     // Clean up heap allocations if used
-    if (max_layer > 64) {
+    if (max_layer > kNNStackBufCap) {
         delete[] buf_a;
         delete[] buf_b;
     }
@@ -167,9 +267,9 @@ void nn_forward_recurrent(const float* weights,
     if (topology.size() < 2) return;
 
     int max_layer = *std::max_element(topology.begin(), topology.end());
-    float buf_a_stack[64], buf_b_stack[64];
-    float* buf_a = (max_layer <= 64) ? buf_a_stack : new float[max_layer];
-    float* buf_b = (max_layer <= 64) ? buf_b_stack : new float[max_layer];
+    float buf_a_stack[kNNStackBufCap], buf_b_stack[kNNStackBufCap];
+    float* buf_a = (max_layer <= kNNStackBufCap) ? buf_a_stack : new float[max_layer];
+    float* buf_b = (max_layer <= kNNStackBufCap) ? buf_b_stack : new float[max_layer];
 
     for (int i = 0; i < topology[0]; i++) buf_a[i] = inputs[i];
 
@@ -199,10 +299,38 @@ void nn_forward_recurrent(const float* weights,
         const float* W = w_ptr;
         const float* B = w_ptr + in_size * out_size;
 
-        for (int j = 0; j < out_size; j++) {
+        int j = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        for (; j + 4 <= out_size; j += 4) {
+            const float32x4_t xh = gemv_4rows_neon(W + j * in_size, in_size,
+                                                   current_in, vld1q_f32(B + j));
+            if (out_is_recurrent) {
+                const float* Whh_rows = whh_base + whh_offset + j * out_size;
+                const float* h_prev = hidden_state + hs_offset;
+                const float32x4_t hh = gemv_4rows_neon(Whh_rows, out_size,
+                                                       h_prev, vdupq_n_f32(0.0f));
+                const float32x4_t sum = vaddq_f32(xh, hh);
+                vst1q_f32(current_out + j, fast_tanh_neon4(sum));
+                if (telemetry) {
+                    float xh_a[4], hh_a[4];
+                    vst1q_f32(xh_a, xh);
+                    vst1q_f32(hh_a, hh);
+                    for (int k = 0; k < 4; ++k) {
+                        telemetry->xh_mag_sum += static_cast<double>(std::fabs(xh_a[k]));
+                        telemetry->hh_mag_sum += static_cast<double>(std::fabs(hh_a[k]));
+                    }
+                    telemetry->sample_count += 4;
+                }
+            } else {
+                vst1q_f32(current_out + j, fast_tanh_neon4(xh));
+            }
+        }
+#endif
+        for (; j < out_size; j++) {
             float xh_part = B[j];
+            const float* w_row = W + j * in_size;
             for (int i = 0; i < in_size; i++) {
-                xh_part += W[j * in_size + i] * current_in[i];
+                xh_part += w_row[i] * current_in[i];
             }
             float hh_part = 0.0f;
             if (out_is_recurrent) {
@@ -214,7 +342,7 @@ void nn_forward_recurrent(const float* weights,
                 }
             }
             const float sum = xh_part + hh_part;
-            current_out[j] = static_cast<float>(fast_tanh(static_cast<gp_scalar>(sum)));
+            current_out[j] = static_cast<float>(fast_tanh_inline(static_cast<gp_scalar>(sum)));
 
             // 028 telemetry: accumulate per-recurrent-neuron magnitudes when capture is on.
             // Skipped for non-recurrent neurons (out_is_recurrent==false) — the ratio
@@ -228,8 +356,8 @@ void nn_forward_recurrent(const float* weights,
 
         if (out_is_recurrent) {
             // Write h_t back to hidden_state (overwrites h_{t-1}).
-            for (int j = 0; j < out_size; j++) {
-                hidden_state[hs_offset + j] = current_out[j];
+            for (int k = 0; k < out_size; k++) {
+                hidden_state[hs_offset + k] = current_out[k];
             }
             hs_offset += out_size;
             whh_offset += out_size * out_size;
@@ -245,7 +373,7 @@ void nn_forward_recurrent(const float* weights,
     int out_size = topology.back();
     for (int i = 0; i < out_size; i++) outputs[i] = current_in[i];
 
-    if (max_layer > 64) {
+    if (max_layer > kNNStackBufCap) {
         delete[] buf_a;
         delete[] buf_b;
     }
@@ -365,21 +493,36 @@ static void writeCraftCommonInputs(const AircraftState& state,
         out.gyro_r = static_cast<float>(gyro.z()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
     }
 
-    // Body-frame specific force, g → NN units.
+    // 044 FR-001/002 — craft-sensor HISTORY from the craft ring (what the gather
+    // read on those ticks), same scales as the current values above. Lag ticks
+    // from the one definition, kNNCraftHistoryLagsMsec.
     {
-        const gp_vec3 sf = state.getSpecificForceG();
-        out.accel_x = static_cast<float>(sf.x()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
-        out.accel_y = static_cast<float>(sf.y()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
-        out.accel_z = static_cast<float>(sf.z()) / kAccelScale_g;  // raw-ok: NN-byte-format slot write
+        constexpr int kLagTm2 = kNNCraftHistoryLagsMsec[0] / SIM_TIME_STEP_MSEC;  // 100 ms
+        constexpr int kLagTm1 = kNNCraftHistoryLagsMsec[1] / SIM_TIME_STEP_MSEC;  // 50 ms
+        const AircraftState::CraftSample c2 = state.getHistoricalCraft(kLagTm2);
+        const AircraftState::CraftSample c1 = state.getHistoricalCraft(kLagTm1);
+        out.gyro_p_tm2 = static_cast<float>(c2.gyroRadS.x()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.gyro_p_tm1 = static_cast<float>(c1.gyroRadS.x()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.gyro_q_tm2 = static_cast<float>(c2.gyroRadS.y()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.gyro_q_tm1 = static_cast<float>(c1.gyroRadS.y()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.gyro_r_tm2 = static_cast<float>(c2.gyroRadS.z()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.gyro_r_tm1 = static_cast<float>(c1.gyroRadS.z()) / kGyroScale_radps;  // raw-ok: NN-byte-format slot write
+        out.accel_z_tm2 = static_cast<float>(c2.accelZ_g) / kAccelScale_g;        // raw-ok: NN-byte-format slot write
+        out.accel_z_tm1 = static_cast<float>(c1.accelZ_g) / kAccelScale_g;        // raw-ok: NN-byte-format slot write
     }
 
-    // Es, metres of energy height above the hard deck → NN units.
-    out.specific_energy =                                          // raw-ok: NN-byte-format slot write
-        static_cast<float>(state.getSpecificEnergy()) / kEnergyScale_m;
+    // Body-frame specific force, g → NN units (046 Phase 5B per-axis scales:
+    // acX ÷ 2 g, acY ÷ 1 g for knife-edge, acZ ÷ 8 g for high-G load axis).
+    {
+        const gp_vec3 sf = state.getSpecificForceG();
+        out.accel_x = static_cast<float>(sf.x()) / kAccelXScale_g;  // raw-ok: NN-byte-format slot write
+        out.accel_y = static_cast<float>(sf.y()) / kAccelYScale_g;  // raw-ok: NN-byte-format slot write
+        out.accel_z = static_cast<float>(sf.z()) / kAccelScale_g;   // raw-ok: NN-byte-format slot write
+    }
 
-    // Outward radial closure on the wall, m/s → cruise-normalized.
+    // Outward radial closure on the wall, m/s → 2x-cruise-normalized (26 m/s).
     out.boundary_closure_rate =                                    // raw-ok: NN-byte-format slot write
-        static_cast<float>(state.getBoundaryClosureRate()) / kCruiseSpeed_mps;
+        static_cast<float>(state.getBoundaryClosureRate()) / kBoundaryClosureRateScale_mps;
 
     // ⚠️ The two arena-derived slots below are the ONE place the gather still
     // computes rather than copies, and it is justified differently: they are
@@ -391,7 +534,7 @@ static void writeCraftCommonInputs(const AircraftState& state,
         const float dist_raw = static_cast<float>(   // raw-ok: NN-byte-format primitive
             autoc::eval::distanceToBoundary(state.getPosition(),
                                             state.getVelocity(), arena));
-        out.dist_to_boundary = std::tanh(dist_raw / kDistToBoundaryScale_m);  // raw-ok: NN-byte-format slot write
+        out.dist_to_boundary = std::exp(-dist_raw / kDistToBoundaryScale_m);  // raw-ok: NN-byte-format slot write
     }
     {
         const gp_vec3 inward = autoc::eval::inwardBodyDirection(
@@ -399,29 +542,6 @@ static void writeCraftCommonInputs(const AircraftState& state,
         out.inward_body_x = static_cast<float>(inward.x());  // raw-ok: NN-byte-format slot write
         out.inward_body_y = static_cast<float>(inward.y());  // raw-ok: NN-byte-format slot write
         out.inward_body_z = static_cast<float>(inward.z());  // raw-ok: NN-byte-format slot write
-    }
-
-    // ∂score/∂position (body, × streak multiplier) → bounded NN units.
-    //
-    // ⚠️ tanh of the NORM, direction preserved. Per-component tanh would bound
-    // the slot while ROTATING the vector, and the direction is the whole
-    // content of this input. Unbounded input: |∇θ| = 1/d diverges near the
-    // rabbit — see kScoreGradScale for the measured basis.
-    {
-        const gp_vec3 g = state.getScoreGradBody();
-        const gp_scalar norm = g.norm();
-        if (norm > static_cast<gp_scalar>(1e-9)) {
-            const float bounded = std::tanh(static_cast<float>(norm) / kScoreGradScale);  // raw-ok: NN-byte-format primitive
-            out.score_grad_x = static_cast<float>(g.x() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-            out.score_grad_y = static_cast<float>(g.y() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-            out.score_grad_z = static_cast<float>(g.z() / norm) * bounded;  // raw-ok: NN-byte-format slot write
-        } else {
-            // At the score maximum there is no uphill direction. Zero is the
-            // honest answer, and a test pins it.
-            out.score_grad_x = 0.0f;  // raw-ok: NN-byte-format slot write
-            out.score_grad_y = 0.0f;  // raw-ok: NN-byte-format slot write
-            out.score_grad_z = 0.0f;  // raw-ok: NN-byte-format slot write
-        }
     }
 }
 
@@ -564,14 +684,14 @@ void NNControllerBackend::evaluate(AircraftState& aircraftState, PathProvider& p
     aircraftState.setNNData(inputs, outputs, NN_OUTPUT_COUNT);
 }
 
+#endif  // ARDUINO — end of desktop-only NNControllerBackend
+
 // ============================================================
-// 030 M6d — Tracker mode (FR-006 + FR-016 + FR-019)
+// 030 M6d / 047 T036 — Tracker mode (FR-006 + FR-016 + FR-019 + FR-020)
 // ============================================================
-// Wrapped in #ifndef ARDUINO because xiao firmware cherry-picks this
-// .cc but doesn't need tracker-mode dispatch (xiao = pathgen-only per
-// FR-019 compile-time mode select). gather_tracker_inputs uses arena.h
-// which keeps things cereal-free but transitively pulls in the
-// FlightArena type definition; bodies are desktop-only.
+// Compiled on desktop AND on Xiao under AUTOC_MODE_TRACKER (xiaoblesense_m2_sim)
+// so desktop and onboard M2 share the exact single-source gather_tracker_inputs().
+#if !defined(ARDUINO) || defined(AUTOC_MODE_TRACKER)
 void gather_tracker_inputs(const AircraftState& chase,
                            const TrackerHistoryWindow& history,
                            const autoc::eval::FlightArena& arena,
@@ -593,21 +713,19 @@ void gather_tracker_inputs(const AircraftState& chase,
     // 032 PHASE 1 — Derived perceptual features (slots 36..44)
     // ====================================================================
 
-    // (1) beacon_pair_span[6] — copy cached values from history.span.
-    // Span was computed + CEP-gated upstream in projectAndShiftHistory; we
-    // just forward it here. Single computation site avoids divergent gating
-    // semantics between the autoc reference and crrcsim helper paths.
+    // (1) beacon_pair_span[6] — log10-encoded spherical pair separation
+    // (046-t2 / 041 Proposal C). `history.span[]` stays in physical radians
+    // for envelope estimation and telemetry; the NN sees uniform octave
+    // resolution `log10(max(span, 0.010) / 0.010)` with 0.0f when unavailable.
     for (int i = 0; i < 6; ++i) {
-        out.beacon_pair_span[i] = history.span[i];  // raw-ok: NN-byte-format primitive
+        out.beacon_pair_span[i] = autoc::eval::encode_log_span(history.span[i]);  // raw-ok: NN-byte-format primitive
     }
 
-    // (2) span_rate — signed RATE (rad/s, 040 T031) over the NOW↔TM1 lag gap
-    // (100 ms at every cadence; 037 T022 — was a raw one-tick diff). No own
-    // CEP-gate; mechanically derives from history.span. Per spec Q3 + R3 +
-    // data-model.md §3.1: visibility transitions produce signed step
-    // artifacts (acquired-then-lost → negative, lost-then-acquired →
-    // positive). Documented as intentional.
-    out.span_rate = (history.span[5] - history.span[4]) / kNNHistoryRecentGapSec;  // raw-ok: NN-byte-format primitive
+    // (2) span_rate — gated fractional closing rate tanh(d(ln span)/dt / 2.0)
+    // over 200 ms lag (slot 2 -> 5, fallback 100 ms / 50 ms right after lock).
+    // Strictly 0.0f across 0 <-> valid gating transitions (046-t2: eliminates
+    // the +/-27 rad/s fake spikes that drowned valid closing rate by 7.4x).
+    out.span_rate = autoc::eval::encode_log_span_rate(history.span, kNNHistoryLagsMsec);  // raw-ok: NN-byte-format primitive
 
     // (3) target_tilt — (sin θ, cos θ) over the port→starboard bearing line.
     // CEP-gate at "now": if EITHER beacon is untrusted, substitute neutral
@@ -651,7 +769,9 @@ void gather_tracker_inputs(const AircraftState& chase,
     // producer, never here.
     writeCraftCommonInputs(chase, arena, out.common);
 }
+#endif  // !defined(ARDUINO) || defined(AUTOC_MODE_TRACKER)
 
+#ifndef ARDUINO
 void NNControllerBackend::evaluateTracker(AircraftState& aircraftState,
                                           const TrackerInputs& inputs_in) {
     // 041 T049 — the tracker gather happens in the stepper, so the mask is

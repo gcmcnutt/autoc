@@ -1,19 +1,19 @@
 #include <main.h>
 #include <autoc/eval/aircraft_state.h>
+#include <autoc/eval/airspeed_estimator.h>
 #include <embedded_pathgen_selector.h>
 #include <autoc/eval/sensor_math.h>
 #include <autoc/nn/nn_input_computation.h>
-// 041 P5-3 — the three channels the xiao used to zero. All three are computed
-// from the SAME shared code the sim producer uses, never re-derived here:
-// craft_observations.h writes Es + boundary closure, FitnessComputer owns the
-// score-gradient closed form, envelope_state.h owns the streak accumulator.
+// 047 T005: retired FitnessComputer / EnvelopeState removed from Xiao;
+// craft_observations.h writes boundary closure, ConeConstants stays header-only
+// for M1 FileHeader provenance (FR-017, FR-021).
 #include <autoc/eval/craft_observations.h>
-#include <autoc/eval/envelope_state.h>
-#include <autoc/eval/fitness_computer.h>
 #include <autoc/imu/inav_quat_convention.h>
 #include <nn_program.h>
 #include <flight_log.h>
+#include <safety_guards.h>
 #include <mbed.h>
+#include <chrono>
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -22,15 +22,29 @@ MSP msp;
 
 State state;
 
-// NN Rabbit Path Following System
+// NN Rabbit / Virtual-Target Control System
+#ifdef AUTOC_MODE_TRACKER
+static autoc::eval::PerceptionCarryState m2_carry;
+static TrackerObservationRing m2_obs_ring;
+static SituationalAwarenessState m2_sa_state;
+static uint16_t m2_virtual_tick_idx = 0;
+static int m2_active_slot = 0;
+#else
 static EmbeddedPathSelector path_generator;
 static std::vector<Path> flight_path;
-static AircraftState aircraft_state;
 static Path gp_path_segment; // Current path segment for NN evaluator
+#endif
+static AircraftState aircraft_state;
+
+// 047 T005: retired onboard FitnessComputer (step_score logged as 0.0f in v9).
 
 // Test origin anchoring (captured at autoc enable; aircraft_state is expressed relative to this origin)
 static gp_vec3 test_origin_offset(0.0f, 0.0f, 0.0f);
 static bool test_origin_set = false;
+// 046 Phase 5B: horizontal wind snapshot latch — snapshots INAV's running
+// horizontal wind estimate ONLY on a LOITER (NAV_POSHOLD) -> AUTOC=Y edge,
+// persists across subsequent spans, and resets to (0, 0, 0) only on disarm.
+static autoc::eval::WindSnapshotLatch wind_snapshot_latch;
 
 // 039 FR-001 / D5 — engage-scoped arena. Resolved in the span-activation
 // path (below) from the codegen template + the engage point, BEFORE
@@ -51,22 +65,33 @@ static int current_path_index = 0;
 // 039 US3 — binary flight-log span bookkeeping (flight_log_format.h).
 static uint16_t span_id_counter = 0;     // flight-unique, reset at arm
 static bool nn_warmup_tick = false;      // true for the first tick after engage (recurrent_reset marker)
-// 041 P5-3 — span-scoped streak accumulator feeding the SCORE_GRAD_* weight.
-// Same mechanics as the sim producer (autoc/eval/envelope_state.h): ms-based,
-// resets on envelope EXIT only.
-static autoc::eval::EnvelopeState score_envelope;
-// Carried tangent, mirroring the sim's stepScorePrevTangent_: on the last
-// segment (no i+1) the previous tangent is the honest answer, not zero.
-static gp_vec3 score_tangent_prev = gp_vec3::UnitX();
+// 047 T005: EnvelopeState / score_tangent_prev removed with FitnessComputer.
 
 // 039 T019 — DWT cycle count of one unrolled NN eval; measured once per boot
 // at the first eval (one number per firmware image), carried in every
 // SpanSummary + reported on the console.
 static uint32_t dwt_eval_cycles = 0;
-constexpr gp_scalar XIAO_RABBIT_SPEED_MPS = 12.0f;  // Rabbit speed for xiao (m/s) — matches autoc.ini RabbitSpeedNominal
+constexpr gp_scalar XIAO_RABBIT_SPEED_MPS = kDefaultRabbitSpeedMps;  // 047 FR-009: shared nominal M1 speed (matches autoc.ini RabbitSpeedNominal)
 static gp_scalar rabbit_odometer = 0.0f;             // Distance along path (meters)
 static int selected_path_index = 0;  // Path selected from RC channel (0-5)
 static bool servo_reset_required = false;
+
+// 045 Safety Ladder guards (L2 reboot latch, L3 stale-MSP, L4 neutral/motor-off
+// stop frames, L6 1 s control-loop stall watchdog).
+static safety::EngageLatch reboot_engage_latch;
+static safety::MspStalenessGuard msp_staleness_guard;
+static safety::StopFrameSender stop_frame_sender;
+static safety::ControlLoopStallWatchdog stall_watchdog;
+static mbed::Ticker stall_watchdog_ticker;
+
+static void stallWatchdogCheckISR()
+{
+  const uint32_t now_ms = millis();
+  if (stall_watchdog.isStalled(now_ms))
+  {
+    faultGuardTriggerStallReset(stall_watchdog.last_tick_ms, now_ms);
+  }
+}
 
 // MSP Control Output Caching and scheduling
 static volatile int cached_roll_cmd = MSP_DEFAULT_CHANNEL_VALUE;
@@ -169,6 +194,8 @@ static const char* disengageReasonStr(flightlog::DisengageReason reason)
     case flightlog::kReasonMspStateFailure: return "MSP autoc state failure";
     case flightlog::kReasonMissingLocalState: return "missing local state";
     case flightlog::kReasonAutocCancelled: return "autoc cancelled";
+    case flightlog::kReasonNnOutputInvalid: return "NN output invalid";
+    case flightlog::kReasonMspStale: return "MSP stale";
     default: return "unknown";
   }
 }
@@ -180,11 +207,26 @@ static void stopAutoc(flightlog::DisengageReason reason, bool requireServoReset)
   bool latchBefore = servo_reset_required;
   state.autoc_enabled = false;
   rabbit_active = false;
+  stall_watchdog.onDisengage();
+  msp_staleness_guard.reset();
   test_origin_set = false;
   test_origin_offset = gp_vec3(0.0f, 0.0f, 0.0f);
+  // Note: wind_snapshot_latch is intentionally NOT cleared on span disengage
+  // so a LOITER->AUTOC snapshot persists across Span 2/3 until disarm.
   state.autoc_countdown = 0;
   resetPositionHistory();
   analogWrite(GREEN_PIN, 255);
+
+  if (wasAutoc || wasRabbit)
+  {
+    // 045 L4: send explicit neutral zero-rate + motor-off frames for >= 3 ticks
+    // (4 ticks = 200 ms @ 20 Hz) before going quiet, so INAV holds zero-rate /
+    // motorstop_on_low instead of the last rate & throttle command.
+    cached_roll_cmd = safety::StopFrameSender::kNeutralPwm;
+    cached_pitch_cmd = safety::StopFrameSender::kNeutralPwm;
+    cached_throttle_cmd = safety::StopFrameSender::kMotorOffPwm;
+    stop_frame_sender.trigger();
+  }
 
   if (requireServoReset)
   {
@@ -284,16 +326,13 @@ static gp_vec3 neuVectorToNedMeters(const int32_t vec_cm[3])
   return gp_vec3(north, east, down);
 }
 
-// INAV quaternion → aerospace q_EB (static-lookup-valid ONLY).
+// INAV quaternion (q_{NWU<-FLU}) → aerospace body→world quaternion (q_{NED<-FRD}).
 // Delegates to autoc::imu::inavQuatToAerospaceEB().
 //
-// ⚠️ Result is NOT a kinematically-valid NED q_EB. Do not feed into
-// Kalman/Mahony/Madgwick filters that also integrate body rates. Valid
-// for: direction cosines, Euler extraction, body-axis-in-world rotation
-// for rendering. See docs/COORDINATE_CONVENTIONS.md
-// "INAV NEU ↔ aerospace NED reflection" and the header for the full
-// rationale and empirical derivation (flight-20260417 at-rest accel
-// verification).
+// Conjugation by i = (0, 1, 0, 0) (proper 180° X-axis rotation in SO(3)) maps
+// both NWU→NED and FLU→FRD, giving (w, x, -y, -z). Preserves Hamilton
+// composition and satisfies dq'/dt = 0.5·q'⊗ω_FRD with (p, -q, -r).
+// See include/autoc/imu/inav_quat_convention.h and docs/COORDINATE_CONVENTIONS.md.
 //
 // Kept as a thin wrapper (not inlined at call sites) so grep still finds
 // "neuQuaternionToNed" as the boundary.
@@ -335,27 +374,18 @@ static void consoleHeartbeat(bool hasServoActivation, int pathIdx)
   // (UNSCALED; kAccelScale_g is applied at the slot write). |a| is the bench
   // sanity check: ~1.00 at rest on a table, whatever the attitude.
   gp_vec3 accel = aircraft_state.getSpecificForceG();
-  // The other three 041 channels. ⚠️ These read 0.00 until P5-3 part 2 computes
-  // them on the xiao — printing them is deliberate: a channel the policy is
-  // consuming as a constant zero should be VISIBLE on the bench, not something
-  // discovered post-flight from the log.
+  // 046 Layout v5 — craft diagnostics (SCORE_GRAD_* retired).
   gp_scalar es = aircraft_state.getSpecificEnergy();
   gp_scalar bclr = aircraft_state.getBoundaryClosureRate();
-  gp_vec3 sg = aircraft_state.getScoreGradBody();
-  // 041 P5-3 — Es / bClR / sg are produced ONLY inside the engaged tick path
-  // (they need the engage-resolved arena and the span's rabbit). When autoc is
-  // off they are not being computed, and printing the last engaged values makes
-  // stale numbers look live — the same dishonesty as printing a silent zero.
-  // Render them as "--" instead, which also shortens the disengaged line.
-  char chan[64];
+  char chan[48];
   if (state.autoc_enabled) {
-    snprintf(chan, sizeof(chan), "Es=%.1f bClR=%.2f sg=[%.2f,%.2f,%.2f]",
-             (double)es, (double)bclr, (double)sg.x(), (double)sg.y(), (double)sg.z());
+    snprintf(chan, sizeof(chan), "Es=%.1f bClR=%.2f",
+             (double)es, (double)bclr);
   } else {
-    snprintf(chan, sizeof(chan), "Es=-- bClR=-- sg=--");
+    snprintf(chan, sizeof(chan), "Es=-- bClR=--");
   }
   logPrint(INFO,
-           "hb: mspOK=%s pos_raw=[%.2f,%.2f,%.2f] pos=[%.2f,%.2f,%.2f] vel=[%.2f,%.2f,%.2f] quat=[%.3f,%.3f,%.3f,%.3f] gyro=[%.2f,%.2f,%.2f] accel=[%.2f,%.2f,%.2f] |a|=%.2f %s armed=%s fs=%s servo=%s autoc=%s rabbit=%s path=%d span=%u ticks=%lu drops=%lu",
+           "hb: mspOK=%s pos_raw=[%.2f,%.2f,%.2f] pos=[%.2f,%.2f,%.2f] vel=[%.2f,%.2f,%.2f] quat=[%.3f,%.3f,%.3f,%.3f] gyro=[%.2f,%.2f,%.2f] accel=[%.2f,%.2f,%.2f] |a|=%.2f %s armed=%s fs=%s rxOK=%s ovr=%s nav=%s%s fsPh=%u servo=%s autoc=%s rabbit=%s path=%d span=%u ticks=%lu drops=%lu",
            state.autoc_state_valid ? "Y" : "N",
            pos_raw.x(), pos_raw.y(), pos_raw.z(),
            pos_rel.x(), pos_rel.y(), pos_rel.z(),
@@ -366,6 +396,11 @@ static void consoleHeartbeat(bool hasServoActivation, int pathIdx)
            chan,
            state.isArmed() ? "Y" : "N",
            state.isFailsafe() ? "Y" : "N",
+           state.isRxLinkOk() ? "Y" : "N",
+           state.isMspOverride() ? "Y" : "N",
+           state.isNavPosXyValid() ? "X" : "-",
+           state.isNavPosZValid() ? "Z" : "-",
+           (unsigned)state.failsafePhase(),
            hasServoActivation ? "Y" : "N",
            state.autoc_enabled ? "Y" : "N",
            rabbit_active ? "Y" : "N",
@@ -401,7 +436,7 @@ static void mspUpdateNavControl()
   }
 
   // NN rabbit path following control - only if autoc is still enabled
-  if (!state.autoc_enabled || !rabbit_active || flight_path.empty())
+  if (!state.autoc_enabled || !rabbit_active)
   {
     return; // Exit early if NN control has been disabled
   }
@@ -410,11 +445,121 @@ static void mspUpdateNavControl()
   unsigned long current_time = millis();
   unsigned long elapsed_msec = current_time - rabbit_start_time;
 
-  // Check termination conditions
+  // Check termination conditions BEFORE mode-specific lookup (045 L3).
   if (elapsed_msec > GP_MAX_SINGLE_RUN_MSEC)
   {
-    logPrint(INFO, "Nav Control: Test run timeout (%.1fs) - stopping rabbit", elapsed_msec * GP_INV_1000);
+    logPrint(INFO, "Nav Control: Test run timeout (%.1fs) - stopping autoc", elapsed_msec * GP_INV_1000);
     stopAutoc(flightlog::kReasonTimeout, true);
+    return;
+  }
+
+  // 045 L3: stale-MSP guard — INAV's microsecond clock must advance between ticks
+  if (msp_staleness_guard.update(state.autoc_state.timestamp_us))
+  {
+    logPrint(ERROR, "Nav Control: INAV timestamp_us stalled at %lu us - disabling autoc",
+             (unsigned long)state.autoc_state.timestamp_us);
+    stopAutoc(flightlog::kReasonMspStale, true);
+    return;
+  }
+
+#ifdef AUTOC_MODE_TRACKER
+  const autoc::eval::EmbeddedVirtualTarget& vtarget = generatedM2VirtualTargets[m2_active_slot];
+  if (vtarget.samples == nullptr || m2_virtual_tick_idx >= vtarget.sample_count)
+  {
+    logPrint(INFO, "Nav Control: Virtual target trajectory complete (slot=%d scenario=%d ticks=%u %.1fs) - stopping autoc",
+             m2_active_slot, (int)vtarget.source_scenario_index,
+             (unsigned)m2_virtual_tick_idx, elapsed_msec * GP_INV_1000);
+    stopAutoc(flightlog::kReasonPathComplete, true);
+    return;
+  }
+
+  aircraft_state.setSimTimeMsec(elapsed_msec);
+  uint32_t eval_start_us = micros();
+
+  // Unpack recorded M1 virtual target pose (exact virtual NED frame)
+  const SourceTickSample target = autoc::eval::unpackTargetSample(
+      vtarget.samples[m2_virtual_tick_idx], static_cast<double>(elapsed_msec));
+  const autoc::eval::TickRuleConfig& rule_cfg = generatedNNProgramTickRuleConfig();
+
+  // Project beacons via shared PERFECT synthetic camera + advance perception state
+  const autoc::eval::PerceptionTickResult tick_res = autoc::eval::projectPerceptionTick(
+      aircraft_state, aircraft_state.getOrientation(), target, rule_cfg, m2_carry);
+  m2_obs_ring.push(tick_res.record);
+  TrackerHistoryWindow history = {};
+  m2_obs_ring.materialize(history);
+  autoc::eval::advanceSituationalAwareness(history, m2_sa_state);
+
+  // Shared craft observations + craft history ring (matching crrcsim_tracker_helper.cpp)
+  autoc::eval::writeCraftObservations(aircraft_state, nnActiveArena());
+  aircraft_state.setRabbitPosition(target.position);
+  aircraft_state.recordCraftHistory(aircraft_state.craftSampleNow());
+
+  TrackerInputs tracker_inputs = {};
+  gather_tracker_inputs(aircraft_state, history, nnActiveArena(),
+                        static_cast<float>(rule_cfg.cep_gate_threshold),
+                        m2_sa_state, tracker_inputs);
+
+  if (dwt_eval_cycles == 0) {
+    uint32_t c0 = DWT->CYCCNT;
+    generatedNNProgramM2(aircraft_state, tracker_inputs);
+    dwt_eval_cycles = DWT->CYCCNT - c0;
+    logPrint(INFO, "NN M2 eval cost: %lu cycles (%.1f us @64MHz, forward, unrolled)",
+             (unsigned long)dwt_eval_cycles, dwt_eval_cycles / 64.0f);
+  } else {
+    generatedNNProgramM2(aircraft_state, tracker_inputs);
+  }
+
+  // 045 L3: validate M2 NN inputs (70) and outputs (3)
+  const float* in = reinterpret_cast<const float*>(&aircraft_state.getTrackerInputs());
+  const float* out = aircraft_state.getNNOutputs();
+  const float pitch_out = static_cast<float>(aircraft_state.getPitchCommand());
+  const float roll_out = static_cast<float>(aircraft_state.getRollCommand());
+  const float throttle_out = static_cast<float>(aircraft_state.getThrottleCommand());
+  if (!safety::nnInputsValid(in, flightlog::kNumInputs) ||
+      !safety::nnOutputsValid(pitch_out, roll_out, throttle_out))
+  {
+    logPrint(ERROR,
+             "*** L3 SAFETY: Non-finite or out-of-range M2 NN I/O (out=[%.3f,%.3f,%.3f]) - disabling autoc",
+             (double)pitch_out, (double)roll_out, (double)throttle_out);
+    stopAutoc(flightlog::kReasonNnOutputInvalid, true);
+    return;
+  }
+
+  // 047 FR-024: non-terminating virtual hull contact diagnostic flag (bit 25)
+  uint32_t tick_status_flags = state.statusFlags();
+  const gp_scalar target_range = (target.position - aircraft_state.getPosition()).norm();
+  if (target_range < generatedNNProgramCrashHullRadiusM())
+  {
+    tick_status_flags |= flightlog::kStatusVirtualHullContact;
+  }
+
+  int roll_cmd = convertRollToMSPChannel(aircraft_state.getRollCommand());
+  int pitch_cmd = convertPitchToMSPChannel(aircraft_state.getPitchCommand());
+  int throttle_cmd = convertThrottleToMSPChannel(aircraft_state.getThrottleCommand());
+  updateCachedCommands(roll_cmd, pitch_cmd, throttle_cmd, eval_start_us);
+  pipeEvalEndUs = micros();
+
+  const uint16_t rc_sent[3] = {(uint16_t)roll_cmd, (uint16_t)pitch_cmd,
+                               (uint16_t)throttle_cmd};
+  const gp_vec3 craft_pos = aircraft_state.getPosition();
+  const gp_vec3 craft_vel = aircraft_state.getVelocity();
+  const float pos_t[3] = {(float)craft_pos.x(), (float)craft_pos.y(), (float)craft_pos.z()};
+  const float vel_t[3] = {(float)craft_vel.x(), (float)craft_vel.y(), (float)craft_vel.z()};
+  const float rabbit_t[3] = {(float)target.position.x(), (float)target.position.y(), (float)target.position.z()};
+  const float target_q[4] = {(float)target.orientation.w(), (float)target.orientation.x(),
+                             (float)target.orientation.y(), (float)target.orientation.z()};
+  flightLogTick(current_time, in, out, pos_t, vel_t, rabbit_t, nn_warmup_tick,
+                (int8_t)selected_path_index, rc_sent,
+                state.autoc_state_valid, /*step_score=*/0.0f,
+                state.autoc_state.timestamp_us, tick_status_flags, target_q);
+  m2_virtual_tick_idx++;
+  nn_warmup_tick = false;
+  stall_watchdog.markTick(millis());
+#else
+  if (flight_path.empty())
+  {
+    logPrint(WARNING, "Nav Control: Empty flight path while engaged - stopping rabbit");
+    stopAutoc(flightlog::kReasonPathComplete, true);
     return;
   }
 
@@ -456,63 +601,8 @@ static void mspUpdateNavControl()
     gp_vec3 target_local = aircraft_state.getOrientation().inverse() * craftToTarget;
     float dist_now = static_cast<float>(target_local.norm());
 
-    // ------------------------------------------------------------------
-    // 041 P5-3 — the three channels the xiao used to feed the NN as ZEROS.
-    //
-    // ⚠️ MIRRORS THE SIM PRODUCER, it does not re-derive it. The geometry here
-    // is the SEGMENT geometry (flight_path[i].start and the next segment),
-    // matching inputdev_autoc.cpp's score path — NOT the interpolated targetPos
-    // the direction-cosine inputs use. The two differ by less than one 0.4 m
-    // segment, but the gradient must describe the same rabbit the OBJECTIVE
-    // scored, or the policy is handed an uphill direction for a target the
-    // reward never used.
-    //
-    // Es and the boundary closure rate come from the shared writer so the
-    // energy datum and the containment floor are one number, not two.
-    {
-      autoc::eval::writeCraftObservations(aircraft_state, nnActiveArena());
-
-      const autoc::eval::ConeConstants& cone = generatedNNProgramConeConstants();
-      const FitnessComputer scorer(
-          cone.distScaleBehind, cone.distScaleAhead, cone.coneAngleDeg,
-          cone.streakThreshold,
-          std::max(1, static_cast<int>(cone.streakRampSec /
-                                       (MSP_LOOP_INTERVAL_MSEC / 1000.0))),
-          1.0 /* multiplier unused: raw step score only, as in the sim */);
-
-      gp_vec3 scoreGradBody = gp_vec3::Zero();
-      const int segIdx = current_path_index;
-      if (segIdx >= 0 && segIdx < (int)flight_path.size()) {
-        gp_vec3 rabbitSeg = flight_path[segIdx].start;
-        gp_vec3 segTangent = score_tangent_prev;
-        if (segIdx + 1 < (int)flight_path.size()) {
-          gp_vec3 t = flight_path[segIdx + 1].start - rabbitSeg;
-          const double tnorm = t.norm();
-          if (tnorm > 0.01) { segTangent = t / tnorm; score_tangent_prev = segTangent; }
-        }
-        const gp_vec3 offset = aircraft_state.getPosition() - rabbitSeg;
-        const double along = offset.dot(segTangent);
-        const double lateralDist = (offset - along * segTangent).norm();
-        const double stepScore = scorer.decomposeStepScore(along, lateralDist).score;
-
-        // One accumulator for the tick, advanced with the wall-clock interval
-        // (ms-based so a cadence change re-derives rather than rescales).
-        score_envelope.advance(stepScore >= cone.streakThreshold,
-                               static_cast<double>(MSP_LOOP_INTERVAL_MSEC));
-        const double multiplier =
-            1.0 + (cone.streakMultiplierMax - 1.0) *
-                      static_cast<double>(score_envelope.normalizedSecs(cone.streakRampSec));
-
-        // world -> body, the same convention as inwardBodyDirection. Stored
-        // RAW (unbounded); the gather applies tanh(norm/kScoreGradScale) with
-        // the direction preserved.
-        const gp_vec3 gradWorld = scorer.scoreGradientWorld(offset, segTangent);
-        scoreGradBody = (aircraft_state.getOrientation().inverse() * gradWorld) *
-                        static_cast<gp_scalar>(multiplier);
-      }
-      aircraft_state.setScoreGradBody(scoreGradBody);
-    }
-    // ------------------------------------------------------------------
+    // Shared craft observations (boundary closure, dist-to-boundary).
+    autoc::eval::writeCraftObservations(aircraft_state, nnActiveArena());
 
     // Path tangent for singularity fallback (dist < 1e-4m)
     gp_vec3 posAhead = getInterpolatedTargetPosition(pathProvider, rabbit_odometer, 0.5f);
@@ -526,11 +616,10 @@ static void mspUpdateNavControl()
 
     // Record direction cosines to temporal history before NN evaluation
     aircraft_state.setRabbitPosition(targetPos);
-    aircraft_state.recordErrorHistory(dir, dist_now, millis());
+    aircraft_state.recordErrorHistory(dir, dist_now, millis(),
+                                      aircraft_state.craftSampleNow());  // 044 FR-002
 
-    // Run NN: gathers 37 inputs (038 contract), forward pass, sets
-    // pitch/roll/throttle commands. T019: the first eval after boot is
-    // cycle-counted via DWT (one number per firmware image).
+    // Run NN: gathers inputs, forward pass, sets pitch/roll/throttle commands.
     if (dwt_eval_cycles == 0) {
       uint32_t c0 = DWT->CYCCNT;
       generatedNNProgram(pathProvider, aircraft_state, 0.0f);
@@ -541,6 +630,22 @@ static void mspUpdateNavControl()
       generatedNNProgram(pathProvider, aircraft_state, 0.0f);
     }
 
+    // 045 L3: validate NN inputs and outputs
+    const float* in = reinterpret_cast<const float*>(&aircraft_state.getNNInputs());
+    const float* out = aircraft_state.getNNOutputs();
+    const float pitch_out = static_cast<float>(aircraft_state.getPitchCommand());
+    const float roll_out = static_cast<float>(aircraft_state.getRollCommand());
+    const float throttle_out = static_cast<float>(aircraft_state.getThrottleCommand());
+    if (!safety::nnInputsValid(in, flightlog::kNumInputs) ||
+        !safety::nnOutputsValid(pitch_out, roll_out, throttle_out))
+    {
+      logPrint(ERROR,
+               "*** L3 SAFETY: Non-finite or out-of-range NN I/O (out=[%.3f,%.3f,%.3f]) - disabling autoc",
+               (double)pitch_out, (double)roll_out, (double)throttle_out);
+      stopAutoc(flightlog::kReasonNnOutputInvalid, true);
+      return;
+    }
+
     // Convert NN-controlled aircraft commands to MSP RC values and cache them
     int roll_cmd = convertRollToMSPChannel(aircraft_state.getRollCommand());
     int pitch_cmd = convertPitchToMSPChannel(aircraft_state.getPitchCommand());
@@ -548,14 +653,6 @@ static void mspUpdateNavControl()
     updateCachedCommands(roll_cmd, pitch_cmd, throttle_cmd, eval_start_us);
     pipeEvalEndUs = micros();
 
-    // 039 US3 (T013/FR-014): per-tick recording goes to the binary flight log
-    // ONLY — the interim NN: text line is deleted (no parallel writers,
-    // Constitution III). Honest recording: the 37 floats are the post-gather
-    // values the NN consumed this tick (NNInputs layout = PathgenInput slot
-    // order = the log's scale-table order). v2 telemetry: craft pos/vel
-    // (virtual frame / NED) + ground-truth rabbit for the renderer.
-    const float* in = reinterpret_cast<const float*>(&aircraft_state.getNNInputs());
-    const float* out = aircraft_state.getNNOutputs();
     const uint16_t rc_sent[3] = {(uint16_t)roll_cmd, (uint16_t)pitch_cmd,
                                  (uint16_t)throttle_cmd};
     const gp_vec3 craft_pos = aircraft_state.getPosition();
@@ -565,21 +662,25 @@ static void mspUpdateNavControl()
     const float rabbit_t[3] = {(float)targetPos.x(), (float)targetPos.y(), (float)targetPos.z()};
     flightLogTick(current_time, in, out, pos_t, vel_t, rabbit_t, nn_warmup_tick,
                   (int8_t)selected_path_index, rc_sent,
-                  state.autoc_state_valid);
+                  state.autoc_state_valid, /*step_score=*/0.0f,
+                  state.autoc_state.timestamp_us, state.statusFlags());
     nn_warmup_tick = false;
+    stall_watchdog.markTick(millis());
   }
+#endif
 }
 
-// 039 candidate identity banner (FR-002 item 1): topology + ids baked by
-// nn2cpp; must match the intended flight candidate. Printed at setup and at
-// every autoc engage (operator 2026-07-11, matching the old switch-enable
-// identity print — boot-time output is unseen since the monitor attaches
-// after USB re-enumeration).
+// 039 candidate identity banner (FR-002 item 1)
 static void printCandidateBanner()
 {
   const autoc::eval::FlightArena& tpl = generatedNNProgramArenaTemplate();
   logPrint(INFO,
-           "NN candidate: topology=%s inputs=%d weights=%d weight_id=%02x%02x%02x%02x%02x%02x%02x%02x firmware_id=%02x%02x%02x%02x%02x%02x%02x%02x arenaTemplate=[R=%.0f F=%.0f C=%.0f]",
+           "NN candidate: mode=%s topology=%s inputs=%d weights=%d weight_id=%02x%02x%02x%02x%02x%02x%02x%02x firmware_id=%02x%02x%02x%02x%02x%02x%02x%02x arenaTemplate=[R=%.0f F=%.0f C=%.0f]",
+#ifdef AUTOC_MODE_TRACKER
+           "M2_SIM",
+#else
+           "M1_PATHGEN",
+#endif
            generatedNNTopologyString, generatedNNInputCount, generatedNNWeightCount,
            generatedNNWeightId[0], generatedNNWeightId[1], generatedNNWeightId[2],
            generatedNNWeightId[3], generatedNNWeightId[4], generatedNNWeightId[5],
@@ -588,6 +689,55 @@ static void printCandidateBanner()
            generatedNNFirmwareId[3], generatedNNFirmwareId[4], generatedNNFirmwareId[5],
            generatedNNFirmwareId[6], generatedNNFirmwareId[7],
            tpl.radius_m, tpl.floor_agl_m, tpl.ceiling_agl_m);
+#ifdef AUTOC_MODE_TRACKER
+  logPrint(INFO,
+           "M2 library: id=%02x%02x%02x%02x%02x%02x%02x%02x slots=[%d,%d,%d,%d,%d,%d] hullR=%.2fm src=%s",
+           generatedM2SourceLibraryId[0], generatedM2SourceLibraryId[1],
+           generatedM2SourceLibraryId[2], generatedM2SourceLibraryId[3],
+           generatedM2SourceLibraryId[4], generatedM2SourceLibraryId[5],
+           generatedM2SourceLibraryId[6], generatedM2SourceLibraryId[7],
+           (int)generatedM2VirtualTargets[0].source_scenario_index,
+           (int)generatedM2VirtualTargets[1].source_scenario_index,
+           (int)generatedM2VirtualTargets[2].source_scenario_index,
+           (int)generatedM2VirtualTargets[3].source_scenario_index,
+           (int)generatedM2VirtualTargets[4].source_scenario_index,
+           (int)generatedM2VirtualTargets[5].source_scenario_index,
+           (double)generatedNNProgramCrashHullRadiusM(),
+           generatedM2SourceRunKey);
+#endif
+}
+
+// 047 FR-019 — shared engage-origin anchoring helper invoked identically by
+// both M1 (pathgen) and M2 (virtual-target tracker) on every AUTOC engage edge.
+static uint8_t anchorEngageOrigin()
+{
+  test_origin_offset = neuVectorToNedMeters(state.autoc_state.pos);
+  test_origin_set = true;
+
+  const bool isPosholdNow = (state.autoc_state.status_flags & AUTOC_STATUS_NAV_POSHOLD) != 0;
+  const bool windValid = (state.autoc_state.status_flags & AUTOC_STATUS_WIND_VALID) != 0;
+  const bool windUpdatedThisSpan = wind_snapshot_latch.onAutocEngage(
+      isPosholdNow, windValid,
+      static_cast<gp_scalar>(state.autoc_state.est_wind_x_cms) * static_cast<gp_scalar>(0.01f),
+      static_cast<gp_scalar>(state.autoc_state.est_wind_y_cms) * static_cast<gp_scalar>(0.01f));
+  const uint8_t windSnapFlags =
+      (wind_snapshot_latch.hasLatchedSnapshot ? flightlog::kWindSnapLatched : 0u) |
+      (windUpdatedThisSpan                    ? flightlog::kWindSnapFreshThisSpan : 0u) |
+      (windValid                              ? flightlog::kWindSnapInavValid : 0u);
+  logPrint(INFO, "Wind snapshot (%s): N=%.2f E=%.2f m/s (poshold=%d valid=%d flags=0x%02x)",
+           windUpdatedThisSpan ? "latched on LOITER->AUTOC" : "kept",
+           (double)wind_snapshot_latch.snapshotNedMps.x(),
+           (double)wind_snapshot_latch.snapshotNedMps.y(),
+           isPosholdNow ? 1 : 0, windValid ? 1 : 0, (unsigned)windSnapFlags);
+
+  engage_arena = autoc::eval::resolveEngageArena(
+      generatedNNProgramArenaTemplate(), test_origin_offset);
+  logPrint(INFO,
+           "Engage: arena origin NED=[%.2f,%.2f,%.2f] floorZ=%.1f ceilZ=%.1f up=%.1f down=%.1f - NN state reset",
+           engage_arena.origin_ned.x(), engage_arena.origin_ned.y(),
+           engage_arena.origin_ned.z(), engage_arena.floor_z_ned,
+           engage_arena.ceiling_z_ned, engage_arena.up_m, engage_arena.down_m);
+  return windSnapFlags;
 }
 
 void msplinkSetup()
@@ -604,6 +754,10 @@ void msplinkSetup()
   {
     state.command_buffer.channel[i] = MSP_DEFAULT_CHANNEL_VALUE;
   }
+  // Safe non-neutral defaults: throttle off (CH3=1000) and NAV POSHOLD/RTH OFF
+  // (CH8=1000; 1500 sits inside POSHOLD 1300-1700 under msp_override_channels=175).
+  state.command_buffer.channel[2] = safety::StopFrameSender::kMotorOffPwm;
+  state.command_buffer.channel[7] = 1000;
 
   // No ticker — single 20Hz loop in controllerUpdate() handles sends
   pipelineStats.reset();
@@ -614,6 +768,11 @@ void msplinkSetup()
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+  // 045 L6 — 1 s control-loop stall watchdog checked every 100 ms by mbed Ticker.
+  // Only trips while engaged (stall_watchdog.engaged == true); writes a .noinit
+  // breadcrumb and calls NVIC_SystemReset() so L2 blocks re-engagement.
+  stall_watchdog_ticker.attach(stallWatchdogCheckISR, std::chrono::milliseconds(100));
 }
 
 void mspUpdateState()
@@ -624,6 +783,19 @@ void mspUpdateState()
 
   // Single consolidated MSP call: nav + status + rc
   state.autoc_state_valid = performMspRequest(MSP2_AUTOC_STATE, &state.autoc_state, sizeof(state.autoc_state));
+  if (state.autoc_state_valid && state.autoc_state.layout_version != MSP_AUTOC_STATE_VERSION)
+  {
+    static unsigned long last_ver_err_ms = 0;
+    unsigned long now_ver_ms = millis();
+    if (now_ver_ms - last_ver_err_ms >= 1000)
+    {
+      logPrint(ERROR,
+               "*** MSP2_AUTOC_STATE layout_version=%u, expected %u — INAV/Xiao firmware mismatch! Refusing state.",
+               (unsigned)state.autoc_state.layout_version, (unsigned)MSP_AUTOC_STATE_VERSION);
+      last_ver_err_ms = now_ver_ms;
+    }
+    state.autoc_state_valid = false;
+  }
   if (state.autoc_state_valid)
   {
     state.inavSampleTimeMsec = state.autoc_state.timestamp_us / 1000;
@@ -664,6 +836,21 @@ void mspUpdateState()
   int pathSelectorIndex = min(5, (clamped - 1000) * 6 / 1001);
 
   bool isArmed = state.isArmed();
+  // 045 L2: if the very first valid state after Xiao boot reports ARMED, this
+  // was an in-flight reboot — block engagement unconditionally until a disarm
+  // is seen, regardless of RC9.
+  const bool wasRebootBlocked = reboot_engage_latch.isBlocked();
+  reboot_engage_latch.observe(isArmed);
+  if (reboot_engage_latch.just_tripped)
+  {
+    logPrint(ERROR,
+             "*** L2 SAFETY: Xiao booted while FC ARMED (resetreas=%08lx) — autoc engage BLOCKED until disarm -> arm cycle ***",
+             (unsigned long)faultGuardResetReason());
+  }
+  else if (wasRebootBlocked && !reboot_engage_latch.isBlocked())
+  {
+    logPrint(INFO, "L2 SAFETY: Disarm observed after reboot — autoc engage allowed on next arm");
+  }
   if (isArmed)
   {
     analogWrite(BLUE_PIN, 0);
@@ -688,9 +875,21 @@ void mspUpdateState()
         // 039 US3: FileHeader opens the flight file (identity + scale table);
         // span ids restart per flight.
         span_id_counter = 0;
+        // 043 v5 — the log carries the cone it was scored against, from the
+        // constants nn2cpp BAKED IN, so a replay never depends on the live ini.
+        const autoc::eval::ConeConstants& hdrCone = generatedNNProgramConeConstants();
+        const flightlog::ConeConstantsLog coneLog{
+            (float)hdrCone.distScaleBehind, (float)hdrCone.distScaleAhead,
+            (float)hdrCone.coneAngleDeg, (float)hdrCone.streakThreshold,
+            (float)hdrCone.streakRampSec, (float)hdrCone.streakMultiplierMax};
         flightLogBeginFile(generatedNNFirmwareId, generatedNNWeightId,
-                           generatedNNProgramSource, MSP_LOOP_INTERVAL_MSEC);
+                           generatedNNProgramSource, MSP_LOOP_INTERVAL_MSEC,
+                           coneLog);
         flightLogEvent(flightlog::kEventArm, flashLoggerGetCurrentFlightNumber());
+        if (reboot_engage_latch.isBlocked())
+        {
+          flightLogEvent(flightlog::kEventRebootBlocked, faultGuardResetReason());
+        }
         // v3 arm→disarm self-containment: INAV clock anchor pair + initial
         // failsafe/servo states (transitions are logged as they happen).
         flightLogEvent(flightlog::kEventInavClock, (uint32_t)state.inavSampleTimeMsec);
@@ -703,6 +902,13 @@ void mspUpdateState()
     }
     else
     {
+      // 045 L4 / BACKLOG B6 fix: stop autoc BEFORE closing the flight log file
+      // on the disarm edge, so SpanSummary + kEventDisengage + kEventDisengageReason
+      // are written while the file is still open (no "SpanSummary write failed").
+      if (state.autoc_enabled || rabbit_active)
+      {
+        stopAutoc(flightlog::kReasonDisarmed, true);
+      }
       // v3: closing INAV clock anchor, then disarm — before logging suspends
       flightLogEvent(flightlog::kEventInavClock, (uint32_t)state.inavSampleTimeMsec);
       flightLogEvent(flightlog::kEventDisarm, 0);
@@ -735,6 +941,13 @@ void mspUpdateState()
   {
     stopAutoc(flightlog::kReasonDisarmed, true);
   }
+  if (!state.autoc_enabled && state.autoc_state_valid)
+  {
+    const bool isPoshold = (state.autoc_state.status_flags & AUTOC_STATUS_NAV_POSHOLD) != 0;
+    wind_snapshot_latch.observeIdle(isArmed, isPoshold);
+  }
+  const bool isNavRth = state.autoc_state_valid &&
+                        ((state.autoc_state.status_flags & AUTOC_STATUS_NAV_RTH) != 0);
 
   bool hadServoLatch = servo_reset_required;
   if (!hasServoActivation)
@@ -746,7 +959,7 @@ void mspUpdateState()
     servo_reset_required = false;
     state.autoc_countdown = 0;
   }
-  else if (!servo_reset_required && isArmed)
+  else if (!servo_reset_required && !reboot_engage_latch.isBlocked() && isArmed && !isNavRth)
   {
     state.autoc_countdown++;
   }
@@ -765,14 +978,48 @@ void mspUpdateState()
 
     if (state.autoc_state_valid)
     {
-      test_origin_offset = neuVectorToNedMeters(state.autoc_state.pos); // capture absolute INAV position at enable
-      test_origin_set = true;
+      // 047 FR-019 — shared engage-origin anchoring + arena + wind snapshot
+      const uint8_t windSnapFlags = anchorEngageOrigin();
 
-      // Use cached path selector value from cycle sampling
       int pathIndex = pathSelectorIndex;
-      selected_path_index = pathIndex;  // Store armed path index for reference
+      selected_path_index = pathIndex;
 
-      // Generate selected path with seed for reproducibility
+      generatedNNProgramReset();
+
+      // Express craft in ENGAGE frame BEFORE history pre-fill (043 / 045 F-13b)
+      aircraft_state.setPosition(neuVectorToNedMeters(state.autoc_state.pos) -
+                                 test_origin_offset);
+      aircraft_state.setOrientation(neuQuaternionToNed(state.autoc_state.q));
+
+      int32_t engage_source_scenario_index = -1;
+      const uint8_t* engage_source_lib_id = nullptr;
+
+#ifdef AUTOC_MODE_TRACKER
+      m2_active_slot = pathIndex % autoc::eval::kEmbeddedVirtualTargetCount;
+      const autoc::eval::EmbeddedVirtualTarget& vtarget = generatedM2VirtualTargets[m2_active_slot];
+      engage_source_scenario_index = vtarget.source_scenario_index;
+      engage_source_lib_id = generatedM2SourceLibraryId;
+      m2_virtual_tick_idx = 0;
+      m2_carry.reset();
+      m2_obs_ring.reset();
+      m2_sa_state.reset();
+      logPrint(INFO, "M2 virtual target armed: slot=%d scenario=%d windVar=%d wind=%.2fm/s samples=%u",
+               m2_active_slot, (int)vtarget.source_scenario_index,
+               (int)vtarget.wind_variant_index, (double)vtarget.wind_speed_mps,
+               (unsigned)vtarget.sample_count);
+
+      // Pre-fill observation ring & craft history with sample[0] (matching CrrcsimTrackerHelper::initScenario)
+      if (vtarget.samples != nullptr && vtarget.sample_count > 0) {
+        const SourceTickSample first = autoc::eval::unpackTargetSample(vtarget.samples[0], 0.0);
+        aircraft_state.resetHistory(first.position, gp_vec3::UnitX());
+        const autoc::eval::TickRuleConfig& rule_cfg = generatedNNProgramTickRuleConfig();
+        for (int i = 0; i < TrackerObservationRing::kDepth; ++i) {
+          const autoc::eval::PerceptionTickResult pre = autoc::eval::projectPerceptionTick(
+              aircraft_state, aircraft_state.getOrientation(), first, rule_cfg, m2_carry);
+          m2_obs_ring.push(pre.record);
+        }
+      }
+#else
       const char* pathNames[] = {
         "StraightAndLevel",
         "SpiralClimb",
@@ -783,13 +1030,10 @@ void mspUpdateState()
       };
 
       uint32_t generation_start_us = micros();
-      // Generate path at canonical origin (0,0,0) - craft is already at virtual (0,0,0)
       path_generator.generatePath(pathIndex, 0.0f, EMBEDDED_PATH_SEED);
       uint32_t generation_duration_us = micros() - generation_start_us;
-
       path_generator.copyToVector(flight_path);
 
-      // Log path generation summary
       logPrint(INFO, "Path armed: %d=%s, %d/%d segments, origin=(0,0,0), seed=%u, time=%.1fms",
                pathIndex, pathNames[pathIndex], (int)flight_path.size(), MAX_EMBEDDED_PATH_SEGMENTS,
                EMBEDDED_PATH_SEED, generation_duration_us / 1000.0f);
@@ -799,58 +1043,6 @@ void mspUpdateState()
                  MAX_EMBEDDED_PATH_SEGMENTS);
       }
 
-      // 039 FR-001 — re-center the arena on the engage point and zero the
-      // recurrent NN state (nn_reset) BEFORE the span goes live.
-      //
-      // ⚠️ 041 P2-3: NOT a ±K rule any more. The band is asymmetric (+60 up /
-      // −10 down), so the up and down extents are resolved separately —
-      // a ±K placement would have given the aircraft ±35 m here: 25 m less room
-      // above than it trained with and 25 m more below, with every logged number
-      // looking entirely reasonable.
-      engage_arena = autoc::eval::resolveEngageArena(
-          generatedNNProgramArenaTemplate(), test_origin_offset);
-      generatedNNProgramReset();
-      // 041 P5-3 — the streak accumulator is span-scoped, exactly like the
-      // recurrent state: a new engage starts cold, or the first ticks would
-      // inherit a multiplier earned before the span existed.
-      score_envelope.reset();
-      score_tangent_prev = gp_vec3::UnitX();
-      logPrint(INFO,
-               "Engage: arena origin NED=[%.2f,%.2f,%.2f] floorZ=%.1f ceilZ=%.1f up=%.1f down=%.1f - NN state reset",
-               engage_arena.origin_ned.x(), engage_arena.origin_ned.y(),
-               engage_arena.origin_ned.z(), engage_arena.floor_z_ned,
-               engage_arena.ceiling_z_ned, engage_arena.up_m, engage_arena.down_m);
-
-      // 039 US3 — EngageHeader with the RESOLVED arena (FR-001 provenance);
-      // the first tick after this carries recurrent_reset = 1.
-      span_id_counter++;
-      {
-        const float origin[3] = {
-            (float)engage_arena.origin_ned.x(),
-            (float)engage_arena.origin_ned.y(),
-            (float)engage_arena.origin_ned.z()};
-        flightLogEngage(span_id_counter, millis(), origin,
-                        (float)engage_arena.floor_z_ned,
-                        (float)engage_arena.ceiling_z_ned,
-                        (int16_t)pathIndex);
-        flightLogEvent(flightlog::kEventEngage, span_id_counter);
-        // v3: INAV clock anchor at the engage boundary
-        flightLogEvent(flightlog::kEventInavClock, (uint32_t)state.inavSampleTimeMsec);
-      }
-      nn_warmup_tick = true;
-
-      rabbit_start_time = millis();
-      rabbit_active = true;
-      rabbit_odometer = 0.0f;
-      pipelineStats.reset();
-      loopStats.reset();
-      // No ticker — single 20Hz loop in controllerUpdate() handles sends
-      current_path_index = 0;
-
-      // Pre-fill history buffer with initial geometry so the NN starts with
-      // consistent direction cosines instead of zeros (023 resetHistory).
-      // Same pattern as CRRCSim engage — uses path[0].start as target,
-      // path tangent as singularity fallback.
       if (!flight_path.empty()) {
         gp_vec3 pathStart = flight_path[0].start;
         gp_vec3 tangent;
@@ -863,7 +1055,37 @@ void mspUpdateState()
         else tangent = gp_vec3::UnitX();
         aircraft_state.resetHistory(pathStart, tangent);
       }
+#endif
 
+      span_id_counter++;
+      {
+        const float origin[3] = {
+            (float)engage_arena.origin_ned.x(),
+            (float)engage_arena.origin_ned.y(),
+            (float)engage_arena.origin_ned.z()};
+        const float windSnap[2] = {
+            (float)wind_snapshot_latch.snapshotNedMps.x(),
+            (float)wind_snapshot_latch.snapshotNedMps.y()};
+        flightLogEngage(span_id_counter, millis(), origin,
+                        (float)engage_arena.floor_z_ned,
+                        (float)engage_arena.ceiling_z_ned,
+                        (int16_t)pathIndex, windSnap, windSnapFlags,
+                        engage_source_scenario_index, engage_source_lib_id);
+        flightLogEvent(flightlog::kEventEngage, span_id_counter);
+        flightLogEvent(flightlog::kEventInavClock, (uint32_t)state.inavSampleTimeMsec);
+      }
+      nn_warmup_tick = true;
+
+      rabbit_start_time = millis();
+      rabbit_active = true;
+      rabbit_odometer = 0.0f;
+      pipelineStats.reset();
+      loopStats.reset();
+      current_path_index = 0;
+
+      stop_frame_sender.cancel();
+      msp_staleness_guard.reset();
+      stall_watchdog.onEngage(millis());
       state.autoc_enabled = true;
       servo_reset_required = false;
       analogWrite(GREEN_PIN, 0);
@@ -932,6 +1154,18 @@ void mspSetControls()
 {
   if (!rabbit_active)
   {
+    // 045 L4: transmit neutral zero-rate + motor-off frames for >= 3 ticks
+    // after disengage so INAV latches neutral/motor-off before Xiao goes quiet.
+    if (stop_frame_sender.consumeTick())
+    {
+      state.command_buffer.channel[0] = safety::StopFrameSender::kNeutralPwm;
+      state.command_buffer.channel[1] = safety::StopFrameSender::kNeutralPwm;
+      state.command_buffer.channel[2] = safety::StopFrameSender::kMotorOffPwm;
+      state.command_buffer.channel[3] = safety::StopFrameSender::kNeutralPwm;
+      state.command_buffer.channel[5] = safety::StopFrameSender::kNeutralPwm;
+      state.command_buffer.channel[7] = 1000;  // CH8/AUX4: POSHOLD/RTH OFF during stop frames
+      msp.send(MSP_SET_RAW_RC, &state.command_buffer, sizeof(state.command_buffer));
+    }
     return;
   }
   performMspSendLocked();
@@ -1033,9 +1267,33 @@ static void performMspSendLocked()
   state.command_buffer.channel[0] = cached_roll_cmd;
   state.command_buffer.channel[1] = cached_pitch_cmd;
   state.command_buffer.channel[2] = cached_throttle_cmd;
-  // CH6 (index 5) = 1000 → forces MANUAL mode (no INAV stabilization)
-  // msp_override_channels bitmask must include bit 5 (CLI: set msp_override_channels = 47)
-  state.command_buffer.channel[5] = 1000;
+  // 043 T053 — CH6 (index 5) = 1500 selects **ACRO**: the mid-band.
+  //
+  // Was 1000, which put RC6 in the low band and gave MANUAL (no INAV
+  // stabilization) — the NN drove the surfaces directly. 043 hands the inner
+  // loop to INAV's fixed-wing ACRO rate controller instead, so the NN commands
+  // ROTATION RATES and INAV closes the loop at 2 kHz.
+  //
+  // Bands on the config of record, confirmed on the bench with the INAV
+  // Configurator (2026-08-31): RC6 > 1200 and < 1600 => ACRO. Low band
+  // (900–1200) => MANUAL; high band (1800–2100) => ANGLE. 1500 sits safely
+  // mid-band, clear of both edges.
+  //
+  // ⛔ ACRO is RATE control: zero command means "stop rotating", NOT
+  // "self-level". There is no attitude reference and no recovery beyond the
+  // envelope — upset recovery stays the policy's (and the pilot's) job.
+  //
+  // msp_override_channels bitmask must include bits 0..3, 5, and 7 (CLI: set
+  // msp_override_channels = 175 = 47 + 128). ⚠️ Corrected 2026-11-12 (045 research
+  // R8) & extended 2026-12-09 (046 Phase 5B): MANUAL is on RC6 (`aux 2 12 1 900
+  // 1200`) and NAV POSHOLD/RTH is on RC8 (`aux 4/5`), BOTH held by this override
+  // during autoc so the companion forces pure ACRO even when engaged directly from
+  // LOITER. The sole pilot escape is RC9 override off (`aux 6 50 4`): INAV stops
+  // merging these channels within ~1 RX frame (rx/rx.c, rx/msp_override.c), and
+  // the pilot's own RC6/RC8 switches (MANUAL / ANGLE / ACRO / POSHOLD / RTH) apply
+  // immediately.
+  state.command_buffer.channel[5] = 1500;
+  state.command_buffer.channel[7] = 1000;
   msp.send(MSP_SET_RAW_RC, &state.command_buffer, sizeof(state.command_buffer));
 }
 
@@ -1078,12 +1336,16 @@ void convertMSPStateToAircraftState(AircraftState &aircraftState)
   // Paths now generate at canonical (0,0,0); craft already at virtual (0,0,0) when armed
   // If no new quaternion data, retain previous orientation from aircraft state
 
-  gp_scalar speed_magnitude = velocity.norm();
+  // 046 Phase 5B: always compute estimated airspeed in Xiao from the latched
+  // horizontal wind snapshot (0 if never engaged from LOITER). Pitot (if ever
+  // fitted) is diagnostic cross-check only, never an NN input.
+  gp_scalar airspeed_est = autoc::eval::estimateAirspeedFromWindSnapshot(
+      velocity, wind_snapshot_latch.snapshotNedMps);
 
   aircraftState.setPosition(position_rel);
   aircraftState.setOrientation(orientation);
   aircraftState.setVelocity(velocity);
-  aircraftState.setRelVel(speed_magnitude);
+  aircraftState.setRelVel(airspeed_est);
   aircraftState.setSimTimeMsec(state.asOfMsec);
 
   // Gyro rates from INAV (deci-deg/s → rad/s, with sign correction)
@@ -1115,6 +1377,7 @@ void convertMSPStateToAircraftState(AircraftState &aircraftState)
   }
 }
 
+#ifndef AUTOC_MODE_TRACKER
 // Find path index based on rabbit odometer (distance along path)
 int getRabbitPathIndex(unsigned long /* elapsed_msec */)
 {
@@ -1133,6 +1396,7 @@ int getRabbitPathIndex(unsigned long /* elapsed_msec */)
   // If odometer has gone beyond the path, return last segment
   return (int)(flight_path.size() - 1);
 }
+#endif
 
 // MSP channel conversion functions with correct polarity
 int convertRollToMSPChannel(gp_scalar gp_command)

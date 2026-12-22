@@ -1,7 +1,7 @@
 // 039 T003/T004 — nn2cpp unrolled-recurrent emission equivalence (D6).
 //
 // Drives the REAL nn2cpp binary over a fixture recurrent genome and checks:
-//   1. `-u` on a recurrent genome emits genuinely UNROLLED code (no
+//   1. the default (unrolled) emission on a recurrent genome emits genuinely UNROLLED code (no
 //      table-driven fallback — the pre-039 behavior at nn2cpp.cc:356-361).
 //   2. The unrolled and table-driven emissions produce BIT-IDENTICAL
 //      per-tick outputs across a multi-tick sequence including an
@@ -130,8 +130,9 @@ int main() {
         float n = dir.norm();
         if (n > 1e-3f) dir = dir / n;
         float dist = 20.0f + 15.0f * frand();
-        st.recordErrorHistory(dir, dist, static_cast<unsigned long>(t) * 50u);
         st.setGyroRates(gp_vec3(frand(), frand(), frand()));
+        st.setSpecificForceG(gp_vec3(0.2f * frand(), 0.2f * frand(), -1.0f + 0.5f * frand()));
+        st.recordErrorHistory(dir, dist, static_cast<unsigned long>(t) * 50u, st.craftSampleNow());
         st.setRelVel(15.0f + 5.0f * frand());
         gp_quat q(1.0f + 0.1f * frand(), 0.2f * frand(), 0.2f * frand(), 0.2f * frand());
         q.normalize();
@@ -144,6 +145,30 @@ int main() {
         memcpy(bits, out, sizeof(bits));
         printf("%d %08x %08x %08x\n", t, bits[0], bits[1], bits[2]);
     }
+
+    // 044 T041 — the craft-history slots reach the generated forward pass: two
+    // states with the SAME current reading and a DIFFERENT past must differ.
+    auto probe = [&](float pastQ) {
+        AircraftState a;
+        a.setPosition(gp_vec3(10.0f, -5.0f, -30.0f));
+        a.setOrientation(q0);
+        a.setVelocity(gp_vec3(18.0f, 1.0f, -0.5f));
+        a.setRelVel(18.0f);
+        a.resetHistory(gp_vec3(30.0f, 0.0f, -35.0f), gp_vec3(1.0f, 0.0f, 0.0f));
+        const gp_vec3 d0(1.0f, 0.0f, 0.0f);
+        for (int k = 0; k < 2; ++k) {
+            a.setGyroRates(gp_vec3(0.0f, pastQ, 0.0f));
+            a.recordErrorHistory(d0, 25.0f, 50u * k, a.craftSampleNow());
+        }
+        a.setGyroRates(gp_vec3(0.0f, 0.3f, 0.0f));
+        a.recordErrorHistory(d0, 25.0f, 100u, a.craftSampleNow());
+        generatedNNProgramReset();
+        nnGenerated(provider, a, 0.0f);
+        uint32_t b;
+        memcpy(&b, a.getNNOutputs(), sizeof(b));
+        return b;
+    };
+    printf("HIST %08x %08x\n", probe(0.0f), probe(2.0f));
     return 0;
 }
 )HARNESS";
@@ -191,7 +216,7 @@ class Nn2cppUnrollTest : public ::testing::Test {
         // has to be absolute.
         cmd << NN2CPP_BIN << " -w " << dir_ << "/fixture.dat"
             << " -i " << AUTOC_SOURCE_DIR << "/autoc.ini"
-            << (unrolled ? " -u" : "")
+            << (unrolled ? "" : " -p")
             << " -f nnGenerated -o " << outCpp;
         std::string out;
         int rc = runCmd(cmd.str(), out);
@@ -226,15 +251,15 @@ TEST_F(Nn2cppUnrollTest, UnrolledRecurrentMatchesTableDrivenBitExact) {
     generate(/*unrolled=*/true, unrolledCpp);
     generate(/*unrolled=*/false, portableCpp);
 
-    // --- 1. The -u emission must be genuinely unrolled, not the
+    // --- 1. The default (unrolled) emission must be genuinely unrolled, not the
     //        table-driven fallback (pre-039 nn2cpp falls back with a
     //        warning when the genome has a recurrent layer).
     const std::string unrolledSrc = readFile(unrolledCpp);
     ASSERT_NE(unrolledSrc.find("(unrolled)"), std::string::npos)
-        << "-u on a recurrent genome fell back to table-driven emission "
+        << "default emission on a recurrent genome fell back to table-driven emission "
            "(no '(unrolled)' marker in the generated header comment)";
     ASSERT_EQ(unrolledSrc.find("nn_forward_recurrent"), std::string::npos)
-        << "-u emission still calls the table-driven nn_forward_recurrent";
+        << "default emission still calls the table-driven nn_forward_recurrent";
     // Recurrent unrolling needs persistent state registers + a reset hook.
     ASSERT_NE(unrolledSrc.find("generatedNNProgramReset"), std::string::npos)
         << "unrolled emission lacks the generatedNNProgramReset() hook";
@@ -259,8 +284,68 @@ TEST_F(Nn2cppUnrollTest, UnrolledRecurrentMatchesTableDrivenBitExact) {
 
     std::istringstream lines(outU);
     std::vector<std::string> v;
-    for (std::string l; std::getline(lines, l);) v.push_back(l);
+    std::string hist;
+    for (std::string l; std::getline(lines, l);) {
+        if (l.rfind("HIST ", 0) == 0) hist = l; else v.push_back(l);
+    }
     ASSERT_EQ(v.size(), 24u) << "harness did not run all 24 ticks";
+    // 044 T041: same current reading, different past -> different command.
+    ASSERT_FALSE(hist.empty()) << "harness printed no HIST probe";
+    EXPECT_NE(hist.substr(5, 8), hist.substr(14, 8))
+        << "craft-history slots do not reach the generated forward pass: " << hist;
 }
 
 }  // namespace
+
+// ============================================================================
+// 044 FR-016 (c) — the generated firmware carries and ASSERTS the input-layout
+// signature, and nn2cpp refuses a genome from another layout. A same-count
+// reorder passes every count check; only the signature sees it.
+// ============================================================================
+
+namespace {
+std::string runNn2cpp(const std::string& genome, const std::string& outCpp, int& rc) {
+    std::ostringstream cmd;
+    cmd << NN2CPP_BIN << " -w " << genome << " -i " << AUTOC_SOURCE_DIR << "/autoc.ini"
+        << " -f nnGenerated -o " << outCpp;
+    std::string out;
+    rc = runCmd(cmd.str(), out);
+    return out;
+}
+}  // namespace
+
+TEST_F(Nn2cppUnrollTest, GeneratedFileAssertsTheLayoutSignature_044) {
+    const std::string cpp = dir_ + "/gen_sig.cpp";
+    generate(/*unrolled=*/true, cpp);
+    const std::string src = readFile(cpp);
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "0x%016llxull", static_cast<unsigned long long>(kNNInputLayoutSignature));
+    EXPECT_NE(src.find(std::string("kGeneratedLayoutSignature = ") + hex), std::string::npos) << hex;
+    EXPECT_NE(src.find("static_assert(kGeneratedLayoutSignature == kNNInputLayoutSignature"),
+              std::string::npos);
+    // ...and it compiles against this tree (the assert holds).
+    compileHarness(cpp, dir_ + "/harness_sig");
+}
+
+TEST_F(Nn2cppUnrollTest, RefusesAGenomeFromAnotherLayout_044) {
+    std::string bytes = readFile(dir_ + "/fixture.dat");
+    ASSERT_GT(bytes.size(), 16u);
+    bytes[8] = static_cast<char>(bytes[8] ^ 0x01);   // NN01 v2 [8..15] = layout signature
+    writeFile(dir_ + "/foreign.dat", bytes);
+    int rc = 0;
+    const std::string out = runNn2cpp(dir_ + "/foreign.dat", dir_ + "/gen_foreign.cpp", rc);
+    EXPECT_NE(rc, 0) << out;
+    EXPECT_NE(out.find("layout"), std::string::npos) << out;
+}
+
+TEST_F(Nn2cppUnrollTest, RefusesANonPathgenGenome_044) {
+    NNGenome g = makeFixtureGenome();
+    g.topology[0] = TRACKER_NN_INPUT_COUNT;        // an M2 genome: wrong firmware
+    g.weights.resize(nn_weight_count(g.topology, g.recurrent), 0.1f);
+    std::vector<uint8_t> buf;
+    ASSERT_TRUE(nn_serialize(g, buf));
+    writeFile(dir_ + "/tracker.dat", std::string(buf.begin(), buf.end()));
+    int rc = 0;
+    const std::string out = runNn2cpp(dir_ + "/tracker.dat", dir_ + "/gen_tracker.cpp", rc);
+    EXPECT_NE(rc, 0) << out;
+}

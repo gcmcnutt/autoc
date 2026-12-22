@@ -96,7 +96,7 @@
 </head>
 <body>
   <div class="container">
-    <h1>🚁 XIAO-GP Flight Logger</h1>
+    <h1>🚁 XIAO-GP Flight Logger <small style="font-size:0.5em;font-weight:normal">download v2 · resumable</small></h1>
 
     <div>
       <button id="connectBtn" onclick="connect()">Connect to XIAO-GP</button>
@@ -114,6 +114,7 @@
       <button id="listBtn" onclick="listFiles()" disabled>List Flight Logs</button>
       <button id="eraseBtn" onclick="eraseAll()" disabled class="danger">Erase All Logs</button>
       <button id="csvBtn" onclick="exportCsv()" disabled>Export Last Download as CSV</button>
+      <button id="copyLogBtn" onclick="copyDlLog()">Copy log</button>
     </div>
 
     <div id="decodeSummary" style="font-family: monospace; white-space: pre-wrap; font-size: 12px;"></div>
@@ -127,6 +128,7 @@
     const CONTROL_CHAR_UUID = 'f1706001-1234-5678-9abc-def012345678';
     const DATA_CHAR_UUID = 'f1706002-1234-5678-9abc-def012345678';
     const STATUS_CHAR_UUID = 'f1706003-1234-5678-9abc-def012345678';
+    const LED_SERVICE_UUID = '19b10000-e8f2-537e-4f6c-d104768a1214';  // the service the firmware advertises
 
     // Cached encoder for commands
     const textEncoder = new TextEncoder();
@@ -134,6 +136,99 @@
     // Progress throttling
     const PROGRESS_THROTTLE_MS = 100;
     let lastProgressUpdate = 0;
+
+    // --- 045 F2: download protocol v2 (contracts/ble-download-v2.md) + its instrumentation --------------------------------
+    // The firmware streams [u32 offset][payload] notifications up to `window` in flight; this page accepts them in order,
+    // ignores duplicates by offset, and ACKs the highest contiguous byte (every ACK_EVERY chunks, at the end, and rate-limited
+    // on a gap or a duplicate). A drop keeps the buffer: reconnect and press Download again to resume from where it stopped.
+    // "Copy log" puts the log in the clipboard so a field download can be pasted back as the measurement of record.
+    // Chunks in flight; ?window=N overrides it for bench measurements. Measured 2026-11-12 (Linux central): window 2 = 15.6 kB/s
+    // with no loss, 4 = 17.0 kB/s with a few recovered gaps, 8 = losses and a disconnect (the xiao's 256 B HCI receive ring
+    // overflows). The firmware caps the window at 8.
+    const DL2_WINDOW = Math.max(1, Math.min(8, parseInt(new URLSearchParams(location.search).get('window')) || 2));
+    const ACK_EVERY = Math.max(1, Math.floor(DL2_WINDOW / 2));
+    const ACK_MIN_GAP_MS = 100;            // rate limit for gap / duplicate ACKs
+    const resumeStore = {};                // file name -> { size, buf, expected } kept across reconnects
+    let dl2 = null;                        // the active transfer: { file, size, chunk, buf, expected, sinceAck, lastAckAt }
+    let ackInFlight = false, ackPending = false;
+
+    // A partial download also survives a page reload (operator 2026-11-13: a reload between drop and reconnect restarted from 0).
+    // Saved on a drop or a firmware error, keyed by file name; the size is re-checked at READY2 and the whole-file CRC at DONE2.
+    const RESUME_KEY = f => 'xiao-dl2-resume:' + f;
+    function toB64(u8) {
+      let bin = '';
+      for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      return btoa(bin);
+    }
+    function saveResume(file, e) {
+      try {
+        localStorage.setItem(RESUME_KEY(file), JSON.stringify({ size: e.size, expected: e.expected,
+                                                                b64: toB64(e.buf.subarray(0, e.expected)) }));
+      } catch (err) { dlog(`resume not saved to storage (${err.name}); it survives only until a reload`); }
+    }
+    function loadResume(file) {
+      try {
+        const j = JSON.parse(localStorage.getItem(RESUME_KEY(file)) || 'null');
+        if (!j) return null;
+        const buf = new Uint8Array(j.size), bin = atob(j.b64);
+        for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+        return { size: j.size, expected: j.expected, buf };
+      } catch (err) { return null; }
+    }
+    function clearResume(file) { try { localStorage.removeItem(RESUME_KEY(file)); } catch (err) {} }
+
+    const dlLog = [];
+    const dl = { t0: 0, connectAt: 0, chunks: 0, dup: 0, gap: 0, acks: 0, errors: 0, startOffset: 0 };
+    function dlNow() { return dl.t0 ? (performance.now() - dl.t0).toFixed(1) : '-'; }
+    function dlog(msg) {
+      const line = `${new Date().toISOString()} t=${dlNow()}ms ${msg}`;
+      console.log('[flight_logger]', line);  // mirrored to the browser console (F12) as well as the Copy log buffer
+      dlLog.push(line);
+      if (dlLog.length > 20000) dlLog.splice(0, dlLog.length - 20000);  // bound memory on very long sessions
+    }
+    function dlSummary(tag) {
+      const secs = dl.t0 ? (performance.now() - dl.t0) / 1000 : 0;
+      const got = dl2 ? dl2.expected - dl.startOffset : 0;
+      dlog(`SUMMARY ${tag}: bytes=${dl2 ? dl2.expected : 0}/${dl2 ? dl2.size : 0} (this session ${got} from ${dl.startOffset}) ` +
+           `secs=${secs.toFixed(2)} kB/s=${secs > 0 ? (got / 1024 / secs).toFixed(2) : 'n/a'} chunks=${dl.chunks} ` +
+           `dup=${dl.dup} gap=${dl.gap} acks=${dl.acks} errors=${dl.errors} ua="${navigator.userAgent}"`);
+    }
+    async function copyDlLog() {
+      const text = dlLog.join('\n') || '(empty log)';
+      try {
+        await navigator.clipboard.writeText(text);
+        log(`Copied ${dlLog.length} log lines to the clipboard`);
+      } catch (e) {  // clipboard blocked: show it for manual copy
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.rows = 12; ta.style.width = '100%';
+        document.body.appendChild(ta); ta.select();
+        log('Clipboard unavailable: select the text box below and copy it');
+      }
+    }
+
+    // One GATT write at a time (overlapping writes fail with "GATT operation already in progress", the 2026-11-11
+    // field-failure mechanism): a newer ACK while one is in flight just marks pending, and the latest value goes next.
+    async function sendAck() {
+      if (!dl2) return;
+      if (ackInFlight) { ackPending = true; return; }
+      ackInFlight = true;
+      try {
+        do {
+          ackPending = false;
+          const msg = textEncoder.encode('ACK:' + dl2.expected);
+          dl2.lastAckAt = performance.now();
+          dl2.sinceAck = 0;
+          dl.acks++;
+          if (controlChar.writeValueWithoutResponse) await controlChar.writeValueWithoutResponse(msg);
+          else await controlChar.writeValue(msg);
+        } while (ackPending && dl2);
+      } catch (e) {
+        dl.errors++;
+        dlog(`ACK write error ${e.name}: ${e.message} at ${dl2 ? dl2.expected : '-'}`);
+      } finally {
+        ackInFlight = false;
+      }
+    }
 
     // CRC32 implementation (matches firmware)
     function crc32(data) {
@@ -180,7 +275,7 @@
         log('Scanning for XIAO-GP...');
 
         device = await navigator.bluetooth.requestDevice({
-          filters: [{ name: 'XIAO-GP' }],
+          filters: [{ name: 'XIAO-GP' }, { services: [LED_SERVICE_UUID] }],  // 045 F2: name OR advertised service
           optionalServices: [LOGGER_SERVICE_UUID]
         });
 
@@ -211,8 +306,11 @@
         document.getElementById('connectionStatus').className = 'connected';
 
         device.addEventListener('gattserverdisconnected', onDisconnected);
+        dl.connectAt = performance.now();
+        dlog(`connected to ${device.name || '?'} (${device.id})`);
 
       } catch (error) {
+        dlog(`connect error ${error.name}: ${error.message}`);
         log('Error: ' + error);
       }
     }
@@ -224,7 +322,22 @@
     }
 
     function onDisconnected() {
+      dlog(`disconnected` + (dl2 ? ` at ${dl2.expected}/${dl2.size} of ${dl2.file}` : '') +
+           (dl.connectAt ? ` after ${((performance.now() - dl.connectAt) / 1000).toFixed(1)} s connected` : ''));
+      if (dl2) {
+        dlSummary('interrupted by disconnect');
+        resumeStore[dl2.file] = { size: dl2.size, buf: dl2.buf, expected: dl2.expected };
+        saveResume(dl2.file, resumeStore[dl2.file]);
+        log(`Disconnected at ${dl2.expected} of ${dl2.size} bytes. Reconnect and press Download on ${dl2.file} to resume.`);
+        dl2 = null;
+        hideProgress();
+        return onDisconnectedButtons();
+      }
       log('Disconnected from XIAO-GP');
+      onDisconnectedButtons();
+    }
+
+    function onDisconnectedButtons() {
       document.getElementById('connectBtn').disabled = false;
       document.getElementById('disconnectBtn').disabled = true;
       document.getElementById('listBtn').disabled = true;
@@ -236,6 +349,7 @@
     function handleStatusChange(event) {
       const value = new TextDecoder().decode(event.target.value);
       log('Status: ' + value);
+      if (!value.startsWith('FILE:')) dlog(`status ${value}`);
 
       if (value.startsWith('FILE:')) {
         // Parse: FILE:flight_001.bin:12345
@@ -252,55 +366,63 @@
         log('File list received');
       } else if (value === 'ERASE_DONE') {
         log('✓ Flash erased! Device will reboot automatically...');
-      } else if (value.startsWith('READY:')) {
-        // Parse: READY:filesize:chunksize
-        const parts = value.substring(6).split(':');
-        if (parts.length >= 2) {
-          expectedFileSize = parseInt(parts[0]);
-          const chunkSize = parseInt(parts[1]);
-          downloadBuffer = new Uint8Array(expectedFileSize);
-          downloadOffset = 0;
-          // Request first chunk
-          requestNextChunk();
-        }
-      } else if (value.startsWith('DOWNLOAD_DONE')) {
-        // Parse: DOWNLOAD_DONE:CRC32:SIZE
-        const parts = value.split(':');
-        if (parts.length >= 3) {
-          const expectedCrc = parseInt(parts[1], 16);
-          const expectedSize = parseInt(parts[2]);
-
-          const actualCrc = crc32(downloadBuffer.subarray(0, downloadOffset));
-
-          if (actualCrc !== expectedCrc) {
-            log(`ERROR: CRC mismatch! Expected ${expectedCrc.toString(16)}, got ${actualCrc.toString(16)}`);
-            hideProgress();
-            expectedFileSize = 0;
+      } else if (value.startsWith('READY2:')) {
+        // READY2:<size>:<chunk>:<mtu>
+        const [size, chunk, mtu] = value.substring(7).split(':').map(x => parseInt(x));
+        if (!dl2) return;
+        if (dl2.size !== size) {
+          if (dl2.expected !== 0) {  // the file changed under a resume: start over from 0
+            dlog(`size changed ${dl2.size} -> ${size}: restarting ${dl2.file} from 0`);
+            delete resumeStore[dl2.file];
+            clearResume(dl2.file);
+            dl2.size = size; dl2.buf = new Uint8Array(size); dl2.expected = 0;
+            controlChar.writeValue(textEncoder.encode(`DL2:${dl2.file}:0:${DL2_WINDOW}`));
             return;
           }
-
-          if (downloadOffset !== expectedSize) {
-            log(`WARNING: Size mismatch. Expected ${expectedSize}, got ${downloadOffset}`);
-          }
-
-          log(`Download verified: CRC ${actualCrc.toString(16)} OK`);
+          dl2.size = size; dl2.buf = new Uint8Array(size);
         }
+        dl2.chunk = chunk;
+        expectedFileSize = size;
+        dlog(`READY2 size=${size} chunk=${chunk} mtu=${mtu} from=${dl2.expected} window=${DL2_WINDOW}`);
+      } else if (value.startsWith('STAT:')) {
+        // instrumentation only (logged above)
+      } else if (value.startsWith('DONE2:')) {
+        // DONE2:<size>:<crc32>
+        const parts = value.substring(6).split(':');
+        if (!dl2) return;
+        const expectedCrc = parseInt(parts[1], 16);
+        const actualCrc = crc32(dl2.buf.subarray(0, dl2.expected));
+        dlog(`CRC expected=${expectedCrc.toString(16)} actual=${actualCrc.toString(16)} ` +
+             `${actualCrc === expectedCrc ? 'OK' : 'MISMATCH'}; bytes ${dl2.expected}/${dl2.size}`);
+        dlSummary(actualCrc === expectedCrc ? 'done' : 'CRC mismatch');
+        delete resumeStore[dl2.file];
+        clearResume(dl2.file);
+        if (actualCrc !== expectedCrc || dl2.expected !== dl2.size) {
+          log(`ERROR: CRC mismatch! Expected ${expectedCrc.toString(16)}, got ${actualCrc.toString(16)}`);
+          dl2 = null; hideProgress(); expectedFileSize = 0;
+          return;
+        }
+        log(`Download verified: CRC ${actualCrc.toString(16)} OK`);
+        downloadBuffer = dl2.buf; downloadOffset = dl2.expected; downloadFilename = dl2.file;
+        dl2 = null;
         saveDownload();
         hideProgress();
         expectedFileSize = 0;
-      } else if (value.startsWith('ERROR')) {
+      } else if (value.startsWith('READY:') || value.startsWith('DOWNLOAD_DONE')) {
+        dlog('this xiao runs the old v1 download firmware; this page speaks v2 — flash the current xiao build');
+        log('This xiao runs the old (v1) download firmware. Flash the current xiao build, or use the matching old page.');
+      } else if (value.startsWith('ERR:') || value.startsWith('ERROR') || value === 'ABORTED') {
+        dl.errors++;
+        dlog(`firmware error "${value}"`);
+        if (dl2) {
+          dlSummary('firmware error');
+          resumeStore[dl2.file] = { size: dl2.size, buf: dl2.buf, expected: dl2.expected };
+          saveResume(dl2.file, resumeStore[dl2.file]);
+          log(`Download stopped (${value}) at ${dl2.expected} of ${dl2.size}. Press Download to resume.`);
+          dl2 = null;
+        }
         hideProgress();
         expectedFileSize = 0;
-      }
-    }
-
-    async function requestNextChunk() {
-      try {
-        await controlChar.writeValue(textEncoder.encode('NEXT'));
-      } catch (error) {
-        console.error('Error requesting next chunk:', error);
-        log('Error during download: ' + error);
-        hideProgress();
       }
     }
 
@@ -334,34 +456,37 @@
     }
 
     function handleDataChunk(event) {
-      // Accumulate only the valid bytes from this notification
-      const valueView = event.target.value;
-      const chunk = new Uint8Array(valueView.buffer, valueView.byteOffset, valueView.byteLength);
-
-      if (!downloadBuffer) {
-        console.warn('Received data chunk before READY; discarding');
+      const dv = event.target.value;
+      if (!dl2 || !dl2.buf || dv.byteLength < 4) {
+        dlog(`data notification (${dv.byteLength} B) with no transfer ready; discarded`);
         return;
       }
-
-      const bytesToCopy = Math.min(chunk.length, downloadBuffer.length - downloadOffset);
-      if (bytesToCopy > 0) {
-        downloadBuffer.set(chunk.subarray(0, bytesToCopy), downloadOffset);
-        downloadOffset += bytesToCopy;
+      const off = dv.getUint32(0, true);
+      const len = dv.byteLength - 4;
+      const now = performance.now();
+      dl.chunks++;
+      if (off === dl2.expected) {
+        if (off + len > dl2.size) { dlog(`chunk past the end: off=${off} len=${len} size=${dl2.size}`); return; }
+        dl2.buf.set(new Uint8Array(dv.buffer, dv.byteOffset + 4, len), off);
+        dl2.expected += len;
+        dl2.sinceAck++;
+        if (dl2.sinceAck >= ACK_EVERY || dl2.expected >= dl2.size) sendAck();
+      } else if (off < dl2.expected) {
+        dl.dup++;
+        if (now - dl2.lastAckAt >= ACK_MIN_GAP_MS) sendAck();   // tell a rewound sender where we are
+      } else {
+        dl.gap++;
+        if (dl.gap <= 20) dlog(`GAP: got off=${off}, expected ${dl2.expected}`);
+        if (now - dl2.lastAckAt >= ACK_MIN_GAP_MS) sendAck();   // ask the sender to go back
       }
-
-      // Throttle progress updates to reduce DOM thrashing
-      const now = Date.now();
+      if (dl.chunks <= 3 || dl.chunks % 256 === 0) dlog(`chunk #${dl.chunks} off=${off} len=${len} expected=${dl2.expected}`);
       if (now - lastProgressUpdate > PROGRESS_THROTTLE_MS) {
-        const kbReceived = (downloadOffset / 1024).toFixed(1);
-        let progressPercent = 0;
-        if (expectedFileSize > 0) {
-          progressPercent = Math.min(100, Math.round((downloadOffset / expectedFileSize) * 100));
-        }
-        updateProgress(progressPercent, `Received ${kbReceived} KB (${progressPercent}%)`);
+        const pctDone = Math.min(100, Math.round(dl2.expected / dl2.size * 100));
+        const secs = (now - dl.t0) / 1000;
+        updateProgress(pctDone, `${(dl2.expected / 1024).toFixed(1)} KB (${pctDone}%)` +
+                       (secs > 0 ? ` · ${((dl2.expected - dl.startOffset) / 1024 / secs).toFixed(1)} kB/s` : ''));
         lastProgressUpdate = now;
       }
-      // Request-response: request next chunk after receiving this one
-      requestNextChunk();
     }
 
     async function listFiles() {
@@ -381,17 +506,18 @@
 
     async function downloadFile(filename) {
       try {
-        downloadBuffer = null;
-        downloadOffset = 0;
+        const saved = resumeStore[filename] || loadResume(filename);
+        dl2 = { file: filename, size: saved ? saved.size : 0, chunk: 0, buf: saved ? saved.buf : null,
+                expected: saved ? saved.expected : 0, sinceAck: 0, lastAckAt: 0 };
+        Object.assign(dl, { t0: performance.now(), chunks: 0, dup: 0, gap: 0, acks: 0, errors: 0,
+                            startOffset: dl2.expected });
         downloadFilename = filename;
-        log('Starting download: ' + filename);
-        updateProgress(0, 'Starting...');
-
-        await controlChar.writeValue(textEncoder.encode('DL:' + filename));
-
-        log('Downloading... (wait for status notification)');
-
+        log((saved ? `Resuming ${filename} at ${saved.expected} of ${saved.size} bytes` : 'Starting download: ' + filename));
+        updateProgress(saved ? Math.round(saved.expected / saved.size * 100) : 0, saved ? 'Resuming...' : 'Starting...');
+        dlog(`DL2 ${filename} from ${dl2.expected}`);
+        await controlChar.writeValue(textEncoder.encode(`DL2:${filename}:${dl2.expected}:${DL2_WINDOW}`));
       } catch (error) {
+        dlog(`DL2 write error ${error.name}: ${error.message}`);
         log('Error downloading: ' + error);
         hideProgress();
       }
@@ -430,110 +556,195 @@
     }
 
     // ------------------------------------------------------------------
-    // 039 US3 — in-browser decoder for the v1 binary flight log. Implements
-    // specs/039-xiao-20hz-flight/contracts/flight-log-format.md (same wire
-    // format as xiao/include/flight_log_format.h; loud-fail on version/CRC).
+    // 039 US3 — in-browser decoder for the binary flight log (v5 / v6 / v7). Same
+    // wire format as xiao/include/flight_log_format.h; loud-fail on version/CRC.
     // ------------------------------------------------------------------
-    // v4 (041 P5-3): the NN input block grew 37 -> 45 slots. EVERY offset below
-    // is derived from FL_NUM_IN/FL_NUM_OUT rather than written as a literal --
-    // the v3 code hardcoded 81/87/105/40 and would have silently decoded the
-    // outputs as inputs and the telemetry as outputs against a v4 file.
-    const FL_MAGIC = 0x314C4641, FL_VERSION = 4;
-    const FL_NUM_IN = 45, FL_NUM_OUT = 3, FL_NUM_SCALED = FL_NUM_IN + FL_NUM_OUT + 9;
-    // Derived record geometry (must match xiao/include/flight_log_format.h).
-    const FL_TICK_IN = 7;                              // type+ts+counter
-    const FL_TICK_OUT = FL_TICK_IN + 2 * FL_NUM_IN;    // outputs
-    const FL_TICK_TELEM = FL_TICK_OUT + 2 * FL_NUM_OUT;// pos/vel/rabbit
-    const FL_TICK_TAIL = FL_TICK_TELEM + 18;           // reset, path, rc[3], valid
-    const FL_TICK_SIZE = FL_TICK_TAIL + 1 + 1 + 6 + 1;
-    const FL_HDR_SCALES = 120;                         // type..tick_ms
-    const FL_HDR_SIZE = FL_HDR_SCALES + 4 * FL_NUM_SCALED + 4;
-    const FL_SCALE_TELEM = FL_NUM_IN + FL_NUM_OUT;     // first telemetry scale slot
-    const FL_SIZES = { 1: FL_HDR_SIZE, 2: 29, 3: FL_TICK_SIZE, 4: 10, 5: 103, 6: 25 };
+    // v6 (044 FR-016): the header carries the INPUT LAYOUT — counts, layout
+    // version, layout signature and the ordered slot-name table — so every
+    // offset below is computed from the FILE (flLayout), never from a compiled-
+    // in width or name list. v5 (the 043 flights) is read from the frozen
+    // description FL_V5_INPUT_NAMES. v7 (045 M1 cleanup) appends per-tick
+    // inav_timestamp_us (u32) + semantic status_flags (u32) to TickRecord.
+    // Columns are the lowercased slot (enum) names, identical to
+    // src/analytics/flightlog_decode.py.
+    const FL_MAGIC = 0x314C4641, FL_VERSIONS = [5, 6, 7, 8, 9], FL_SLOT_NAME_LEN = 24;
     const FL_EVENTS = { 1: 'ARM', 2: 'DISARM', 3: 'ENGAGE', 4: 'DISENGAGE',
                         5: 'FETCH_TIMEOUT', 6: 'LOG_DROP', 7: 'FLASH_FULL',
                         8: 'DISENGAGE_REASON', 9: 'FAILSAFE', 10: 'SERVO_SWITCH',
-                        11: 'INAV_CLOCK' };
+                        11: 'INAV_CLOCK', 12: 'REBOOT_BLOCKED' };
     const FL_REASONS = { 0: 'unknown', 1: 'servo switch', 2: 'failsafe', 3: 'disarmed',
                          4: 'timeout', 5: 'path complete', 6: 'MSP state failure',
-                         7: 'missing local state', 8: 'autoc cancelled' };
-    const FL_INPUT_NAMES = [].concat(
-      [...Array(6)].map((_, i) => 'target_x_' + i),
-      [...Array(6)].map((_, i) => 'target_y_' + i),
-      [...Array(6)].map((_, i) => 'target_z_' + i),
-      [...Array(6)].map((_, i) => 'dist_' + i),
+                         7: 'missing local state', 8: 'autoc cancelled',
+                         9: 'NN output invalid', 10: 'MSP stale' };
+    // FROZEN v5 format description (043 flights, input layout v3). v5 files
+    // carry no name table, so this list IS the v5 contract; it never changes.
+    const FL_HIST = ['tm5', 'tm4', 'tm3', 'tm2', 'tm1', 'now'];
+    const FL_V5_INPUT_NAMES = [].concat(
+      ...['x', 'y', 'z'].map(a => FL_HIST.map(t => `target_${a}_${t}`)),
+      FL_HIST.map(t => 'dist_' + t),
       ['closing_rate', 'quat_w', 'quat_x', 'quat_y', 'quat_z', 'airspeed',
-       'gyro_p', 'gyro_q', 'gyro_r',
-       // 041: five slots inserted BEFORE dist_to_boundary.
-       'accel_x', 'accel_y', 'accel_z',
-       'specific_energy', 'boundary_closure_rate',
-       'dist_to_boundary', 'inward_body_x', 'inward_body_y', 'inward_body_z',
+       'gyro_p', 'gyro_q', 'gyro_r', 'accel_x', 'accel_y', 'accel_z',
+       'specific_energy', 'boundary_closure_rate', 'dist_to_boundary',
+       'inward_body_x', 'inward_body_y', 'inward_body_z',
        'score_grad_x', 'score_grad_y', 'score_grad_z']);
-    if (FL_INPUT_NAMES.length !== FL_NUM_IN)
-      throw new Error(`FL_INPUT_NAMES has ${FL_INPUT_NAMES.length} entries, wire carries ${FL_NUM_IN}`);
-    const FL_OUTPUT_NAMES = ['out_roll', 'out_pitch', 'out_throttle'];
+    const FL_V5_NUM_OUT = 3;
+    // 043 ORDER FIX (as in flightlog_decode.py): the NN output vector is PITCH-first.
+    const FL_OUTPUT_NAMES = ['out_pitch', 'out_roll', 'out_throttle'];
     const FL_TELEM_NAMES = ['pos_n', 'pos_e', 'pos_d', 'vel_n', 'vel_e', 'vel_d',
-                            'rabbit_n', 'rabbit_e', 'rabbit_d'];  // scale slots FL_SCALE_TELEM..+8
+                            'rabbit_n', 'rabbit_e', 'rabbit_d'];  // scale slots after the outputs
+
+    // Everything whose width depends on the input layout, built from the header.
+    function flLayout(version, names, nOut, layoutVersion, signature) {
+      const nIn = names.length, nScaled = nIn + nOut + 10;
+      const prefix = 6 + (version >= 6 ? 14 + FL_SLOT_NAME_LEN * nIn : 0);
+      const L = { version, names, nIn, nOut, nScaled, prefix, layoutVersion, signature,
+                  columns: names.map(n => n.toLowerCase()) };
+      L.tickIn = 7;                          // type + ts + counter
+      L.tickOut = L.tickIn + 2 * nIn;        // outputs
+      L.tickTelem = L.tickOut + 2 * nOut;    // pos/vel/rabbit
+      L.tickTail = L.tickTelem + 18;         // reset, path, rc[3], valid
+      L.tickStep = L.tickTail + 9;           // v5: step_score
+      L.tickInavTs = L.tickStep + 2;         // v7: inav_timestamp_us (u32)
+      L.tickStatusFlags = L.tickStep + 6;    // v7: semantic status_flags (u32)
+      L.tickTargetQuat = L.tickStep + 10;    // v9: target_quat[4] (4x i16)
+      L.tickSize = L.tickTail + 1 + 1 + 6 + 1 + 2 + (version >= 7 ? 8 : 0) + (version >= 9 ? 8 : 0);
+      L.hdrFw = prefix; L.hdrWt = prefix + 8; L.hdrProg = prefix + 16;
+      L.hdrTick = prefix + 112; L.hdrCone = prefix + 114; L.hdrScales = prefix + 138;
+      L.hdrSize = L.hdrScales + 4 * nScaled + 4;
+      L.scaleTelem = nIn + nOut; L.scaleStep = L.scaleTelem + 9;
+      const engSize = version >= 9 ? 50 : (version >= 8 ? 38 : 29);
+      L.sizes = { 1: L.hdrSize, 2: engSize, 3: L.tickSize, 4: 10, 5: 103, 6: 25 };
+      return L;
+    }
+
+    // FNV-1a 64 over slot names + NUL, then the layout version (4 B LE) —
+    // the same hash as nnLayoutSignature (nn_inputs.h).
+    function flLayoutSignature(names, layoutVersion) {
+      const P = 0x100000001b3n, M = (1n << 64n) - 1n;
+      let h = 0xcbf29ce484222325n;
+      for (const n of names) {
+        for (const b of new TextEncoder().encode(n)) h = ((h ^ BigInt(b)) * P) & M;
+        h = (h * P) & M;
+      }
+      for (let k = 0; k < 4; k++) h = ((h ^ BigInt((layoutVersion >> (8 * k)) & 0xff)) * P) & M;
+      return h;
+    }
+
+    function flReadLayout(bytes, dv, pos) {
+      const magic = dv.getUint32(pos + 1, true);
+      const version = dv.getUint8(pos + 5);
+      if (magic !== FL_MAGIC) throw new Error('bad magic — not a flight log');
+      if (!FL_VERSIONS.includes(version)) throw new Error(
+        `format_version ${version} unsupported (decoder reads v${FL_VERSIONS.join('/')})`);
+      if (version === 5) return flLayout(5, FL_V5_INPUT_NAMES, FL_V5_NUM_OUT, null, null);
+      const nIn = dv.getUint16(pos + 6, true), nOut = dv.getUint16(pos + 8, true);
+      const lver = dv.getUint16(pos + 10, true), sig = dv.getBigUint64(pos + 12, true);
+      const names = [];
+      for (let i = 0; i < nIn; i++) {
+        const nb = bytes.subarray(pos + 20 + FL_SLOT_NAME_LEN * i, pos + 20 + FL_SLOT_NAME_LEN * (i + 1));
+        const end = nb.indexOf(0);
+        names.push(new TextDecoder().decode(end < 0 ? nb : nb.subarray(0, end)));
+      }
+      if (flLayoutSignature(names, lver) !== sig)
+        throw new Error(`v${version} slot-name table does not hash to its layout signature — header corrupt`);
+      return flLayout(version, names, nOut, lver, sig);
+    }
 
     function decodeFlightLog(bytes) {
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      let pos = 0, header = null, scales = null, flightStates = 0;
+      let pos = 0, header = null, scales = null, flightStates = 0, L = null;
       const spans = [], events = [];
       let cur = null;
       while (pos < bytes.length) {
         const t = bytes[pos];
         if (t === 0) { pos++; continue; }               // padding
-        const size = FL_SIZES[t];
+        if (!L) {
+          if (t !== 1) throw new Error(`record type 0x${t.toString(16)} before the FileHeader at ${pos}`);
+          L = flReadLayout(bytes, dv, pos);
+        }
+        const size = L.sizes[t];
         if (!size) throw new Error(`unknown record type 0x${t.toString(16)} at ${pos}`);
         if (pos + size > bytes.length) throw new Error(`truncated record at ${pos}`);
         if (t === 1) {                                   // FileHeader
-          const magic = dv.getUint32(pos + 1, true);
-          const version = dv.getUint8(pos + 5);
-          if (magic !== FL_MAGIC) throw new Error('bad magic — not a flight log');
-          if (version !== FL_VERSION) throw new Error(
-            `format_version ${version} unsupported (decoder is v${FL_VERSION})`);
-          // v3 layout: program[96] at 22, tick_ms at 118, scales at 120
-          const scaleBytes = bytes.subarray(pos + 120, pos + 120 + 4 * FL_NUM_SCALED);
-          if (crc32(scaleBytes) !== dv.getUint32(pos + 120 + 4 * FL_NUM_SCALED, true))
+          const scaleBytes = bytes.subarray(pos + L.hdrScales, pos + L.hdrScales + 4 * L.nScaled);
+          if (crc32(scaleBytes) !== dv.getUint32(pos + L.hdrScales + 4 * L.nScaled, true))
             throw new Error('scale_table_crc mismatch — refusing to decode');
           scales = [];
-          for (let i = 0; i < FL_NUM_SCALED; i++) scales.push(dv.getFloat32(pos + 120 + 4 * i, true));
+          for (let i = 0; i < L.nScaled; i++)
+            scales.push(dv.getFloat32(pos + L.hdrScales + 4 * i, true));
+          // v5 — the fitness cone this flight was scored against, from the
+          // constants nn2cpp baked into the firmware. Carried so a replay never
+          // depends on an autoc.ini that may have moved since the flight.
+          const cone = {
+            dist_scale_behind:    dv.getFloat32(pos + L.hdrCone +  0, true),
+            dist_scale_ahead:     dv.getFloat32(pos + L.hdrCone +  4, true),
+            cone_angle_deg:       dv.getFloat32(pos + L.hdrCone +  8, true),
+            streak_threshold:     dv.getFloat32(pos + L.hdrCone + 12, true),
+            streak_ramp_sec:      dv.getFloat32(pos + L.hdrCone + 16, true),
+            streak_multiplier_max:dv.getFloat32(pos + L.hdrCone + 20, true) };
           const hex = (o, n) => Array.from(bytes.subarray(pos + o, pos + o + n))
             .map(b => b.toString(16).padStart(2, '0')).join('');
-          const progBytes = bytes.subarray(pos + 22, pos + 118);
+          const progBytes = bytes.subarray(pos + L.hdrProg, pos + L.hdrProg + 96);
           const progEnd = progBytes.indexOf(0);
           const program = new TextDecoder().decode(
             progEnd < 0 ? progBytes : progBytes.subarray(0, progEnd));
-          header = { firmware_id: hex(6, 8), weight_id: hex(14, 8), program,
-                     tick_ms: dv.getUint16(pos + 118, true) };
+          header = { version: L.version, firmware_id: hex(L.hdrFw, 8), weight_id: hex(L.hdrWt, 8),
+                     program, tick_ms: dv.getUint16(pos + L.hdrTick, true), cone,
+                     num_inputs: L.nIn,
+                     layout_signature: L.signature === null ? '(v5: frozen layout v3)'
+                                                            : L.signature.toString(16).padStart(16, '0') };
         } else if (t === 2) {                            // EngageHeader
-          cur = { engage: {
-                    ts: dv.getUint32(pos + 1, true),
-                    span_id: dv.getUint16(pos + 5, true),
-                    origin: [dv.getFloat32(pos + 7, true), dv.getFloat32(pos + 11, true),
-                             dv.getFloat32(pos + 15, true)],
-                    floor_z: dv.getFloat32(pos + 19, true),
-                    ceiling_z: dv.getFloat32(pos + 23, true),
-                    path_index: dv.getInt16(pos + 27, true) },
-                  ticks: [], summary: null };
+          const eng = {
+            ts: dv.getUint32(pos + 1, true),
+            span_id: dv.getUint16(pos + 5, true),
+            origin: [dv.getFloat32(pos + 7, true), dv.getFloat32(pos + 11, true),
+                     dv.getFloat32(pos + 15, true)],
+            floor_z: dv.getFloat32(pos + 19, true),
+            ceiling_z: dv.getFloat32(pos + 23, true),
+            path_index: dv.getInt16(pos + 27, true) };
+          if (L.version >= 8) {
+            eng.wind_snap = [dv.getFloat32(pos + 29, true), dv.getFloat32(pos + 33, true)];
+            eng.wind_snap_flags = dv.getUint8(pos + 37);
+          }
+          if (L.version >= 9) {
+            eng.source_scenario_index = dv.getInt32(pos + 38, true);
+            eng.source_library_id = Array.from(bytes.subarray(pos + 42, pos + 50))
+              .map(b => b.toString(16).padStart(2, '0')).join('');
+          }
+          cur = { engage: eng, ticks: [], summary: null };
           spans.push(cur);
         } else if (t === 3) {                            // TickRecord
           if (!scales) throw new Error('tick before FileHeader');
           const row = { span_id: cur ? cur.engage.span_id : -1,
                         timestamp_ms: dv.getUint32(pos + 1, true),
                         tick_counter: dv.getUint16(pos + 5, true) };
-          for (let i = 0; i < FL_NUM_IN; i++)
-            row[FL_INPUT_NAMES[i]] = dv.getInt16(pos + FL_TICK_IN + 2 * i, true) / scales[i];
-          for (let i = 0; i < FL_NUM_OUT; i++)
-            row[FL_OUTPUT_NAMES[i]] = dv.getInt16(pos + FL_TICK_OUT + 2 * i, true) / scales[FL_NUM_IN + i];
-          for (let i = 0; i < 9; i++)   // v2: pos[3], vel[3], rabbit[3] at 87..105
-            row[FL_TELEM_NAMES[i]] = dv.getInt16(pos + FL_TICK_TELEM + 2 * i, true) / scales[FL_SCALE_TELEM + i];
-          row.recurrent_reset = dv.getUint8(pos + FL_TICK_TAIL);
-          row.path_index = dv.getInt8(pos + FL_TICK_TAIL + 1);
-          row.rc_roll = dv.getUint16(pos + FL_TICK_TAIL + 2, true);
-          row.rc_pitch = dv.getUint16(pos + FL_TICK_TAIL + 4, true);
-          row.rc_throttle = dv.getUint16(pos + FL_TICK_TAIL + 6, true);
-          row.state_valid = dv.getUint8(pos + FL_TICK_TAIL + 8);
+          for (let i = 0; i < L.nIn; i++)
+            row[L.columns[i]] = dv.getInt16(pos + L.tickIn + 2 * i, true) / scales[i];
+          for (let i = 0; i < L.nOut; i++)
+            row[FL_OUTPUT_NAMES[i]] = dv.getInt16(pos + L.tickOut + 2 * i, true) / scales[L.nIn + i];
+          for (let i = 0; i < FL_TELEM_NAMES.length; i++)   // v2: pos[3], vel[3], rabbit[3]
+            row[FL_TELEM_NAMES[i]] = dv.getInt16(pos + L.tickTelem + 2 * i, true) / scales[L.scaleTelem + i];
+          row.recurrent_reset = dv.getUint8(pos + L.tickTail);
+          row.path_index = dv.getInt8(pos + L.tickTail + 1);
+          row.rc_roll = dv.getUint16(pos + L.tickTail + 2, true);
+          row.rc_pitch = dv.getUint16(pos + L.tickTail + 4, true);
+          row.rc_throttle = dv.getUint16(pos + L.tickTail + 6, true);
+          row.state_valid = dv.getUint8(pos + L.tickTail + 8);
+          // v5 — the score the FIRMWARE computed for this tick. Stored, not
+          // re-derived: the segment tangent is not in the log and approximating
+          // it flips the in-streak call on ~1% of ticks.
+          row.step_score = dv.getInt16(pos + L.tickStep, true) / scales[L.scaleStep];
+          if (L.version >= 7) {
+            row.inav_timestamp_us = dv.getUint32(pos + L.tickInavTs, true);
+            row.status_flags = dv.getUint32(pos + L.tickStatusFlags, true);
+          }
+          if (L.version >= 9) {
+            row.target_qw = dv.getInt16(pos + L.tickTargetQuat + 0, true) / 32767.0;
+            row.target_qx = dv.getInt16(pos + L.tickTargetQuat + 2, true) / 32767.0;
+            row.target_qy = dv.getInt16(pos + L.tickTargetQuat + 4, true) / 32767.0;
+            row.target_qz = dv.getInt16(pos + L.tickTargetQuat + 6, true) / 32767.0;
+            row.virtual_hull_contact = (row.status_flags >>> 25) & 1;
+          }
           if (cur) cur.ticks.push(row);
         } else if (t === 4) {                            // EventRecord
           const code = dv.getUint8(pos + 5);
@@ -556,12 +767,17 @@
         pos += size;
       }
       if (!header) throw new Error('no FileHeader — not a valid flight log');
-      return { header, spans, events, flightStates };
+      return { header, spans, events, flightStates, columns: L.columns };
     }
 
     function showDecodeSummary(d) {
-      let out = `decoded v${FL_VERSION}  tick=${d.header.tick_ms}ms  fw=${d.header.firmware_id}  wt=${d.header.weight_id}  breadcrumbs=${d.flightStates}\n`;
+      let out = `decoded v${d.header.version}  tick=${d.header.tick_ms}ms  fw=${d.header.firmware_id}  wt=${d.header.weight_id}  breadcrumbs=${d.flightStates}\n`;
+      out += `layout: ${d.header.num_inputs} inputs, signature ${d.header.layout_signature}\n`;
       out += `program: ${d.header.program}\n`;
+      const c = d.header.cone;
+      out += `cone: behind=${c.dist_scale_behind} ahead=${c.dist_scale_ahead} ` +
+             `angle=${c.cone_angle_deg}deg streak>=${c.streak_threshold} ` +
+             `ramp=${c.streak_ramp_sec}s multMax=${c.streak_multiplier_max}\n`;
       for (const ev of d.events) {
         const annot = ev.name === 'DISENGAGE_REASON'
           ? `  (${FL_REASONS[ev.value] || '?'})` : '';
@@ -592,9 +808,11 @@
       try { d = decodeFlightLog(lastDownload); }
       catch (e) { log('CSV export failed: ' + e.message); return; }
       const cols = ['span_id', 'timestamp_ms', 'tick_counter']
-        .concat(FL_INPUT_NAMES, FL_OUTPUT_NAMES, FL_TELEM_NAMES,
+        .concat(d.columns, FL_OUTPUT_NAMES, FL_TELEM_NAMES,
                 ['recurrent_reset', 'path_index', 'rc_roll', 'rc_pitch', 'rc_throttle',
-                 'state_valid']);
+                 'state_valid', 'step_score'],
+                d.header.version >= 7 ? ['inav_timestamp_us', 'status_flags'] : [],
+                d.header.version >= 9 ? ['target_qw', 'target_qx', 'target_qy', 'target_qz', 'virtual_hull_contact'] : []);
       const lines = [cols.join(',')];
       for (const s of d.spans)
         for (const row of s.ticks)

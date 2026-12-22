@@ -15,6 +15,54 @@ constexpr gp_scalar kDegToRad = kPi / static_cast<gp_scalar>(180);
 
 }  // namespace
 
+SignalLayerConfig hb1DefaultSignalLayers() {
+    SignalLayerConfig c;
+    c.snr_quality = false;
+    c.acquisition = false;
+    c.rate_smear = false;
+    c.backdrop_clutter = false;
+    c.hold_mode = SignalHoldMode::SENTINEL;
+    c.q_fix_threshold = static_cast<gp_scalar>(0.75);
+    c.rate_knee_dps = static_cast<gp_scalar>(35.0);
+    c.rate_max_dps = static_cast<gp_scalar>(60.0);
+    c.terrain_penalty_db = static_cast<gp_scalar>(8.0);
+    return c;
+}
+
+#ifndef ARDUINO
+bool parseTrackerSignalMode(const std::string& text, TrackerSignalMode& out) {
+    if (text == "PERFECT") {
+        out = TrackerSignalMode::PERFECT;
+        return true;
+    }
+    if (text == "REALISTIC") {
+        out = TrackerSignalMode::REALISTIC;
+        return true;
+    }
+    return false;
+}
+
+bool parseSignalHoldMode(const std::string& text, SignalHoldMode& out) {
+    if (text == "SENTINEL") {
+        out = SignalHoldMode::SENTINEL;
+        return true;
+    }
+    if (text == "EXPANDING_CONE") {
+        out = SignalHoldMode::EXPANDING_CONE;
+        return true;
+    }
+    return false;
+}
+#endif
+
+const char* trackerSignalModeName(TrackerSignalMode mode) {
+    return (mode == TrackerSignalMode::PERFECT) ? "PERFECT" : "REALISTIC";
+}
+
+const char* signalHoldModeName(SignalHoldMode mode) {
+    return (mode == SignalHoldMode::EXPANDING_CONE) ? "EXPANDING_CONE" : "SENTINEL";
+}
+
 SignalConfig hb1SignalConfig() {
     SignalConfig c;
 
@@ -113,8 +161,8 @@ gp_scalar emissionGain(const gp_vec3& dir_target_body,
         // Never fires for the baseline ±y wingtip mount; it is here so a canted
         // mount degrades sensibly instead of silently gaining a sixth emitter.
         if (i > 0 && axes[i].dot(outboard) > static_cast<gp_scalar>(0.999)) continue;
-        const gp_scalar c = std::clamp(d.dot(axes[i]), static_cast<gp_scalar>(-1),
-                                       static_cast<gp_scalar>(1));
+        const gp_scalar c = std::min(static_cast<gp_scalar>(1),
+                                     std::max(static_cast<gp_scalar>(-1), d.dot(axes[i])));
         total += emissionProfile(std::acos(c) / kDegToRad, cfg);
     }
     return total;
@@ -127,8 +175,8 @@ gp_scalar emissionGain(const gp_vec3& dir_target_body,
 gp_scalar qFromSnrDb(gp_scalar snr_db, const SignalConfig& cfg) {
     const gp_scalar span = cfg.q_saturation_db - cfg.q_floor_db;
     if (span <= static_cast<gp_scalar>(0)) return static_cast<gp_scalar>(0);
-    const gp_scalar t = std::clamp((snr_db - cfg.q_floor_db) / span,
-                                   static_cast<gp_scalar>(0), static_cast<gp_scalar>(1));
+    const gp_scalar t = std::min(static_cast<gp_scalar>(1),
+                                 std::max(static_cast<gp_scalar>(0), (snr_db - cfg.q_floor_db) / span));
     return t * static_cast<gp_scalar>(9);
 }
 

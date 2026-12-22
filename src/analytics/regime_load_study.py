@@ -46,11 +46,8 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# Single-sourced regime definition (T054): reuse dynamics_progress's rule rather
-# than writing a second one, or the numbers stop being comparable with the
-# reports that already exist.
-from dynamics_progress import TRACK_THRESHOLD, CLOSE_SMOOTH_TICKS  # noqa: E402
+TRACK_THRESHOLD = 0.5
+CLOSE_SMOOTH_TICKS = 5
 
 AXES = [("out_pt", "pitch"), ("out_rl", "roll"), ("out_th", "throttle")]
 REGIMES = ["tracking", "intercept", "patrol"]

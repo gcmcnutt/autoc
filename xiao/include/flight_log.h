@@ -19,28 +19,38 @@
 // flashLoggerBeginFlight() succeeds (arm transition). program = nn2cpp
 // program-source string (v3 provenance; truncated to 95 chars in the header).
 void flightLogBeginFile(const uint8_t firmware_id[8], const uint8_t weight_id[8],
-                        const char* program, uint16_t tick_ms);
+                        const char* program, uint16_t tick_ms,
+                        const flightlog::ConeConstantsLog& cone);
 
 // Sparse console-class event into the log (also independently logPrint'd to
 // the console by the caller when human-relevant).
 void flightLogEvent(uint8_t code, uint32_t value);
 
-// Span activation: resolved engage-anchored arena provenance (FR-001).
+// Span activation: resolved engage-anchored arena provenance (FR-001) +
+// v8 latched horizontal wind snapshot (NED m/s) and flags.
 // Resets the per-span tick/drop counters.
 void flightLogEngage(uint16_t span_id, uint32_t engage_timestamp_ms,
                      const float origin_ned[3], float floor_z_ned,
-                     float ceiling_z_ned, int16_t path_index);
+                     float ceiling_z_ned, int16_t path_index,
+                     const float wind_snapshot_ned[2],
+                     uint8_t wind_snapshot_flags,
+                     int32_t source_scenario_index = -1,
+                     const uint8_t source_library_id[8] = nullptr);
 
-// One control tick while engaged. inputs = the 37 post-gather values ACTUALLY
+// One control tick while engaged. inputs = post-gather values ACTUALLY
 // fed to the NN this tick (honest recording); outputs = the 3 NN outputs.
-// v2 telemetry: pos/vel = craft state (virtual NED / NED m/s), rabbit =
-// ground-truth target position (virtual NED) this tick.
+// pos/vel = craft state (virtual NED / NED m/s), rabbit = virtual target
+// position (virtual NED) this tick, target_quat = virtual target attitude
+// (Hamilton w,x,y,z; nullptr defaults to identity {1,0,0,0} in M1).
 // Returns the per-span tick counter used (for callers that want it).
 uint16_t flightLogTick(uint32_t timestamp_ms, const float inputs[flightlog::kNumInputs],
                        const float outputs[flightlog::kNumOutputs],
                        const float pos[3], const float vel[3], const float rabbit[3],
                        bool recurrent_reset, int8_t path_index,
-                       const uint16_t rc_sent[3], bool state_valid);
+                       const uint16_t rc_sent[3], bool state_valid,
+                       float step_score, uint32_t inav_timestamp_us,
+                       uint32_t status_flags,
+                       const float target_quat[4] = nullptr);
 
 // Span end: caller fills the loopStats/pipeline fields; this layer stamps
 // type/span bookkeeping + the ticks_logged/ticks_dropped counters and writes.
