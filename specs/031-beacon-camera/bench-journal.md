@@ -5,6 +5,25 @@
 > file as the bench evolves; deep results live in the outcome docs it links. Machine-local assistant memory
 > should hold only a pointer here.
 
+## 048 RETHOUGHT C11 RECEIVER + PiSP 320×200 LIVE BENCH, PENDULUM (60 °/s) & 55' GAIN/RANGE LADDER (2026-12-22, promaxgb10 + beaconpi5)
+
+Completed `048` US1 (flight-track sim lab), US2 (rethought C11 `GlobalClock` + NEON `event_diff` + L2-Pearson CDMA-SIC `Beam-TBD` + PiSP `640×400 → 320×200 @ 287.89 fps`), and indoor US3 bench gates (`T029`, `T030`, `T034`, `T037`, `T038`). All 12 repeatable PNG plots archived in [`specs/048-fixed-camera-tracking/results/plots/`](../048-fixed-camera-tracking/results/plots/).
+
+### Key Measurements & Hardware Findings
+| Gate / Test | Result | Notes |
+|---|---|---|
+| Dev / Pi CTest + Python tests | **75/75 dev, 13/13 Pi, 8/8 Py PASS** (0 warnings) | `regression.py` regenerates C11 bench + PNG plots |
+| `pend4.bcnr` zero-regression | **4,256 fixes, 0.0% false, 99% ≥8 °/s, 47/47 relock ≤400 ms** (`p50=27/p90=46/max=300 ms`) | Beat `042` worst-case relock |
+| Static UART gate (`T029`) | Drop `46–96 ms`, warm/holdover/cold reacq **`246–395 ms`**, `'F' 133` tracked `120.75→121.02 Hz` (`q=0.983`) | `0/840` deadline misses; emitter restored `'R'` |
+| 60 s PiSP `320×200` NVMe soak (`T034`) | **`17,275/17,275` written (`0` drops), `0/1,200` misses (`38.8 ms` med margin)** | SoC `36.4–40.2 °C`, NVMe `≤32.9 °C`, `throttled=0x0`, `ntp_synced=true` |
+| Live 320×200 Pendulum (`T030`, Runs 1–4) | Run 2 (`89"`): **93% mfix, 59/59 relock ≤400 ms**; Run 3 (`58"`, `60 °/s` peak, `255 ADU`): **97% mfix in fastest block**; Run 4 (`1.25"` ruler @ `40"`, `312 ms` blackouts): **51/51 recovered (`p50=37 ms`), 0 false** | Caught & fixed `TRK_CONFIRMED` coast-age bug (`age_ms > hold_max_age_ms`) + turnaround seeds |
+| **55' (`16.76 m`) Weak-SNR / Gain Ladder (`T037`)** | **TRAP FOUND:** PiSP `ov9281_mono.json` `black_level=4096` (`16 ADU`) over-subtracts `~8 ADU`, clipping `>75 m` to `0` at `gain=1×`. Pinning **`gain=8×` (`2048 q8`) + `max_cands=48`** in `beacon-320x200.ini` kept `bg=0.0` and locked live through **`100.1 m` (`66–92%`, `q=0.83–0.90`) and `115.5 m` (`98.5%`) flight-power (`306.5 mA`) equivalent** | Bench pod confirmed `3.74 Ω` (`50.8 mA`) vs flight `0.62 Ω` (`306.5 mA`) = `5.70×` DS190 flux / **`2.39×` range** |
+| 200 W Incandescent Lamp Clutter (`T038`) | **0.00% far-clutter false locks, 0 Code A swaps** (`98%` lock `2.2 px` from `236 ADU` `120 Hz` filament); FFT confirmed real Code B reflection (`11.71/27.25 Hz`, `q=0.924`) on lampshade 1 ft behind emitter | `0/1,800` deadline misses over 90 s swing |
+
+### Current Bench State & Next Steps
+- **Links:** `beaconpi5` configured on both direct Ethernet (`pi@10.42.0.153`) and `lyu-guest` Wi-Fi (`pi@192.168.1.197`, `autoconnect=yes`, Tailscale `pi@100.97.242.96`). `GregPhone` hotspot remains `autoconnect=no` until field day.
+- **Next physical gate (`T039`):** Bench-profile the dual-code (`Code A` + `Code B`, `0.62 Ω` / `306.5 mA`) **flight article** across pitch/yaw/roll rotations (5-LED cube aspect uniformity & shared-pixel CDMA lock), then enable `GregPhone` autoconnect for M2-A outdoor tripod sorties (`T043`–`T045`). `T036` lens checkerboard deferred until post-sortie focal-length decision.
+
 ## 120 Hz REPLATFORM CONFIRMED BACK ON THE DGX BENCH: regression 17/19, Pi 5 pinned at 120.00 (2026-08-21, DGX)
 
 The whole rig came home from `msi` (emitter + PSU + StepFPGA all back on the DGX bench; camera on the Pi 5).
