@@ -26,5 +26,17 @@
 
 - **Plot:** [plots/07_pendulum_048_run2.png](plots/07_pendulum_048_run2.png)
 
+## Run 3 (`/data/pend_048_3.bcnr`, 58" Close Range, 60 °/s Peak, Saturated 255 ADU)
+- **Geometry:** Moved camera to **$D = 58\text{"}$ (`1.47 m`)** (`1.53×` angular rate, `2.35×` flux → saturating `255 ADU` core at pinned `150 µs` exposure).
+- **Live RT performance:** `34,548 / 34,548` written (`2.21 GB`, `O_DIRECT=1`, **`0` DROPPED**), **`0 / 2,400` deadline misses** (`min/p1/med = 22.9 / 31.0 / 37.8 ms`).
+- **Tracking:** `24.7°` span, **`19.9 °/s` p50 / `37.9 °/s` p90 / `60.0 °/s` peak truth (`42.2 °/s` tracked peak)** → **`194 / 200` (`97%`) live measured fixes in the fastest `10–20 s` block (`100%` present, `0` false, `p50 err = 0.56°`)**; overall **`2,272 / 2,400` (`95%`) live measured fixes (`98%` present)**, **`0` false (`0.0%`)**, **`p50 = 0.59°`**, **`p90 = 1.56°`**.
+- **Plot:** [plots/08_pendulum_048_run3_58in.png](plots/08_pendulum_048_run3_58in.png)
+
+## Run 4 (`/data/pend_048_4_occ.bcnr`, 58" Close Range + 1.25" Ruler Occluder @ 40")
+- **Geometry:** `1.25"` opaque ruler at `40"` (`1.81"` / `~1.8°` projected occluder) placed 1/3 across the `25.8°` swing (blackout column `x = 196` = `M2 +36 px`), plus a `36 ADU` specular chair reflection at `(83, 183)` that generated **`0` false locks**.
+- **Live RT performance:** `21,755 / 21,755` written (`1.39 GB`, `O_DIRECT=1`, **`0` DROPPED**), **`0 / 1,511` deadline misses** (`min/p1/med = 28.8 / 30.9 / 34.8 ms`).
+- **Tracking & Occlusion Recovery:** `51` real blackouts up to **`312 ms` (`90` frames, `p90 = 80 ms`)** across **`41.4 °/s` p90 / `60.0 °/s` max** swings → **`51 / 51` (`100%`) recovered (`0` never recovered)**, **`p50` relock = `37 ms`**, **`41 / 51` (`80%`) ≤ 400 ms**; `92–100%` measured fix across `40–80 s` (`100%` present); overall **`1,220` on-beacon fixes (`81%` measured, `94%` present)**, **`0` false (`0.0%`)**, **`p50 err = 0.55°`**.
+- **Plot:** [plots/09_pendulum_048_run4_occluded.png](plots/09_pendulum_048_run4_occluded.png)
+
 ## Gate Verdict: **PASS (`T030` MET)**
 - Beats prior `042` pendulum envelope on slew (`28 °/s` p90 / `47 °/s` max on `320×200`), achieves `100%` (`59/59` and `47/47`) relock within `400 ms`, `0.0%` false fixes, `0` dropped frames, and `0/4,800` live deadline misses.
