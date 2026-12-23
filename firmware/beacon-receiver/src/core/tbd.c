@@ -395,6 +395,33 @@ int tbd_recover_track(const TbdRing *r, const EventRing *er, const GlobalClock *
         int32_t v0x = vx_q8 >> 8;
         int32_t v0y = vy_q8 >> 8;
         int32_t dvx, dvy;
+        /* Check turnaround/reversal seeds (0,0) and (-v0x, -v0y) first so sharp pendulum/turn
+         * reversals never exceed the +/-36 px/s local velocity cone. */
+        int32_t extra_v[2][2] = { { 0, 0 }, { -v0x, -v0y } };
+        int ei;
+        for (ei = 0; ei < 2; ei++) {
+            int32_t vx = extra_v[ei][0], vy = extra_v[ei][1];
+            uint16_t q = 0u;
+            uint8_t ph = 0u;
+            int64_t en = 0;
+            if (vx < -vmax || vx > vmax || vy < -vmax || vy > vmax) continue;
+            if (!eval_trail(r, tmpl_want, tmpl_other, clk->epoch_us, clk->chip_hz_q8, now_us,
+                            known_phase, cand_x[c] << 8, cand_y[c] << 8, vx << 8, vy << 8,
+                            &q, &ph, &en))
+                continue;
+            if (en < (int64_t)cfg->tbd_min_trail_energy * 256) continue;
+            if (!found || q > best.q_q8) {
+                best.code_id = code_id;
+                best.x_q8    = (cand_x[c] - (int32_t)(EVENT_W / 2u)) << 8;
+                best.y_q8    = (cand_y[c] - (int32_t)(EVENT_H / 2u)) << 8;
+                best.vx_q8   = vx << 8;
+                best.vy_q8   = vy << 8;
+                best.phase   = ph;
+                best.q_q8    = q;
+                best.energy  = en;
+                found = 1;
+            }
+        }
         /* Local velocity refinement cone around prior velocity (+/- 36 px/s) */
         for (dvy = -36; dvy <= 36; dvy += step) {
             int32_t vy = v0y + dvy;

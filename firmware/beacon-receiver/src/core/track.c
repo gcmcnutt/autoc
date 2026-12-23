@@ -523,7 +523,10 @@ lifecycle:
      * promotion/demotion BETWEEN slots is the bank's job; the evidence bounds are per-track. */
     switch (t->state) {
     case TRK_CONFIRMED:
-        if (!t->measured_fix && t->q_q8 < cfg->q_drop_q8) {
+        /* Drop to HOLD if q falls below q_drop OR if we have gone > hold_max_age_ms with
+         * zero measured fixes (prevents a coasting track with q=0.35..0.70 from flying off
+         * screen while holding have_conf=1 and blocking Beam-TBD reacquisition!). */
+        if (!t->measured_fix && (t->q_q8 < cfg->q_drop_q8 || t->age_ms > cfg->hold_max_age_ms)) {
             t->state = TRK_HOLD;
             /* 048 T084: only widen on HOLD entry if localization uncertainty exceeds widen_cep_q8
              * (a weak 100 m track with tight cep keeps its narrow aperture and extends K). */

@@ -86,13 +86,18 @@ def map_arc(path, step):
     pp = mx.astype(np.int16) - mn.astype(np.int16)
     arc = ((mx >= 250) & (pp >= 150)).astype(np.uint8)   # saturating AND modulating
     ys, xs = np.nonzero(arc)
-    print("scanned %d frames (every %d)" % (n, step))
     if not len(xs):
-        print("no swept arc found — is the beacon saturating?")
+        arc = ((mx >= 120) & (pp >= 80)).astype(np.uint8)  # fallback for unsaturated 320x200
+        ys, xs = np.nonzero(arc)
+    print("scanned %d frames (every %d), geometry %dx%d" % (n, step, w, h))
+    if not len(xs):
+        print("no swept arc found — is the beacon modulating above 80 ADU?")
         return
+    m2_div = 2.0 if w >= 640 else 1.0
     print("swept arc: native x %d..%d, y %d..%d" % (xs.min(), xs.max(), ys.min(), ys.max()))
-    print("  angular span %.1f deg horizontal, %.1f deg vertical"
-          % ((xs.max() - xs.min()) / 2 * DEG_PER_M2_PX, (ys.max() - ys.min()) / 2 * DEG_PER_M2_PX))
+    print("  angular span %.1f deg horizontal, %.1f deg vertical (at %.3f deg/M2-px)"
+          % ((xs.max() - xs.min()) / m2_div * DEG_PER_M2_PX,
+             (ys.max() - ys.min()) / m2_div * DEG_PER_M2_PX, DEG_PER_M2_PX))
     print("  suggested --roi %d,%d,%d,%d (padded by 20 px)"
           % (max(0, xs.min() - 20), min(w, xs.max() + 20), max(0, ys.min() - 20), min(h, ys.max() + 20)))
     print("  NB the arc mask also catches any saturating flicker (windows, lamps) — LOOK at arc.png")

@@ -40,11 +40,12 @@ MEASURED_FIX = 0x40
 OCCLUSION_FRAMES = 8      # >=8 missing frames (28 ms) is longer than any code-dark run at 288 fps
 
 
-def load_truth(path):
+def load_truth(path, native_w=640):
+    div = 2.0 if native_w >= 640 else 1.0
     rows = []
     for d in csv.DictReader(open(path)):
         rows.append(dict(frame=int(d["frame"]), t_us=int(d["t_us"]),
-                         x=float(d["x_native"]) / 2 - 160, y=float(d["y_native"]) / 2 - 100,
+                         x=float(d["x_native"]) / div - 160, y=float(d["y_native"]) / div - 100,
                          peak=int(d["peak"]), expo=int(d["exposure_us"])))
     if not rows:
         raise SystemExit("empty truth CSV")
@@ -241,11 +242,13 @@ def main():
     ap.add_argument("--deg-per-px", type=float, default=DEG_PER_M2_PX,
                     help="M2 angular scale of the lens this clip was shot on: 0.304 = 2.31 mm, "
                          "0.548 = 1.26 mm IR bandpass. Wrong value => every rate wrong by the ratio")
+    ap.add_argument("--native-w", type=int, default=640,
+                    help="native frame width of the clip (640 for 640x400, 320 for 320x200)")
     a = ap.parse_args()
     DEG_PER_M2_PX = a.deg_per_px
     if not (a.decay or a.rate or a.reacquire):
         a.decay = a.rate = a.reacquire = True
-    tr = load_truth(a.truth)
+    tr = load_truth(a.truth, a.native_w)
     tt = [p["t_us"] for p in tr]
     rate = rates_of(tr)
     if a.decay:
