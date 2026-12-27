@@ -31,8 +31,8 @@ From `~/inav/src/main/target/HGLRCF722LITE/target.c` and [`cad/article2-harness/
 
 Because outputs sharing a timer cannot mix `400 Hz STANDARD` ESC motor PWM and `50 Hz` analog servo PWM, **`M1=throttle, M2=left, M3=right` is NOT possible in hardware.** Use one of the two valid timer splits:
 
-- **Option A — CAD harness default (already in `xiao/inav-hb1-art2.cfg`):**
-  - `M1` = Left elevon (`S1`, `servo 1`), `M2` = Right elevon (`S2`, `servo 2`) → `timer_output_mode 7 SERVOS` (`50 Hz`)
+- **Option A — CAD harness default (mounted on Article 2, in `xiao/inav-hb1-art2.cfg`):**
+  - `M1` = **Right elevon** (`servo 1`, `smix` Roll `-100`, Pitch `+100`), `M2` = **Left elevon** (`servo 2`, `smix` Roll `-100`, Pitch `-100`) → `timer_output_mode 7 SERVOS` (`50 Hz`) *(matches Article 1's `smix` convention; fixed swapped Left/Right label 2026-12-24)*
   - `M3` = ESC throttle (`M1` motor slot, `mmix 0`) → `timer_output_mode 0 MOTORS` (`400 Hz STANDARD`)
   - `M4` = unused
 - **Option B — If ESC signal is physically soldered to `M1`:**
@@ -53,22 +53,14 @@ Power/ground topology confirmed matching CAD harness §2–§2a: pack `VBAT` →
 
 Verified directly against INAV's `rotationMatrixFromAngles` (`maths.c:235`) + `rotationMatrixRotateVector` (`vector.h:58`, `b = Mᵀ v`) in FLU (`+X = Forward`, `+Y = Left`, `+Z = Up`). The wing upper panel slopes downward toward the tail by `~7°`, so the outward skin normal (`UP`) leans `7°` aft = `(-0.122, 0, +0.993)`.
 
-### 3a. FC Board (`HGLRCF722LITE`) — underside of top wing panel, white arrow pointing RIGHT wing
-- **Case 1 (configured in `inav-hb1-art2.cfg`): TOP face (white arrow side) UP** against underside of top wing skin, arrow pointing **RIGHT** (`-Y_body`), `+Z_board` leaning `7°` aft:
+### 3a. FC Board (`HGLRCF722LITE`) — Mounted 2026-12-24 (rotated 90° CCW for cleaner cable fit)
+- **Mounted orientation (active in `inav-hb1-art2.cfg`):** TOP face UP against underside of top wing skin, **USB pointing RIGHT**, **white arrow pointing FORWARD (`+X_body`)**, empirically verified on the leveling table via nose-UP tilt (`Δacc_raw = +224 X`), ANGLE hand-tilt stabilization, and 6-point airframe acc cal (`accZero = (-3, -5, -15)`, `accGain = (4086, 4097, 4099)`, `|a| = 1.0000 g`, `roll = +0.2°`, `pitch = -0.7°`):
   ```
-  set align_board_roll  = -70
-  set align_board_pitch = 0
-  set align_board_yaw   = 900
+  set align_board_roll  = -23
+  set align_board_pitch = 51
+  set align_board_yaw   = 0
   ```
-  *Exact matrix map:* `+X_b (arrow) → (0, -1, 0)` [RIGHT], `+Y_b → (+0.993, 0, +0.122)` [FWD], `+Z_b (top) → (-0.122, 0, +0.993)` [UP, 7° aft].
-- **Case 2 (if TOP face / arrow actually faces DOWN toward belly, inverted like Article 1):**
-  ```
-  set align_board_roll  = 1730
-  set align_board_pitch = 0
-  set align_board_yaw   = 900
-  ```
-  *Exact matrix map:* `+X_b (arrow) → (0, -1, 0)` [RIGHT], `+Y_b → (-0.993, 0, -0.122)` [AFT], `+Z_b (top) → (+0.122, 0, -0.993)` [DOWN, 7° fwd].
-- **1-second bench discriminator:** Check INAV Configurator Setup 3D model immediately after applying — Case 1 vs Case 2 is a `180°` roll flip (impossible to miss). Then run Board Level Calibration in situ on flat wing bottom to fine-trim `-70` (or `1730`) + pitch.
+- *(Earlier pre-mount assumption before the 90° rotation had USB aft / arrow right: `align_board_roll = -70, align_board_pitch = 0, align_board_yaw = 900`.)*
 
 ### 3b. External Compass (`Matek M10Q-5883`, QMC5883L) — arrow forward, ~7° aft back-tilt
 Both Matek `M8Q-5883` (Article 1) and `M10Q-5883` (Article 2) mount QMC5883L upside-down on the bottom of the GPS PCB (`CW270_DEG_FLIP` when flat, which equals `roll = 1800, pitch = 0, yaw = 900` in INAV's `b = Mᵀ v` convention). With the `~7°` aft back-tilt (`+Z` pointing slightly back), the exact external-compass alignment (`useExternal = true`, independent of `align_board_*`) is identical to Article 1's flight-proven setting:
@@ -142,3 +134,21 @@ save
    - `ACRO` / `ANGLE`: tilt nose DOWN → both elevons deflect UP (nose-up correction); tilt right wing DOWN → right elevon DOWN, left elevon UP (wings-level correction). Flip `smix` signs / `servo` reverse if needed.
    - Verify ESC throttle spins motor smoothly in correct direction (swap any two phase wires if reversed).
 6. **Xiao & failsafe gate:** Confirm `MSP2_INAV_LOCAL_STATE v3` wind latch (`LOITER → AUTOC`), `RC9` override escape (overrides RC6 + RC8), TX-off failsafe lockout, `0` overruns / `0` MSP drops, clean Flight Log v9 decode, then erase FC blackbox + `ERASE:ALL` Xiao before flight.
+
+---
+
+## 6. Airframe Mass / CG & Bring-Up Log
+
+- **Mass & CG (2026-12-25):** Full flying assembly AUW = **`516 g`** vs **Article 1 = `512 g`** measured with the exact same battery and prop (`+4 g` / `+0.8%`; CRRCSim `hb1_streamer.xml` = `510 g`, `hb1.xml` = `505 g`), CG matched to Article 1 with the same `1 oz` (`~28.3 g`) tail ballast despite slightly revised 3D-printed parts.
+- **Bench bring-up status (2026-12-24 / 2026-12-25):**
+  - FC mounted rotated 90° CCW (USB right, arrow forward): `align_board = -23 / 51 / 0`, 6-pt acc cal `accZero=(-3,-5,-15)` / `accGain=(4086,4097,4099)` → resting `|a| = 1.0000 g`; pinned `init_gyro_cal = OFF` with `gyro_zero=(13,-6,-2)` and `ins_gravity_cmss=981.147` (matching Article 1 T036).
+  - Servo `smix` (`M1` right, `M2` left), ANGLE hand-tilt stabilization, motor direction (matching Article 1), and `xiaoblesense_m2_sim` (`047-m2-perfect g800`) prop-off `autoc=Y` run all verified.
+  - **2026-12-25 Clean QSPI + Blackbox Gate PASS:** Uninterrupted BLE `ERASE:ALL` cleared earlier marginal QSPI reads (`flight_001.bin` 70,520 B bit-exact across 2 USB dumps, `CRC32 2D274949 OK`); clean Flight Log v9 M2 decode (`307` ticks `PATH COMPLETE`, `0` overruns/drops/gaps, `dwtEvalCycles=47,178`, `eval=1.3 ms`, `total=21.6 ms`). INAV blackbox (`27.2 s`, `60 Hz`, `520 µs` avg looptime): full-throttle (`1996 µs`, prop off) compass EMI **`0.88%` / `-0.61°`**, filtered `gyroADC` std **`0.21 / 0.59 / 0.04 °/s`**, `vbat = 11.52 → 11.22 V` (`0.30 V` sag), INAV blackbox erased to `0 B`.
+  - **2026-12-26 Failsafe & Prop-On 3-Min Endurance Gate PASS:**
+    - *TX-loss failsafe (ELRS `No Pulses` → INAV `DROP`):* verified both `MANUAL → TX off` and `autoc=Y → TX off` (`125` ticks, `0` overruns/drops, `dwtEvalCycles=48,746`); both dropped `rxSignalReceived=0` immediately and disarmed / cut `motor=1000` at `+1.09 s` (`failsafe_delay=10`), with Xiao logging `DISENGAGE_REASON=3 (disarmed)`.
+    - *Prop-on static endurance (`03:06.0`, `49 s` @ 100% + `75 s` @ 50–85%, `515 µs` avg looptime):* VBAT `12.52 V` start → `11.35 V` cruise med → `10.52 V` min (`3.51 V/cell` @ `t=183.9 s` full static load) → `11.10 V` end idle recovery. Prop-on compass EMI at 100% static amps **`~3.1%` / `~2.5°`** (West steady hold); vibration `gyroRaw p95 = [41, 54, 14] °/s` mid / `[75, 222, 49] °/s` full (matching Article 1 Flight 6), filtered `gyroADC std = [4.2, 6.6, 3.9] °/s`, dynamic notch `62 / 148 / 375 Hz`. ACRO stabilization MCO sign proof (`9.8 s` North segment, `91 °/s` roll / `116 °/s` pitch): `corr(gyro, axisP) = -1.000 / -1.000`, `corr(gyro, srv) = +0.971 / +0.883`. INAV blackbox erased to `0 B`.
+  - **Remaining TODO before maiden & Flight 2:**
+    1. **Outdoor dry-weather calibration:** 30 s 3D compass cal away from steel/rebar (plus N/E/S/W heading & `align_mag` rotation trim if needed), accel `|a| = 1.000 g` + leveling alignment re-check, gyro zero/scale check.
+    2. **Field pre-flight:** ELRS range check, BLE `ERASE:ALL` Xiao (confirm INAV `0 B`).
+    3. **Flight 1 (shakedown):** ACRO launch → MANUAL trim check → feedback loop stability check (ACRO & LOITER, rough compare vs Article 1) → land & make any last-minute mechanical elevon/trim adjustments.
+    4. **Flight 2:** First `autoc=Y` attempt in **M2** virtual-target pursuit mode (`047-m2-perfect g800`).
