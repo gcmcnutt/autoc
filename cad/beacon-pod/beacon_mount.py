@@ -11,30 +11,28 @@ Or headless (no GuiDocument.xml):
 Outputs:
     cad/beacon-pod/beacon_mount.FCStd             (editable FreeCAD doc: Params, PartA_Body, PartA_Back, PartB, FitCheckRefs)
     cad/beacon-pod/beacon_base_partA_body.stl     (mating-face-down STL: open-trough wingtip base, 8.0 mm tall, 0 bridges!)
-    cad/beacon-pod/beacon_base_partA_back.stl     (wingtip-face-down STL: flat backplate + face-up polarity grooves, 2.35 mm tall!)
-    cad/beacon-pod/beacon_carrier_partB.stl       (mating-face-down STL: removable 45-deg cube carrier, 3.5 mm tall!)
+    cad/beacon-pod/beacon_base_partA_back.stl     (wingtip-face-down STL: flat glued backplate, 3.15 mm tall, 0 bridges!)
+    cad/beacon-pod/beacon_carrier_partB.stl       (mating-face-down STL: removable 45-deg cube carrier, 3.5 mm tall, 0 bridges!)
     cad/beacon-pod/*.step                         (B-rep STEP files for all 3 parts)
 
-Rev 8 — Zero-Bridge / Zero-Floating-Thread 3-Piece Print Split (post first Creality glass-bed print):
-    Splitting the wingtip base (Part A) cleanly along the battery tunnel floor (Y = WallInboard = 1.8 mm)
-    into PartA_Body + PartA_Back eliminates EVERY horizontal bridge inside the battery chamber, Molex pocket,
-    and rear dental-band notches:
-    1. PartA_Body (Y = 1.8 .. 9.8 mm, prints mating-face-down at Y = 9.8 mm):
-       - Battery tunnel, 2 mm funnel, last-5 mm guide, Molex cradle, bulkhead slot, rear pin bay, and
-         generous 2.4 x 1.2 mm dental-band notches are ALL wide-open at the top of the print (0 bridges!).
-       - Wide-base-down 45-deg cube gussets, 45-deg aero nose, and 4x vertical M1.5 pilot holes.
-    2. PartA_Back (Y = 0 .. 1.8 mm + 0.55 mm Molex floor pad, prints flat on wingtip glue face Y = 0):
-       - Twin 1.2 x 0.75 mm polarity keyway grooves (X = 29 .. 36 mm) print FACE-UP (crisp, zero sag!).
-       - Raised 0.55 mm Molex floor pad self-aligns PartA_Back into PartA_Body like a key when CA-gluing
-         (use 2x M1.5 screws through the rear ears as glue-up alignment pins).
-       - Ends cleanly at X = 3.5 mm, leaving a wide-open 1.8 mm rear inboard gap behind PartA_Body for
-         easy orthodontic/dental rubber-band loop & replacement.
-    3. PartB (Y = 9.8 .. 13.3 mm, prints mating-face-down at Y = 9.8 mm):
-       - Removable 45-deg cube carrier + 17.3 mm open service window + flush 45-deg nose bevel + 4x M1.5 holes.
+Rev 9 — Physical Test-Print Calibration Fixes (post Creality glass-bed fit check):
+    1. PartA_Back raised Molex alignment key: increased clearance 0.15 -> 0.40 mm/side (drops cleanly
+       into PartA_Body without sanding) AND raised +0.80 mm (0.55 -> 1.35 mm tall, Y_top = 3.15 mm)
+       to positively anchor the vertical alignment face of the Molex 0530470210.
+    2. PartA_Back screw holes removed: PartA_Back glues permanently to PartA_Body (clean solid wingtip
+       glue face, no rear screw ears on PartA_Back); 4x M1.5 screws fasten PartB onto PartA_Body.
+    3. Polarity keyway grooves narrowed to exact 7.5 mm on-center (Z = +-3.75 mm, down from 8.75 mm OC).
+    4. Molex pull-out retention: added 0.8 mm vertical RTV-silicone mechanical anchor grooves in the
+       cradle side walls alongside the 1.4 mm rear bulkhead & heavy-wire T-bar pin bay so RTV + stiff
+       wires lock mechanically against battery pull-out while keeping compliant float.
+    5. Heavy-duty protruding rear dental-band horns (2.6 mm proud x 1.6 mm thick x 3.0 mm tall with
+       45-deg support-free print ramps) on +-Z edges of PartA_Body, forming a wide 2.1 mm x 2.6 mm
+       band channel ahead of each horn (bounded forward by the rear M1.5 screw bosses) + 1.8 mm open
+       inboard gap behind PartA_Back.
 
 Coordinate convention (right-wingtip view; ALL 3 parts strictly Z <-> -Z symmetric -> Left == Right!):
     +X : Forward (45-deg swept aero nose / Molex 0530470210 / 2x front M1.5 screws)
-     0 : Rear (battery insertion mouth + open dental-band friction clamp saddle)
+     0 : Rear (battery insertion mouth + heavy-duty dental-band retention horns)
     +Y : Outboard (Y = 0 flat wingtip glue face; Y = 1.8 mm glue split; Y = 9.8 mm screw split)
      Z : Vertical (Z = 0 strict symmetry midplane)
 """
@@ -52,7 +50,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # Default parametric dimensions (mm) — mirrored into FreeCAD VarSet 'Params'
 # ---------------------------------------------------------------------------
 DEFAULTS = {
-    # Battery (Spektrum SPMX1501S50 measured in sketches/battery-connector-sketch.jpeg)
+    # Battery (Spektrum SPMX1501S50 measured in sketches/battery-connector-sketch.jpeg + Rev 8 print check)
     "BatPouchLenX": 29.0,     # silver LiPo pouch length (generous loose tunnel X = 0 .. 29.0 mm)
     "BatCapLenX": 7.0,        # black molded end-cap length (X = 29.0 .. 36.0 mm)
     "GuideLenX": 5.0,         # last 5 mm precision keyed guide throat (X = 31.0 .. 36.0 mm)
@@ -64,7 +62,7 @@ DEFAULTS = {
     "PouchClearY": 0.8,       # generous Y slide clearance in bulk pouch tunnel (+0.4 mm/side -> 6.8 mm)
     "GuideClearZ": 0.4,       # tight Z registration clearance in last 5 mm guide (+0.2 mm/side -> 12.4 mm)
     "GuideClearY": 0.4,       # tight Y registration clearance in last 5 mm guide (+0.2 mm/side -> 5.4 mm)
-    "RidgeInnerGapZ": 8.0,    # measured inner spacing between the two polarity ridges (Z = +-4.0 mm)
+    "GrooveCenterSpanZ": 7.5, # calibrated center-to-center spacing of polarity grooves (Z = +-3.75 mm!)
     "RidgeWidthZ": 0.75,      # measured width of each polarity ridge
     "RidgeHeightY": 0.5,      # measured height of each polarity ridge (on inboard -Y face)
     "GrooveClearZ": 0.45,     # extra width for FDM groove clearance (-> 1.20 mm groove width)
@@ -76,9 +74,12 @@ DEFAULTS = {
     "ConnMatedX": 4.0,        # measured distance from black end-cap face to BACK of mated Molex
     "ConnAxialPlay": 0.3,     # tiny axial tolerance in cradle
     "ConnFloat": 0.35,        # radial float clearance per side in cradle (Y, Z)
+    "ConnFloorKeyH": 1.35,    # raised Molex vertical anchor shelf on PartA_Back (+0.8 mm over Rev 8's 0.55!)
     "ConnBulkheadX": 1.4,     # solid +X/-X stop bulkhead behind Molex housing
     "ConnPinSlotZ": 2.8,      # open-top pin slot width through bulkhead (< 4.25 mm Molex, > 1.25 mm pins)
-    "ConnPinBayX": 2.6,       # rear bay behind bulkhead for 90-deg bent pins / T-bar wire lock
+    "ConnPinBayX": 2.6,       # rear bay behind bulkhead for heavy wires / 90-deg pins / RTV anchor
+    "RtvGrooveDepthZ": 0.8,   # mechanical RTV keying groove depth on +-Z cradle walls
+    "RtvGrooveWidthX": 1.6,   # mechanical RTV keying groove width along X
     "NoseTaperLen": 5.5,      # 45-deg aerodynamic nose cone length ahead of pin bay (+X)
 
     # 5-LED cube (45-deg diamond on Part B outboard face, FR4 tile = 1.0 mm thick)
@@ -93,19 +94,20 @@ DEFAULTS = {
     "WallInboard": 1.8,       # PartA_Back thickness (Y = 0 .. 1.8 mm; 1.05 mm solid under 0.75 mm grooves)
     "WallOutboard": 1.2,      # PartA_Body outboard deck thickness (up to Y_split)
     "WallSideZ": 1.4,         # PartA_Body top/bottom (+/-Z) battery tunnel wall thickness
-    "RearBandGapX": 3.6,      # PartA_Back starts at X = RearBandGapX -> full 1.8 mm open rear band gap!
-    "BandSaddleAboveFloorY": 1.5,  # open band saddle height above Y=1.8 floor (Y = 3.3 mm -> clamps 6 mm pouch!)
-    "BandZoneX": 3.2,         # rear open-top band saddle length (X = 0 .. 3.2 mm, generous crisp notch!)
-    "BandNotchW": 2.2,        # wide open dental-band notch width (X = 1.0 .. 3.2 mm, won't fill in!)
-    "BandNotchD": 1.1,        # crisp dental-band notch depth in Z
+    "RearBandGapX": 3.7,      # PartA_Back starts at X = RearBandGapX -> full 1.8 mm open rear band gap!
+    "BandSaddleAboveFloorY": 1.8,  # open band saddle height above Y=1.8 floor (Y = 3.6 mm -> clamps 6 mm pouch!)
+    "BandZoneX": 3.6,         # rear open-top band saddle length (X = 0 .. 3.6 mm)
+    "HornThickX": 1.6,        # heavy-duty rear dental-band retaining horn thickness (X = 0 .. 1.6 mm)
+    "HornProudZ": 2.6,        # heavy-duty horn protrusion outward past housing wall (+-Z)
+    "HornHeightY": 3.0,       # heavy-duty horn solid thickness in Y (Y = 1.8 .. 4.8 mm, 45-deg ramp below!)
     "CarrierPlateT": 1.5,     # Part B flat diamond plate + screw ears thickness
-    "ScrewPilotDia": 1.25,    # Part A M1.5 self-tapping pilot hole diameter (vertical print!)
+    "ScrewPilotDia": 1.25,    # PartA_Body M1.5 self-tapping pilot hole diameter (vertical print!)
     "ScrewClearDia": 1.75,    # Part B M1.5 clearance hole diameter (vertical print!)
     "FrontScrewZ": 5.4,       # front symmetric +/-Z screw location (flanks Molex cradle)
-    "RearScrewX": 5.4,        # rear symmetric screw X location (clear ahead of RearBandGapX = 3.6 mm!)
+    "RearScrewX": 5.8,        # rear screw X (boss starts at X=3.7 mm -> crisp 2.1 mm band channel behind it!)
     "RearScrewZ": 8.8,        # rear symmetric +/-Z screw location (clear of +-6.5 mm pouch tunnel!)
     "RearEarRad": 2.1,        # outer radius of rear M1.5 screw bosses
-    "BackKeyClear": 0.15,     # per-side glue clearance on PartA_Back raised Molex-floor alignment key
+    "BackKeyClear": 0.40,     # generous per-side FDM clearance on PartA_Back raised Molex key (drops right in!)
 }
 
 
@@ -165,7 +167,7 @@ def make_aero_nose_mating_down(x0, x1, y_split, hz_base, hz_tip):
 
 
 def build_three_piece_mount(p):
-    """Build PartA_Body (open trough), PartA_Back (flat wingtip backplate), and PartB (cube carrier)."""
+    """Build PartA_Body (open trough), PartA_Back (flat glued backplate), and PartB (cube carrier)."""
     slot_z_pouch = p["BatWidthZ"] + p["PouchClearZ"]     # 13.0 mm
     slot_z_guide = p["BatWidthZ"] + p["GuideClearZ"]     # 12.4 mm
     slot_y_pouch = p["BatPouchThickY"] + p["PouchClearY"]# 6.8 mm
@@ -177,12 +179,14 @@ def build_three_piece_mount(p):
     y_split = y_bat_1 + p["WallOutboard"]           # 9.8 mm (PartA_Body / PartB screw mating plane!)
     body_half_z = slot_z_pouch / 2.0 + p["WallSideZ"]  # 7.9 mm (15.8 mm housing height)
 
-    # Exact black end-cap & Molex centerline
-    y_conn_mid = y_bat_0 + p["BatCapThickY"] / 2.0  # 1.8 + 2.5 = 4.30 mm
+    # Calibrated Molex vertical anchor floor (PartA_Back raised shelf top = 1.8 + 1.35 = 3.15 mm!)
+    y_conn_0 = y_bat_0 + p["ConnFloorKeyH"]         # 3.15 mm (+0.8 mm higher than Rev 8!)
+    y_conn_mid = y_conn_0 + p["ConnDepthY"] / 2.0   # 3.15 + 1.60 = 4.75 mm
 
+    # Calibrated polarity keyway grooves: exact 7.5 mm on-center (Z = +-3.75 mm!)
     groove_w = p["RidgeWidthZ"] + p["GrooveClearZ"] # 1.20 mm
     groove_d = p["RidgeHeightY"] + p["GrooveClearY"]# 0.75 mm
-    groove_cz = (p["RidgeInnerGapZ"] + p["RidgeWidthZ"]) / 2.0  # 4.375 mm
+    groove_cz = p["GrooveCenterSpanZ"] / 2.0        # 3.75 mm!
 
     x_cap_0 = p["BatPouchLenX"]                     # 29.0 mm
     x_conn_0 = x_cap_0 + p["BatCapLenX"]            # 36.0 mm
@@ -194,7 +198,7 @@ def build_three_piece_mount(p):
     x_nose = x_pin_1 + p["NoseTaperLen"]            # 49.8 mm
 
     x_fscrew = x_conn_0 + 2.2                       # 38.2 mm
-    x_rscrew = p["RearScrewX"]                      # 5.4 mm (rear ear X = 3.3 .. 7.5 mm)
+    x_rscrew = p["RearScrewX"]                      # 5.8 mm (boss spans X = 3.7 .. 7.9 mm!)
     z_rscrew = p["RearScrewZ"]                      # 8.8 mm
     ear_r = p["RearEarRad"]                         # 2.1 mm
 
@@ -207,8 +211,6 @@ def build_three_piece_mount(p):
     x_cube = x_conn_0 - diamond_outer_hd - 0.3               # 20.00 mm (front tip 35.7, rear tip 4.3)
 
     cw = p["ConnWidthZ"] + 2.0 * p["ConnFloat"]              # 4.95 mm
-    cd = p["ConnDepthY"] + 2.0 * p["ConnFloat"]              # 3.90 mm
-    y_conn_0 = y_conn_mid - cd / 2.0                         # 2.35 mm (0.55 mm proud of y_bat_0 = 1.8 mm!)
     pin_bay_z = 5.4
     ps_z = p["ConnPinSlotZ"]                                 # 2.8 mm
     nose_tip_hz = 3.0
@@ -221,16 +223,16 @@ def build_three_piece_mount(p):
     ]
 
     # ==================================================================
-    # PART A MASTER ENVELOPE (Y: 0 .. y_split), THEN CLEANLY SPLIT AT Y = y_bat_0 (1.8 mm)
+    # PART A MASTER ENVELOPE (Y: 0 .. y_split), THEN SPLIT AT Y = y_bat_0 (1.8 mm)
     # ==================================================================
     body_rect = Part.makeBox(x_pin_1, y_split, 2.0 * body_half_z)
     body_rect.translate(App.Vector(0.0, 0.0, -body_half_z))
     nose_a = make_aero_nose_mating_down(x_pin_1, x_nose, y_split, body_half_z, nose_tip_hz)
-    part_a_full = body_rect.fuse(nose_a)
+    part_a_base_env = body_rect.fuse(nose_a)
 
-    # Wide-base-down 45-deg diamond under-gussets
+    # Wide-base-down 45-deg diamond under-gussets (sit strictly in Y >= y_bat_0 on PartA_Body)
     flare_dz = max(0.0, diamond_outer_hd - body_half_z)
-    y_flare_0 = max(y_bat_0, y_split - p["WallOutboard"] - flare_dz)  # starts cleanly at Y >= y_bat_0!
+    y_flare_0 = max(y_bat_0, y_split - p["WallOutboard"] - flare_dz)
     flange_a = make_diamond_prism_y(x_cube, y_split - p["WallOutboard"], y_split, diamond_outer_hd)
     hd_bot = max(body_half_z, diamond_outer_hd - (y_split - p["WallOutboard"] - y_flare_0))
     gusset = make_diamond_prism_y(x_cube, y_flare_0, y_split - p["WallOutboard"], hd_bot, diamond_outer_hd)
@@ -241,34 +243,58 @@ def build_three_piece_mount(p):
             hd_bot - g_wall, diamond_outer_hd - g_wall
         )
         gusset = gusset.cut(gusset_in)
-    part_a_full = part_a_full.fuse(flange_a).fuse(gusset)
-
-    # Rear symmetric M1.5 screw bosses at (x_rscrew, +-z_rscrew) spanning Y = 0 .. y_split
-    for sz in (-1.0, 1.0):
-        boss_cyl = Part.makeCylinder(
-            ear_r, y_split,
-            App.Vector(x_rscrew, 0.0, sz * z_rscrew),
-            App.Vector(0, 1, 0)
-        )
-        z_lo = min(sz * body_half_z, sz * z_rscrew)
-        z_hi = max(sz * body_half_z, sz * z_rscrew)
-        ear_web = Part.makeBox(2.0 * ear_r, y_split, (z_hi - z_lo) + 1.0)
-        ear_web.translate(App.Vector(x_rscrew - ear_r, 0.0, z_lo - 0.5))
-        part_a_full = part_a_full.fuse(boss_cyl).fuse(ear_web)
 
     # ------------------------------------------------------------------
     # PART A_BODY (Y = y_bat_0 .. y_split; 100% OPEN BACK = ZERO BRIDGES!)
     # ------------------------------------------------------------------
     body_slab = Part.makeBox(x_nose + 4.0, y_split - y_bat_0 + 2.0, 40.0)
     body_slab.translate(App.Vector(-2.0, y_bat_0, -20.0))
-    part_a_body = part_a_full.common(body_slab)
+    part_a_body = part_a_base_env.common(body_slab).fuse(flange_a).fuse(gusset)
 
-    # 1) Generous 13.0 x 6.8 mm pouch trough (OPEN all the way down through Y = y_bat_0 -> ZERO bridges!)
+    # Rear symmetric M1.5 screw bosses on PartA_Body ONLY (Y = y_bat_0 .. y_split, 8.0 mm deep!)
+    for sz in (-1.0, 1.0):
+        boss_cyl = Part.makeCylinder(
+            ear_r, y_split - y_bat_0,
+            App.Vector(x_rscrew, y_bat_0, sz * z_rscrew),
+            App.Vector(0, 1, 0)
+        )
+        z_lo = min(sz * body_half_z, sz * z_rscrew)
+        z_hi = max(sz * body_half_z, sz * z_rscrew)
+        ear_web = Part.makeBox(2.0 * ear_r, y_split - y_bat_0, (z_hi - z_lo) + 1.0)
+        ear_web.translate(App.Vector(x_rscrew - ear_r, y_bat_0, z_lo - 0.5))
+        part_a_body = part_a_body.fuse(boss_cyl).fuse(ear_web)
+
+    # Heavy-duty protruding rear dental-band retaining horns on +-Z edges (X = 0 .. HornThickX = 1.6 mm)!
+    #   - Protrudes HornProudZ (2.6 mm) past body_half_z (7.9 -> 10.5 mm) at Y = 1.8 .. 4.8 mm (3.0 mm tall!)
+    #   - Supported underneath (in Y_split-down print pose) by an exact 45-deg ramp from Y = 7.4 -> 4.8 mm
+    #     so it prints with ZERO supports!
+    #   - Forms a crisp 2.1 mm wide x 2.6 mm deep band channel between the horn (X=0..1.6) and the rear
+    #     M1.5 screw boss (X=3.7..7.9) — impossible for an orthodontic rubber band to slip off!
+    hx = p["HornThickX"]                            # 1.6 mm
+    hz_p = p["HornProudZ"]                          # 2.6 mm
+    hy = p["HornHeightY"]                           # 3.0 mm
+    y_horn_top = y_bat_0 + hy                       # 4.8 mm
+    y_ramp_base = min(y_split, y_horn_top + hz_p)   # 7.4 mm (45-deg self-supporting slope!)
+    for sz in (-1.0, 1.0):
+        z_wall = sz * body_half_z
+        z_tip = sz * (body_half_z + hz_p)
+        # Profile in Y-Z plane, extruded along X = 0 .. hx
+        h_pts = [
+            App.Vector(0.0, y_bat_0, z_wall - sz * 0.4),
+            App.Vector(0.0, y_bat_0, z_tip),
+            App.Vector(0.0, y_horn_top, z_tip),
+            App.Vector(0.0, y_ramp_base, z_wall - sz * 0.4),
+            App.Vector(0.0, y_bat_0, z_wall - sz * 0.4),
+        ]
+        horn = Part.Face(Part.makePolygon(h_pts)).extrude(App.Vector(hx, 0, 0))
+        part_a_body = part_a_body.fuse(horn)
+
+    # 1) Generous 13.0 x 6.8 mm pouch trough (OPEN through Y = y_bat_0 -> ZERO bridges!)
     pouch_cut = Part.makeBox(x_funnel_0 + 0.5, slot_y_pouch + 1.0, slot_z_pouch)
     pouch_cut.translate(App.Vector(-0.5, y_bat_0 - 1.0, -slot_z_pouch / 2.0))
     part_a_body = part_a_body.cut(pouch_cut)
 
-    # 2) Smooth 3-wall tapered alignment funnel (X = 29.0 .. 31.0 mm, OPEN at Y = y_bat_0 -> ZERO bridges!)
+    # 2) Smooth 3-wall tapered alignment funnel (X = 29.0 .. 31.0 mm, OPEN at Y = y_bat_0!)
     def tunnel_wire(x_val, y_top, hz):
         pts = [
             App.Vector(x_val, y_bat_0 - 1.0, -hz),
@@ -285,16 +311,26 @@ def build_three_piece_mount(p):
     ], True, True)
     part_a_body = part_a_body.cut(funnel_loft)
 
-    # 3) Last 5.0 mm precision guide throat (X = 31.0 .. 36.0 mm, OPEN at Y = y_bat_0 -> ZERO bridges!)
+    # 3) Last 5.0 mm precision guide throat (X = 31.0 .. 36.0 mm, OPEN at Y = y_bat_0!)
     guide_cut = Part.makeBox(p["GuideLenX"] + 0.2, slot_y_guide + 1.0, slot_z_guide)
     guide_cut.translate(App.Vector(x_guide_0 - 0.05, y_bat_0 - 1.0, -slot_z_guide / 2.0))
     part_a_body = part_a_body.cut(guide_cut)
 
-    # 4) Molex cradle, bulkhead slot, AND rear pin bay ALL cut STRAIGHT THROUGH Y = y_bat_0 .. y_split!
-    #    -> ZERO horizontal bridges anywhere in PartA_Body! (The 0.55 mm Molex floor lives on PartA_Back!)
+    # 4) Molex cradle, RTV side-wall anchor grooves, bulkhead slot & rear pin bay — ALL open through Y=y_bat_0!
     conn_pocket = Part.makeBox(x_conn_1 - x_conn_0 + 0.1, (y_split - y_bat_0) + 2.0, cw)
     conn_pocket.translate(App.Vector(x_conn_0 - 0.05, y_bat_0 - 1.0, -cw / 2.0))
     part_a_body = part_a_body.cut(conn_pocket)
+
+    # Mechanical RTV-silicone keying grooves in +-Z cradle walls (X = 37.4 .. 39.0 mm, 0.8 mm deep)
+    # -> RTV flows into these pockets and mechanically locks the Molex against battery pull-out!
+    rtv_w = p["RtvGrooveWidthX"]
+    rtv_d = p["RtvGrooveDepthZ"]
+    rtv_x0 = 0.5 * (x_conn_0 + x_conn_1) - rtv_w / 2.0
+    rtv_cut = Part.makeBox(rtv_w, (y_split - y_bat_0) + 2.0, cw + 2.0 * rtv_d)
+    rtv_cut.translate(App.Vector(rtv_x0, y_bat_0 - 1.0, -(cw / 2.0 + rtv_d)))
+    # Keep RTV grooves clear of the front M1.5 screw pilot holes at (38.2, +-5.4):
+    # cw/2 + rtv_d = 2.475 + 0.8 = 3.275 mm -> still 1.50 mm solid wall to pilot hole edge (4.775 mm)!
+    part_a_body = part_a_body.cut(rtv_cut)
 
     pin_slot = Part.makeBox(p["ConnBulkheadX"] + 0.4, (y_split - y_bat_0) + 2.0, ps_z)
     pin_slot.translate(App.Vector(x_conn_1 - 0.2, y_bat_0 - 1.0, -ps_z / 2.0))
@@ -304,7 +340,7 @@ def build_three_piece_mount(p):
     pin_bay.translate(App.Vector(x_bhd_1, y_bat_0 - 1.0, -pin_bay_z / 2.0))
     part_a_body = part_a_body.cut(pin_bay)
 
-    # 5) Open central wire-pass window & wire channel in PartA_Body's outboard deck (Y: y_bat_1 .. y_split)
+    # 5) Open central wire-pass window & wire channel in PartA_Body's outboard deck
     win_z = slot_z_pouch - 3.4
     win_diamond = make_rotated_box_y(
         x_cube, 0.0, y_bat_1 - 0.3, p["WallOutboard"] + 0.6, lip_inner - 1.0, angle_deg=45.0
@@ -317,34 +353,30 @@ def build_three_piece_mount(p):
     wire_ch.translate(App.Vector(x_cube, y_cap_1 + 0.9, -1.8))
     part_a_body = part_a_body.cut(wire_ch)
 
-    # 6) Wide, crisp, open-top rear dental-band friction clamp saddle (X = 0 .. BandZoneX = 3.2 mm)
-    bz = p["BandZoneX"]
-    y_saddle = y_bat_0 + p["BandSaddleAboveFloorY"] # 3.3 mm (1.5 mm above battery floor -> clamps 6 mm pouch!)
+    # 6) Open-top rear dental-band friction clamp saddle (X = 0 .. BandZoneX = 3.6 mm)
+    #    Battery tunnel outboard roof is open over X = 0..3.6 mm and side walls between the horns and
+    #    rear screw bosses drop to y_saddle = 3.6 mm (vs 7.8 mm exposed pouch face -> strong clamping!)
+    bz = p["BandZoneX"]                             # 3.6 mm
+    y_saddle = y_bat_0 + p["BandSaddleAboveFloorY"] # 3.6 mm
     rear_center_cut = Part.makeBox(bz + 0.5, y_split - y_saddle + 2.0, slot_z_pouch)
     rear_center_cut.translate(App.Vector(-0.5, y_saddle, -slot_z_pouch / 2.0))
     part_a_body = part_a_body.cut(rear_center_cut)
 
-    # 45-deg self-supporting side ramps down to y_saddle (prints 0-support when Y_split is on the bed!)
-    side_ramp_pts = [
-        App.Vector(-0.5, y_saddle, -body_half_z - 1.0),
-        App.Vector(bz, y_saddle + bz, -body_half_z - 1.0),
+    # Step down the outer side walls ONLY in the band channel (X = hx .. bz = 1.6 .. 3.6 mm) so the
+    # heavy-duty horns at X = 0..1.6 mm stay full-height and sturdy!
+    chan_cut = Part.makeBox(bz - hx, y_split - y_saddle + 1.0, 2.0 * body_half_z + 2.0)
+    chan_cut.translate(App.Vector(hx, y_saddle, -body_half_z - 1.0))
+    # Leave a 45-deg self-supporting lead-in at X = bz (3.6 mm) for zero-support printing!
+    chan_pts = [
+        App.Vector(hx, y_saddle, -body_half_z - 1.0),
+        App.Vector(bz, y_saddle, -body_half_z - 1.0),
         App.Vector(bz, y_split + 1.0, -body_half_z - 1.0),
-        App.Vector(-0.5, y_split + 1.0, -body_half_z - 1.0),
-        App.Vector(-0.5, y_saddle, -body_half_z - 1.0),
+        App.Vector(hx, y_split + 1.0, -body_half_z - 1.0),
+        App.Vector(hx, y_saddle, -body_half_z - 1.0),
     ]
-    side_ramp_cut = Part.Face(Part.makePolygon(side_ramp_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 2.0))
-    part_a_body = part_a_body.cut(side_ramp_cut)
+    part_a_body = part_a_body.cut(Part.Face(Part.makePolygon(chan_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 2.0)))
 
-    # Generous 2.2 x 1.1 mm open-top dental-band Z-notches (at top of PartA_Body print -> zero fill-in!)
-    nw, nd = p["BandNotchW"], p["BandNotchD"]
-    nx0 = bz - nw                                   # 1.0 mm (leaves sturdy 1.0 mm rear stop ear!)
-    for sz in (-1.0, 1.0):
-        notch = Part.makeBox(nw, y_split + 1.0, nd + 0.5)
-        z0 = (body_half_z - nd) if sz > 0 else (-body_half_z - 0.5)
-        notch.translate(App.Vector(nx0, -0.5, z0))
-        part_a_body = part_a_body.cut(notch)
-
-    # 7) 4x straight-through vertical M1.5 pilot holes (ZERO blind-hole bridge!)
+    # 7) 4x straight-through vertical M1.5 pilot holes on PartA_Body (8.0 mm deep for PartB screws!)
     r_pilot = p["ScrewPilotDia"] / 2.0
     for sx, sz in screw_coords:
         hole = Part.makeCylinder(
@@ -357,19 +389,18 @@ def build_three_piece_mount(p):
     part_a_body = part_a_body.removeSplitter()
 
     # ==================================================================
-    # PART A_BACK: FLAT INBOARD WINGTIP BACKPLATE (Y = 0 .. 1.8 mm + 0.55 mm Molex floor key)
-    #              Prints FLAT ON WINGTIP FACE Y = 0 -> polarity grooves print FACE-UP! ZERO bridges!
+    # PART A_BACK: FLAT GLUED INBOARD BACKPLATE (Y = 0 .. 1.8 mm + 1.35 mm Molex vertical anchor key)
+    #   - NO screw holes / NO rear screw ears (glues cleanly & permanently onto PartA_Body!)
+    #   - Prints FLAT ON WINGTIP FACE Y = 0 -> 7.5 mm-OC polarity grooves print FACE-UP!
+    #   - Generous 0.40 mm/side clearance on raised Molex key -> drops straight into PartA_Body!
     # ==================================================================
-    # Starts at X = RearBandGapX (3.6 mm) -> leaves full 1.8 mm open rear inboard gap for dental band!
     back_slab = Part.makeBox(x_nose - p["RearBandGapX"] + 2.0, y_bat_0, 40.0)
     back_slab.translate(App.Vector(p["RearBandGapX"], 0.0, -20.0))
-    part_a_back = part_a_full.common(back_slab)
+    part_a_back = part_a_base_env.common(back_slab)
 
-    # Raised 0.55 mm Molex floor + bulkhead/pin-bay alignment key (Y = 1.80 .. 2.35 mm):
-    #   Drops right into PartA_Body's open Molex/pin pocket to self-center PartA_Back when CA-gluing,
-    #   AND sets the exact Y = 2.35 mm floor under the Molex (centered on Y = 4.30 mm end-cap axis!)
-    kc = p["BackKeyClear"]                          # 0.15 mm/side glue fit
-    key_h = y_conn_0 - y_bat_0                      # 0.55 mm
+    # Raised 1.35 mm Molex vertical anchor shelf + T-key (Y = 1.80 .. 3.15 mm, +0.40 mm/side FDM fit!)
+    kc = p["BackKeyClear"]                          # 0.40 mm/side -> drops cleanly into PartA_Body!
+    key_h = p["ConnFloorKeyH"]                      # 1.35 mm (+0.8 mm higher than Rev 8!)
     key_conn = Part.makeBox((x_conn_1 - x_conn_0) - 2.0 * kc, key_h, cw - 2.0 * kc)
     key_conn.translate(App.Vector(x_conn_0 + kc, y_bat_0, -(cw - 2.0 * kc) / 2.0))
     key_slot = Part.makeBox(p["ConnBulkheadX"] + 2.0 * kc + 0.2, key_h, ps_z - 2.0 * kc)
@@ -378,8 +409,7 @@ def build_three_piece_mount(p):
     key_pin.translate(App.Vector(x_bhd_1 + kc, y_bat_0, -(pin_bay_z - 2.0 * kc) / 2.0))
     part_a_back = part_a_back.fuse(key_conn).fuse(key_slot).fuse(key_pin)
 
-    # Twin polarity keyway grooves cut FACE-UP into top of PartA_Back (X = 29.0 .. 36.0 mm, Z = +-4.375 mm)
-    # with flared lead-in mouths (2.0 -> 1.2 mm) — prints FACE-UP with zero bridging!
+    # Twin polarity keyway grooves cut FACE-UP at exact 7.5 mm ON-CENTER (Z = +-3.75 mm!)
     for sz in (-1.0, 1.0):
         zc = sz * groove_cz
         g_straight = Part.makeBox((x_conn_0 - (x_funnel_0 + 1.5)) + 0.4, groove_d + 0.2, groove_w)
@@ -402,20 +432,11 @@ def build_three_piece_mount(p):
         ], True, True)
         part_a_back = part_a_back.cut(g_lead)
 
-    # Weight-relief window in flat backplate (X = 9..27 mm, clear of rear ears & front grooves)
+    # Weight-relief window in flat backplate (X = 9..27 mm, clear of front grooves)
     inb_win_z = 7.6
     inb_window = Part.makeBox(18.0, y_bat_0 + 0.6, inb_win_z)
     inb_window.translate(App.Vector(9.0, -0.3, -inb_win_z / 2.0))
     part_a_back = part_a_back.cut(inb_window)
-
-    # 4x M1.5 pilot holes through PartA_Back too -> slip screws in as alignment pins during CA glue-up!
-    for sx, sz in screw_coords:
-        hole = Part.makeCylinder(
-            r_pilot, y_bat_0 + 1.0,
-            App.Vector(sx, -0.5, sz),
-            App.Vector(0, 1, 0)
-        )
-        part_a_back = part_a_back.cut(hole)
 
     part_a_back = part_a_back.removeSplitter()
 
@@ -443,7 +464,7 @@ def build_three_piece_mount(p):
     front_bridge = bridge_rect.fuse(bridge_bevel)
 
     # Rear mounting bridge + 2 symmetric M1.5 screw ears at (x_rscrew, +-z_rscrew)
-    rear_x0 = x_rscrew - ear_r                      # 3.3 mm (clear ahead of BandZoneX = 3.2 mm!)
+    rear_x0 = x_rscrew - ear_r                      # 3.7 mm (clear ahead of BandZoneX = 3.6 mm!)
     rear_x1 = x_cube - 8.5                          # 11.5 mm
     rear_bridge = Part.makeBox(rear_x1 - rear_x0, p["CarrierPlateT"], 2.0 * body_half_z)
     rear_bridge.translate(App.Vector(rear_x0, y_b0, -body_half_z))
@@ -506,6 +527,7 @@ def build_three_piece_mount(p):
         "y_bat_1": y_bat_1,
         "y_split": y_split,
         "y_b1": y_b1,
+        "y_conn_0": y_conn_0,
         "y_conn_mid": y_conn_mid,
         "groove_cz": groove_cz,
         "cube_outer": cube_outer,
@@ -563,9 +585,10 @@ def main():
     f_cube.Shape = c_out.cut(c_in)
     ref_grp.addObject(f_cube)
 
+    # Molex resting squarely on the 3.15 mm raised vertical anchor shelf (+0.05 mm air gap for check)
     conn_body = Part.makeBox(DEFAULTS["ConnMatedX"], DEFAULTS["ConnDepthY"], DEFAULTS["ConnWidthZ"])
     conn_body.translate(App.Vector(
-        info["x_conn_0"] + 0.15, info["y_conn_mid"] - DEFAULTS["ConnDepthY"] / 2.0, -DEFAULTS["ConnWidthZ"] / 2.0
+        info["x_conn_0"] + 0.15, info["y_conn_0"] + 0.05, -DEFAULTS["ConnWidthZ"] / 2.0
     ))
     pins = Part.makeBox(DEFAULTS["ConnBulkheadX"] + 1.0, 0.6, 1.8)
     pins.translate(App.Vector(info["x_conn_1"] - 0.15, info["y_conn_mid"] - 0.3, -0.9))
@@ -583,7 +606,7 @@ def main():
 
     screws = []
     for sx, sz in info["screw_coords"]:
-        sh = Part.makeCylinder(0.75, 10.0, App.Vector(sx, info["y_b1"] - 10.0, sz), App.Vector(0, 1, 0))
+        sh = Part.makeCylinder(0.75, 8.0, App.Vector(sx, info["y_b1"] - 8.0, sz), App.Vector(0, 1, 0))
         hd = Part.makeCylinder(1.4, 1.2, App.Vector(sx, info["y_b1"], sz), App.Vector(0, 1, 0))
         screws.append(sh.fuse(hd))
     f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5")
@@ -600,17 +623,14 @@ def main():
         sym_err = shp.cut(mir).Volume + mir.cut(shp).Volume
         assert sym_err < 1e-3, f"{label} is NOT Z-symmetric (err={sym_err} mm^3)!"
 
-    # Pairwise zero-interference between the 3 printed pieces
     assert shape_body.common(shape_back).Volume < 1e-3, "PartA_Body & PartA_Back interfere!"
     assert shape_body.common(shape_b).Volume < 1e-3, "PartA_Body & PartB interfere!"
     assert shape_back.common(shape_b).Volume < 1e-3, "PartA_Back & PartB interfere!"
 
-    # Zero interference against all 4 hardware items
     for hw_name, hw in (("battery", bat_ref), ("molex", conn_ref), ("pcb", pcb_ref), ("cube", f_cube.Shape)):
         inter = sum(shp.common(hw).Volume for _, shp in parts)
         assert inter < 1e-3, f"{hw_name} interferes with mount ({inter:.4f} mm^3)!"
 
-    # Prove reverse-polarity insertion is physically blocked!
     bat_rev = bat_ref.copy()
     bat_rev.rotate(App.Vector(0.0, info["y_bat_0"] + 3.0, 0.0), App.Vector(1, 0, 0), 180.0)
     rev_inter = shape_body.common(bat_rev).Volume + shape_back.common(bat_rev).Volume
@@ -621,15 +641,15 @@ def main():
         Gui.ActiveDocument = Gui.getDocument(doc.Name)
 
         feat_body.ViewObject.Visibility = True
-        feat_body.ViewObject.ShapeColor = (0.22, 0.56, 0.86)  # Steel blue = PartA_Body (open trough)
+        feat_body.ViewObject.ShapeColor = (0.22, 0.56, 0.86)
         feat_body.ViewObject.Transparency = 0
 
         feat_back.ViewObject.Visibility = True
-        feat_back.ViewObject.ShapeColor = (0.16, 0.72, 0.68)  # Teal = PartA_Back (flat glued backplate)
+        feat_back.ViewObject.ShapeColor = (0.16, 0.72, 0.68)
         feat_back.ViewObject.Transparency = 0
 
         feat_b.ViewObject.Visibility = True
-        feat_b.ViewObject.ShapeColor = (0.92, 0.48, 0.16)     # Safety orange = PartB (removable carrier)
+        feat_b.ViewObject.ShapeColor = (0.92, 0.48, 0.16)
         feat_b.ViewObject.Transparency = 0
 
         for obj, col, tr in (
@@ -659,13 +679,10 @@ def main():
         shp.exportStep(step_p)
         bed = shp.copy()
         if mode == "mating_down_A":
-            # Y = y_split on print bed (Z_bed = 0), open trough facing straight UP!
             bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), -90.0)
         elif mode == "wingtip_down_back":
-            # Y = 0 wingtip glue face on print bed (Z_bed = 0), grooves & Molex alignment key FACE-UP!
             bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)
         elif mode == "mating_down_B":
-            # Y = y_split on print bed (Z_bed = 0), cube lip facing straight UP!
             bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)
         bed.translate(App.Vector(-bed.BoundBox.XMin, -bed.BoundBox.YMin, -bed.BoundBox.ZMin))
         Mesh.Mesh(bed.tessellate(0.05)).write(stl_p)
