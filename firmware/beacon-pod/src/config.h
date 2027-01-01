@@ -34,25 +34,44 @@
 // (10 MHz/16/200 = 3125 counts), which is why it was the original design point.
 #define TCA_TOP_FLIGHT_200   3125UL
 
-// ---- logical signal -> physical pin (PORTA on BOTH 412 + 416) ----
-#define DIM_PORT   PORTA     // code output (baseband, to the LED-driver DIM)      412: PA3
-#define DIM_PIN    3
-#define SYNC_PORT  PORTA     // code-epoch sync pulse (scope trigger; HIGH in chip 0)  412: PA7
-#define SYNC_PIN   7
-#if defined(__AVR_ATtiny416__)          // XNANO eval — on-board LED0
-#  define DIAG_PORT PORTB
-#  define DIAG_PIN  5
-#else                                    // 412 production target
-#  define DIAG_PORT PORTA
-#  define DIAG_PIN  6
+// ---- logical signal -> physical pin ----
+#if defined(__AVR_ATtiny416__)          // XNANO eval (permanent bench fixture — keep pinout unchanged)
+#  define DIM_PORT        PORTA         // code output (baseband, to the LED-driver DIM)      416: PA3
+#  define DIM_PIN         3
+#  define SYNC_PORT       PORTA         // code-epoch sync pulse (scope trigger; HIGH chip 0) 416: PA7
+#  define SYNC_PIN        7
+#  define DIAG_PORT       PORTB         // XNANO on-board LED0                                416: PB5
+#  define DIAG_PIN        5
+#  define HAVE_SYNC_PIN   1
+#  define HAVE_DIAG_PIN   1
+#  define HAVE_BENCH_UART 1             // USART0 on PA1/PA2 over mEDBG CDC
+#elif defined(__AVR_ATtiny412__)        // Stacked 3-pin flight pod (cad/beacon-pod/sketches/mcu-stack-layout.jpeg)
+// Physical SOIC-8 pins 1-2-3 mate back-to-back to Driver pins 5(VIN)-ALSO2(GND)-4(DIM):
+//   Pin 1 = VDD
+//   Pin 2 = PA6 (HARD-TIED TO GND via Pin 8->2 jumper -> MUST stay tri-state high-Z INPUT_DISABLE!)
+//   Pin 3 = PA7 (DIM output to LM3410X Pin 4)
+//   Pin 6 = PA0/UPDI (bare programming pad; internal pull-up active in UPDI mode)
+//   Pin 8 = GND
+//   Pins 4(PA1), 5(PA2), 7(PA3) unused -> INPUT_DISABLE; USART0 compiled out (no floating-RX EMI risk).
+#  define DIM_PORT        PORTA         // code output (baseband, to the LED-driver DIM)      412: PA7 (Pin 3)
+#  define DIM_PIN         7
+#  define HAVE_SYNC_PIN   0
+#  define HAVE_DIAG_PIN   0
+#  define HAVE_BENCH_UART 0
+#else
+#  error "Unsupported MCU target: expected __AVR_ATtiny416__ or __AVR_ATtiny412__"
 #endif
 
 #define BM(pin)   (1u << (pin))
 
-// which Gold code this pod emits: 0 = code A (CODE0), 1 = code B (CODE1). Compile-time for now (later: the
-// PA1/PA2 code-select pins per mcu-firmware-contract). The 416 eval emits CODE B for the s4 hardware-in-loop test.
+// which Gold code this pod emits: 0 = code A (CODE0), 1 = code B (CODE1).
+// Bench XNANO defaults to CODE B (1); flight ATtiny412 builds MUST set -DCODE_ID=0 (beaconA) or 1 (beaconB).
 #ifndef CODE_ID
-#  define CODE_ID  1
+#  if defined(__AVR_ATtiny416__)
+#    define CODE_ID  1
+#  else
+#    error "Flight ATtiny412 builds MUST define -DCODE_ID=0 (beaconA) or -DCODE_ID=1 (beaconB)"
+#  endif
 #endif
 
 // USART0 host->emitter command link over the mEDBG CDC (= /dev/ttyACM0). The XNANO wires the CDC to USART0's
