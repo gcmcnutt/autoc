@@ -102,8 +102,8 @@ DEFAULTS = {
     "CarrierPlateT": 1.5,     # Part B flat diamond plate + screw ears thickness
     "ScrewPilotDia": 1.25,    # PartA_Body M1.5 self-tapping pilot hole diameter (vertical print!)
     "ScrewClearDia": 1.75,    # Part B M1.5 clearance hole diameter (vertical print!)
-    "ScrewPilotDepthY": 4.5,  # blind pilot depth from Y_split (ideal for M1.5 x 5 mm: 3.5 mm bite + 1 mm clr)
-    "RearBossHeightY": 5.2,   # rear M1.5 boss height on Y_split (PartB/bed) face -> FLAT ON BED, clear of Back!
+    "ScrewPilotDepthY": 7.0,  # blind pilot depth from Y_split (supports M1.5 x 5..8 mm: 6.5 mm max bite + 0.5 mm clr, 1.0 mm solid floor)
+    "RearBossHeightY": 7.8,   # rear M1.5 boss height on Y_split (PartB/bed) face -> 0.8 mm blind floor, clears PartA_Back!
     "FrontScrewZ": 5.4,       # front symmetric +/-Z screw location (flanks Molex cradle)
     "RearScrewX": 5.8,        # rear screw X (boss starts at X=3.7 mm -> crisp 2.1 mm band channel behind it!)
     "RearScrewZ": 8.8,        # rear symmetric +/-Z screw location (clear of +-6.5 mm pouch tunnel!)
@@ -591,10 +591,10 @@ def main():
 
     screws = []
     for sx, sz in info["screw_coords"]:
-        sh = Part.makeCylinder(0.75, 5.0, App.Vector(sx, info["y_b1"] - 5.0, sz), App.Vector(0, 1, 0))
+        sh = Part.makeCylinder(0.75, 8.0, App.Vector(sx, info["y_b1"] - 8.0, sz), App.Vector(0, 1, 0))
         hd = Part.makeCylinder(1.4, 1.2, App.Vector(sx, info["y_b1"], sz), App.Vector(0, 1, 0))
         screws.append(sh.fuse(hd))
-    f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5x5")
+    f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5x5to8")
     f_scr.Shape = Part.makeCompound(screws)
     ref_grp.addObject(f_scr)
 
