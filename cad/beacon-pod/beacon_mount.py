@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Parametric FreeCAD 1.1 generator for the 048/049 2-piece serviceable symmetric wingtip beacon mount.
+Parametric FreeCAD 1.1 generator for the 048/049 3-piece ZERO-BRIDGE serviceable wingtip beacon mount.
 
 Run with GUI metadata (so FreeCAD opens with visibility, colors & isometric camera):
     xvfb-run -a /snap/bin/freecad -c "import os, FreeCADGui; FreeCADGui.showMainWindow(); __file__ = os.path.abspath('cad/beacon-pod/beacon_mount.py'); exec(open(__file__).read()); os._exit(0)"
@@ -9,36 +9,33 @@ Or headless (no GuiDocument.xml):
     /snap/bin/freecad.cmd cad/beacon-pod/beacon_mount.py
 
 Outputs:
-    cad/beacon-pod/beacon_mount.FCStd        (editable FreeCAD doc: Params VarSet, PartA, PartB, FitCheckRefs)
-    cad/beacon-pod/beacon_base_partA.stl     (mating-face-down STL: permanent wingtip base, 9.5 mm tall, 0 supports)
-    cad/beacon-pod/beacon_carrier_partB.stl  (mating-face-down STL: removable 45-deg cube carrier, 3.5 mm tall, 0 supports)
-    cad/beacon-pod/beacon_base_partA.step    (B-rep STEP for Part A)
-    cad/beacon-pod/beacon_carrier_partB.step (B-rep STEP for Part B)
+    cad/beacon-pod/beacon_mount.FCStd             (editable FreeCAD doc: Params, PartA_Body, PartA_Back, PartB, FitCheckRefs)
+    cad/beacon-pod/beacon_base_partA_body.stl     (mating-face-down STL: open-trough wingtip base, 8.0 mm tall, 0 bridges!)
+    cad/beacon-pod/beacon_base_partA_back.stl     (wingtip-face-down STL: flat backplate + face-up polarity grooves, 2.35 mm tall!)
+    cad/beacon-pod/beacon_carrier_partB.stl       (mating-face-down STL: removable 45-deg cube carrier, 3.5 mm tall!)
+    cad/beacon-pod/*.step                         (B-rep STEP files for all 3 parts)
 
-Rev 6 — Exact Keyed SPMX1501S50 Channel & Back-of-Bulkhead Drop-In Molex Retention
-(anchored to caliper sketch cad/beacon-pod/sketches/battery-connector-sketch.jpeg):
-    - Stepped battery tunnel matching the real SPMX1501S50 profile:
-        * Pouch zone (X = 0 .. 29.0 mm): 12.6 mm (Z) x 6.5 mm (Y = 1.8 .. 8.3 mm) for the 6 mm pouch.
-        * Keyed black end-cap throat (X = 29.0 .. 36.0 mm): outboard roof steps down 1.1 mm to Y = 7.2 mm
-          (5.4 mm clear for the 5.0 mm black cap) while two symmetric polarity keyway grooves (1.2 mm wide
-          x 0.7 mm deep at Z = +-4.375 mm, 8.0 mm inner gap) sit in the inboard floor (Y = 1.8 -> 1.1 mm).
-          -> Blocks reverse-polarity insertion 7 mm before pins meet AND aligns the centered female plug
-             to (Y = 4.30 mm, Z = 0.00 mm) within +-0.2 mm!
-    - Floating Molex 0530470210 pocket (X = 36.0 .. 40.3 mm, centered on Y = 4.30 mm end-cap axis!):
-        * 0.0 mm obstruction ahead of X = 36.0 mm so the black end-cap mates 100% flush (4.0 mm mated depth).
-        * +X plug-in stop : 1.4 mm bulkhead shoulders at X = 40.3 .. 41.7 mm with 2.8 mm open-top pin slot.
-        * -X pull-out stop: fold the 2 Molex pins 90 deg outward (+-Z) or solder a tiny 5 mm wire/FR4 T-bar
-          across the pins in the X = 41.7 .. 44.3 mm rear pin bay behind the bulkhead! Because the cradle,
-          slot, and rear bay are ALL open to Y_split (+Y), Part B + Molex still drops straight in/out!
-        * +Y retention    : closed by Part B's flat screw bridge (+ ~2 mm foam/silicone cushion pad).
-    - BOTH Part A and Part B print FLAT ON THEIR MATING SURFACE (Y_split = 9.5 mm) with ZERO supports,
-      ZERO brim, 4x vertical M1.5 outboard screws, 45-deg flush aero nose, rear dental-band friction
-      clamp, and exact Z <-> -Z symmetry (Left == Right wingtip!).
+Rev 8 — Zero-Bridge / Zero-Floating-Thread 3-Piece Print Split (post first Creality glass-bed print):
+    Splitting the wingtip base (Part A) cleanly along the battery tunnel floor (Y = WallInboard = 1.8 mm)
+    into PartA_Body + PartA_Back eliminates EVERY horizontal bridge inside the battery chamber, Molex pocket,
+    and rear dental-band notches:
+    1. PartA_Body (Y = 1.8 .. 9.8 mm, prints mating-face-down at Y = 9.8 mm):
+       - Battery tunnel, 2 mm funnel, last-5 mm guide, Molex cradle, bulkhead slot, rear pin bay, and
+         generous 2.4 x 1.2 mm dental-band notches are ALL wide-open at the top of the print (0 bridges!).
+       - Wide-base-down 45-deg cube gussets, 45-deg aero nose, and 4x vertical M1.5 pilot holes.
+    2. PartA_Back (Y = 0 .. 1.8 mm + 0.55 mm Molex floor pad, prints flat on wingtip glue face Y = 0):
+       - Twin 1.2 x 0.75 mm polarity keyway grooves (X = 29 .. 36 mm) print FACE-UP (crisp, zero sag!).
+       - Raised 0.55 mm Molex floor pad self-aligns PartA_Back into PartA_Body like a key when CA-gluing
+         (use 2x M1.5 screws through the rear ears as glue-up alignment pins).
+       - Ends cleanly at X = 3.5 mm, leaving a wide-open 1.8 mm rear inboard gap behind PartA_Body for
+         easy orthodontic/dental rubber-band loop & replacement.
+    3. PartB (Y = 9.8 .. 13.3 mm, prints mating-face-down at Y = 9.8 mm):
+       - Removable 45-deg cube carrier + 17.3 mm open service window + flush 45-deg nose bevel + 4x M1.5 holes.
 
-Coordinate convention (right-wingtip view; roll 180 deg about X for identical left wingtip):
+Coordinate convention (right-wingtip view; ALL 3 parts strictly Z <-> -Z symmetric -> Left == Right!):
     +X : Forward (45-deg swept aero nose / Molex 0530470210 / 2x front M1.5 screws)
-     0 : Rear (battery insertion mouth + dental-band friction clamp saddle)
-    +Y : Outboard (Y = 0 flat wingtip glue face; Y_split = 9.5 mm parting plane)
+     0 : Rear (battery insertion mouth + open dental-band friction clamp saddle)
+    +Y : Outboard (Y = 0 flat wingtip glue face; Y = 1.8 mm glue split; Y = 9.8 mm screw split)
      Z : Vertical (Z = 0 strict symmetry midplane)
 """
 
@@ -92,24 +89,23 @@ DEFAULTS = {
     "CubeLipWall": 1.2,       # wall thickness of internal registration lip
     "CubeCornerCut": 3.0,     # 45-deg corner relief width for internal cube solder fillets
 
-    # Housing walls & 2-piece split parameters (BOTH parts print flat on Y_split, 0 supports!)
-    "WallInboard": 1.8,       # Part A flat wingtip glue face (leaves 1.05 mm solid under 0.75 mm grooves)
-    "WallOutboard": 1.2,      # Part A outboard deck thickness (up to Y_split)
-    "WallSideZ": 1.4,         # Part A top/bottom (+/-Z) battery tunnel wall thickness
-    "RearBandReliefY": 1.2,   # raised inboard gap at rear tail (X=0..RearBandReliefX) for dental band
-    "RearBandReliefX": 3.5,   # length of raised rear tail for easy dental-band replacement
-    "BandSaddleAboveFloorY": 1.5,  # open band saddle height above battery floor (clamps 6 mm pouch!)
-    "BandZoneX": 2.2,         # rear open-top band saddle length (X = 0 .. BandZoneX)
-    "BandNotchW": 1.6,        # rear retention dental-band notch width (X)
-    "BandNotchD": 0.9,        # rear retention dental-band notch depth (Z)
+    # Housing walls & 3-piece zero-bridge split parameters
+    "WallInboard": 1.8,       # PartA_Back thickness (Y = 0 .. 1.8 mm; 1.05 mm solid under 0.75 mm grooves)
+    "WallOutboard": 1.2,      # PartA_Body outboard deck thickness (up to Y_split)
+    "WallSideZ": 1.4,         # PartA_Body top/bottom (+/-Z) battery tunnel wall thickness
+    "RearBandGapX": 3.6,      # PartA_Back starts at X = RearBandGapX -> full 1.8 mm open rear band gap!
+    "BandSaddleAboveFloorY": 1.5,  # open band saddle height above Y=1.8 floor (Y = 3.3 mm -> clamps 6 mm pouch!)
+    "BandZoneX": 3.2,         # rear open-top band saddle length (X = 0 .. 3.2 mm, generous crisp notch!)
+    "BandNotchW": 2.2,        # wide open dental-band notch width (X = 1.0 .. 3.2 mm, won't fill in!)
+    "BandNotchD": 1.1,        # crisp dental-band notch depth in Z
     "CarrierPlateT": 1.5,     # Part B flat diamond plate + screw ears thickness
     "ScrewPilotDia": 1.25,    # Part A M1.5 self-tapping pilot hole diameter (vertical print!)
     "ScrewClearDia": 1.75,    # Part B M1.5 clearance hole diameter (vertical print!)
     "FrontScrewZ": 5.4,       # front symmetric +/-Z screw location (flanks Molex cradle)
-    "RearScrewX": 4.6,        # rear symmetric screw X location (ahead of band zone, clear of cube)
+    "RearScrewX": 5.4,        # rear symmetric screw X location (clear ahead of RearBandGapX = 3.6 mm!)
     "RearScrewZ": 8.8,        # rear symmetric +/-Z screw location (clear of +-6.5 mm pouch tunnel!)
     "RearEarRad": 2.1,        # outer radius of rear M1.5 screw bosses
-    "ScrewDepthY": 7.8,       # pilot depth into Part A from Y_split (fits M1.5 x 6..8 mm screws)
+    "BackKeyClear": 0.15,     # per-side glue clearance on PartA_Back raised Molex-floor alignment key
 }
 
 
@@ -147,9 +143,9 @@ def make_diamond_prism_y(cx, y0, y1, half_diag_0, half_diag_1=None):
 
 
 def make_aero_nose_mating_down(x0, x1, y_split, hz_base, hz_tip):
-    """Symmetric 45-deg swept aerodynamic prow (0 supports when printed flat on Y = y_split)."""
+    """Symmetric 45-deg swept aerodynamic prow (0 supports when PartA_Body prints flat on Y_split)."""
     dx = x1 - x0                                    # 5.5 mm
-    y_knee = max(0.0, y_split - dx)                 # 9.5 - 5.5 = 4.0 mm (exact 45-deg slope!)
+    y_knee = max(0.0, y_split - dx)                 # 9.8 - 5.5 = 4.3 mm (exact 45-deg slope!)
 
     def rect_xz(x_end, y_val, hz):
         pts = [
@@ -168,43 +164,37 @@ def make_aero_nose_mating_down(x0, x1, y_split, hz_base, hz_tip):
     return nose_slope.fuse(nose_vert)
 
 
-def build_two_piece_mount(p):
-    """Build Part A (permanent wingtip base) and Part B (removable beacon carrier)."""
-    slot_z_pouch = p["BatWidthZ"] + p["PouchClearZ"]     # 13.0 mm (generous bulk pouch tunnel)
-    slot_z_guide = p["BatWidthZ"] + p["GuideClearZ"]     # 12.4 mm (last 5 mm precision guide)
-    slot_y_pouch = p["BatPouchThickY"] + p["PouchClearY"]# 6.8 mm (generous bulk pouch tunnel)
-    slot_y_guide = p["BatCapThickY"] + p["GuideClearY"]  # 5.4 mm (last 5 mm precision guide)
+def build_three_piece_mount(p):
+    """Build PartA_Body (open trough), PartA_Back (flat wingtip backplate), and PartB (cube carrier)."""
+    slot_z_pouch = p["BatWidthZ"] + p["PouchClearZ"]     # 13.0 mm
+    slot_z_guide = p["BatWidthZ"] + p["GuideClearZ"]     # 12.4 mm
+    slot_y_pouch = p["BatPouchThickY"] + p["PouchClearY"]# 6.8 mm
+    slot_y_guide = p["BatCapThickY"] + p["GuideClearY"]  # 5.4 mm
 
-    y_bat_0 = p["WallInboard"]                      # 1.8 mm (inboard battery floor; ridges face -Y!)
-    y_cap_1 = y_bat_0 + slot_y_guide                # 7.2 mm (precision roof over last 5 mm black cap!)
+    y_bat_0 = p["WallInboard"]                      # 1.8 mm (PartA_Back / PartA_Body glue plane!)
+    y_cap_1 = y_bat_0 + slot_y_guide                # 7.2 mm (precision roof over last 5 mm black cap)
     y_bat_1 = y_bat_0 + slot_y_pouch                # 8.6 mm (generous roof over 6.0 mm pouch)
-    y_split = y_bat_1 + p["WallOutboard"]           # 9.8 mm (mating plane == PRINT BED for BOTH parts!)
+    y_split = y_bat_1 + p["WallOutboard"]           # 9.8 mm (PartA_Body / PartB screw mating plane!)
     body_half_z = slot_z_pouch / 2.0 + p["WallSideZ"]  # 7.9 mm (15.8 mm housing height)
 
-    # CRITICAL ALIGNMENT: connector is centered on the 5.0 mm BLACK END-CAP (NOT the 6.0 mm pouch!)
-    y_conn_mid = y_bat_0 + p["BatCapThickY"] / 2.0  # 1.8 + 2.5 = 4.30 mm!
+    # Exact black end-cap & Molex centerline
+    y_conn_mid = y_bat_0 + p["BatCapThickY"] / 2.0  # 1.8 + 2.5 = 4.30 mm
 
-    # Keyway groove geometry on inboard floor (last ~6 mm ONLY, symmetric about Z = 0!)
     groove_w = p["RidgeWidthZ"] + p["GrooveClearZ"] # 1.20 mm
-    groove_d = p["RidgeHeightY"] + p["GrooveClearY"]# 0.75 mm (leaves 1.05 mm solid inboard wall!)
+    groove_d = p["RidgeHeightY"] + p["GrooveClearY"]# 0.75 mm
     groove_cz = (p["RidgeInnerGapZ"] + p["RidgeWidthZ"]) / 2.0  # 4.375 mm
 
-    # X stations:
-    #   [0 .. x_funnel_0]     : generous 13.0 x 6.8 mm bulk pouch tunnel (0 grooves, zero snag!)
-    #   [x_funnel_0 .. x_guide_0]: 2.0 mm 3-wall alignment funnel (13.0x6.8 -> 12.4x5.4 mm)
-    #   [x_guide_0 .. x_conn_0]  : last 5.0 mm precision keyed guide throat + twin polarity grooves
-    #   [x_conn_0 .. x_conn_1]   : floating Molex 0530470210 cradle (centered Y = 4.30 mm)
     x_cap_0 = p["BatPouchLenX"]                     # 29.0 mm
-    x_conn_0 = x_cap_0 + p["BatCapLenX"]            # 36.0 mm (black end-cap front face == Molex front rim!)
-    x_guide_0 = x_conn_0 - p["GuideLenX"]           # 31.0 mm (start of strict last-5 mm guide)
-    x_funnel_0 = x_guide_0 - p["FunnelLenX"]        # 29.0 mm (start of 2.0 mm tapered alignment funnel)
-    x_conn_1 = x_conn_0 + p["ConnMatedX"] + p["ConnAxialPlay"]  # 40.3 mm (back of Molex housing)
-    x_bhd_1 = x_conn_1 + p["ConnBulkheadX"]         # 41.7 mm (back of +X/-X stop bulkhead)
-    x_pin_1 = x_bhd_1 + p["ConnPinBayX"]            # 44.3 mm (front of rear pin/T-bar bay == Part B nose!)
-    x_nose = x_pin_1 + p["NoseTaperLen"]            # 49.8 mm (aerodynamic nose tip)
+    x_conn_0 = x_cap_0 + p["BatCapLenX"]            # 36.0 mm
+    x_guide_0 = x_conn_0 - p["GuideLenX"]           # 31.0 mm
+    x_funnel_0 = x_guide_0 - p["FunnelLenX"]        # 29.0 mm
+    x_conn_1 = x_conn_0 + p["ConnMatedX"] + p["ConnAxialPlay"]  # 40.3 mm
+    x_bhd_1 = x_conn_1 + p["ConnBulkheadX"]         # 41.7 mm
+    x_pin_1 = x_bhd_1 + p["ConnPinBayX"]            # 44.3 mm
+    x_nose = x_pin_1 + p["NoseTaperLen"]            # 49.8 mm
 
     x_fscrew = x_conn_0 + 2.2                       # 38.2 mm
-    x_rscrew = p["RearScrewX"]                      # 4.6 mm
+    x_rscrew = p["RearScrewX"]                      # 5.4 mm (rear ear X = 3.3 .. 7.5 mm)
     z_rscrew = p["RearScrewZ"]                      # 8.8 mm
     ear_r = p["RearEarRad"]                         # 2.1 mm
 
@@ -214,27 +204,33 @@ def build_two_piece_mount(p):
     lip_outer = cube_inner - 2.0 * p["CubeLipClear"]         # 19.7 mm
     lip_inner = lip_outer - 2.0 * p["CubeLipWall"]           # 17.3 mm
 
-    # Place 45-deg cube so front diamond tip clears front M1.5 screw heads cleanly
     x_cube = x_conn_0 - diamond_outer_hd - 0.3               # 20.00 mm (front tip 35.7, rear tip 4.3)
 
     cw = p["ConnWidthZ"] + 2.0 * p["ConnFloat"]              # 4.95 mm
     cd = p["ConnDepthY"] + 2.0 * p["ConnFloat"]              # 3.90 mm
-    y_conn_0 = y_conn_mid - cd / 2.0                         # 2.35 mm (solid 2.35 mm below Molex!)
+    y_conn_0 = y_conn_mid - cd / 2.0                         # 2.35 mm (0.55 mm proud of y_bat_0 = 1.8 mm!)
+    pin_bay_z = 5.4
+    ps_z = p["ConnPinSlotZ"]                                 # 2.8 mm
     nose_tip_hz = 3.0
 
+    screw_coords = [
+        (x_fscrew,  p["FrontScrewZ"]),
+        (x_fscrew, -p["FrontScrewZ"]),
+        (x_rscrew,  z_rscrew),
+        (x_rscrew, -z_rscrew),
+    ]
+
     # ==================================================================
-    # PART A: PERMANENT WINGTIP BASE (Y: 0 .. y_split; prints FLAT ON Y = y_split!)
+    # PART A MASTER ENVELOPE (Y: 0 .. y_split), THEN CLEANLY SPLIT AT Y = y_bat_0 (1.8 mm)
     # ==================================================================
     body_rect = Part.makeBox(x_pin_1, y_split, 2.0 * body_half_z)
     body_rect.translate(App.Vector(0.0, 0.0, -body_half_z))
-
-    # Support-free 45-deg swept aerodynamic nose cone (X: x_pin_1 .. x_nose)
     nose_a = make_aero_nose_mating_down(x_pin_1, x_nose, y_split, body_half_z, nose_tip_hz)
-    part_a = body_rect.fuse(nose_a)
+    part_a_full = body_rect.fuse(nose_a)
 
     # Wide-base-down 45-deg diamond under-gussets
     flare_dz = max(0.0, diamond_outer_hd - body_half_z)
-    y_flare_0 = max(0.0, y_split - p["WallOutboard"] - flare_dz)
+    y_flare_0 = max(y_bat_0, y_split - p["WallOutboard"] - flare_dz)  # starts cleanly at Y >= y_bat_0!
     flange_a = make_diamond_prism_y(x_cube, y_split - p["WallOutboard"], y_split, diamond_outer_hd)
     hd_bot = max(body_half_z, diamond_outer_hd - (y_split - p["WallOutboard"] - y_flare_0))
     gusset = make_diamond_prism_y(x_cube, y_flare_0, y_split - p["WallOutboard"], hd_bot, diamond_outer_hd)
@@ -245,9 +241,9 @@ def build_two_piece_mount(p):
             hd_bot - g_wall, diamond_outer_hd - g_wall
         )
         gusset = gusset.cut(gusset_in)
-    part_a = part_a.fuse(flange_a).fuse(gusset)
+    part_a_full = part_a_full.fuse(flange_a).fuse(gusset)
 
-    # Two symmetric rear M1.5 screw bosses at (x_rscrew, +-z_rscrew)
+    # Rear symmetric M1.5 screw bosses at (x_rscrew, +-z_rscrew) spanning Y = 0 .. y_split
     for sz in (-1.0, 1.0):
         boss_cyl = Part.makeCylinder(
             ear_r, y_split,
@@ -258,30 +254,28 @@ def build_two_piece_mount(p):
         z_hi = max(sz * body_half_z, sz * z_rscrew)
         ear_web = Part.makeBox(2.0 * ear_r, y_split, (z_hi - z_lo) + 1.0)
         ear_web.translate(App.Vector(x_rscrew - ear_r, 0.0, z_lo - 0.5))
-        part_a = part_a.fuse(boss_cyl).fuse(ear_web)
+        part_a_full = part_a_full.fuse(boss_cyl).fuse(ear_web)
 
     # ------------------------------------------------------------------
-    # GENEROUS BULK TUNNEL -> 2 mm TAPERED FUNNEL -> LAST 5 mm KEYED PRECISION GUIDE
+    # PART A_BODY (Y = y_bat_0 .. y_split; 100% OPEN BACK = ZERO BRIDGES!)
     # ------------------------------------------------------------------
-    # 1) Generous oversize bulk pouch tunnel (X = 0 .. x_funnel_0 = 29.0 mm; 13.0 x 6.8 mm, NO grooves!)
-    #    Allowing plenty of room for battery cell tolerance/offset and effortless sliding.
-    #    Note: include 0.6 mm extra clearance below y_bat_0 ONLY in the pouch zone? No, keep floor
-    #    flat at y_bat_0 - groove_d? Wait: the 0.5 mm ridges on the black end-cap pass through X=0..29!
-    #    Because pouch tunnel is 6.8 mm tall (vs 5.5 mm cap+ridges!), the cap+ridges sail straight
-    #    through X=0..29 with 1.3 mm vertical clearance without needing grooves until X = 29 mm!
-    pouch_cut = Part.makeBox(x_funnel_0 + 0.5, slot_y_pouch, slot_z_pouch)
-    pouch_cut.translate(App.Vector(-0.5, y_bat_0, -slot_z_pouch / 2.0))
-    part_a = part_a.cut(pouch_cut)
+    body_slab = Part.makeBox(x_nose + 4.0, y_split - y_bat_0 + 2.0, 40.0)
+    body_slab.translate(App.Vector(-2.0, y_bat_0, -20.0))
+    part_a_body = part_a_full.common(body_slab)
 
-    # 2) Smooth 3-wall tapered alignment funnel (X = x_funnel_0 .. x_guide_0 = 29.0 .. 31.0 mm)
-    #    Lofts smoothly from 13.0 x 6.8 mm -> 12.4 x 5.4 mm to self-center the black end-cap!
+    # 1) Generous 13.0 x 6.8 mm pouch trough (OPEN all the way down through Y = y_bat_0 -> ZERO bridges!)
+    pouch_cut = Part.makeBox(x_funnel_0 + 0.5, slot_y_pouch + 1.0, slot_z_pouch)
+    pouch_cut.translate(App.Vector(-0.5, y_bat_0 - 1.0, -slot_z_pouch / 2.0))
+    part_a_body = part_a_body.cut(pouch_cut)
+
+    # 2) Smooth 3-wall tapered alignment funnel (X = 29.0 .. 31.0 mm, OPEN at Y = y_bat_0 -> ZERO bridges!)
     def tunnel_wire(x_val, y_top, hz):
         pts = [
-            App.Vector(x_val, y_bat_0, -hz),
+            App.Vector(x_val, y_bat_0 - 1.0, -hz),
             App.Vector(x_val, y_top, -hz),
             App.Vector(x_val, y_top, hz),
-            App.Vector(x_val, y_bat_0, hz),
-            App.Vector(x_val, y_bat_0, -hz),
+            App.Vector(x_val, y_bat_0 - 1.0, hz),
+            App.Vector(x_val, y_bat_0 - 1.0, -hz),
         ]
         return Part.makePolygon(pts)
 
@@ -289,105 +283,48 @@ def build_two_piece_mount(p):
         tunnel_wire(x_funnel_0 - 0.05, y_bat_1, slot_z_pouch / 2.0),
         tunnel_wire(x_guide_0 + 0.05, y_cap_1, slot_z_guide / 2.0),
     ], True, True)
-    part_a = part_a.cut(funnel_loft)
+    part_a_body = part_a_body.cut(funnel_loft)
 
-    # 3) Last 5.0 mm strict precision guide throat (X = 31.0 .. 36.0 mm; 12.4 x 5.4 mm)
-    guide_cut = Part.makeBox(p["GuideLenX"] + 0.2, slot_y_guide, slot_z_guide)
-    guide_cut.translate(App.Vector(x_guide_0 - 0.05, y_bat_0, -slot_z_guide / 2.0))
-    part_a = part_a.cut(guide_cut)
+    # 3) Last 5.0 mm precision guide throat (X = 31.0 .. 36.0 mm, OPEN at Y = y_bat_0 -> ZERO bridges!)
+    guide_cut = Part.makeBox(p["GuideLenX"] + 0.2, slot_y_guide + 1.0, slot_z_guide)
+    guide_cut.translate(App.Vector(x_guide_0 - 0.05, y_bat_0 - 1.0, -slot_z_guide / 2.0))
+    part_a_body = part_a_body.cut(guide_cut)
 
-    # 4) Twin polarity keyway grooves ONLY in the last ~6.5 mm (X = x_funnel_0 .. x_conn_0 = 29.0 .. 36.0 mm)
-    #    with a tapered 1.5 mm lead-in funnel in Z & Y at X = 29.0 .. 30.5 mm so the 0.75 x 0.5 mm
-    #    ridges catch smoothly as the battery enters the final 5 mm guide!
-    for sz in (-1.0, 1.0):
-        zc = sz * groove_cz
-        # Straight precision groove over X = 30.5 .. 36.5 mm
-        g_straight = Part.makeBox((x_conn_0 - (x_funnel_0 + 1.5)) + 0.5, groove_d + 0.1, groove_w)
-        g_straight.translate(App.Vector(x_funnel_0 + 1.5, y_bat_0 - groove_d, zc - groove_w / 2.0))
-        part_a = part_a.cut(g_straight)
-        # Flared lead-in mouth over X = 29.0 .. 30.5 mm (wider 2.0 mm mouth funneling into 1.2 mm groove!)
-        def g_wire(xv, y_bot, hw):
-            pts = [
-                App.Vector(xv, y_bot, zc - hw),
-                App.Vector(xv, y_bat_0 + 0.1, zc - hw),
-                App.Vector(xv, y_bat_0 + 0.1, zc + hw),
-                App.Vector(xv, y_bot, zc + hw),
-                App.Vector(xv, y_bot, zc - hw),
-            ]
-            return Part.makePolygon(pts)
-        g_lead = Part.makeLoft([
-            g_wire(x_funnel_0, y_bat_0 - 0.15, groove_w * 0.85),
-            g_wire(x_funnel_0 + 1.55, y_bat_0 - groove_d, groove_w / 2.0),
-        ], True, True)
-        part_a = part_a.cut(g_lead)
+    # 4) Molex cradle, bulkhead slot, AND rear pin bay ALL cut STRAIGHT THROUGH Y = y_bat_0 .. y_split!
+    #    -> ZERO horizontal bridges anywhere in PartA_Body! (The 0.55 mm Molex floor lives on PartA_Back!)
+    conn_pocket = Part.makeBox(x_conn_1 - x_conn_0 + 0.1, (y_split - y_bat_0) + 2.0, cw)
+    conn_pocket.translate(App.Vector(x_conn_0 - 0.05, y_bat_0 - 1.0, -cw / 2.0))
+    part_a_body = part_a_body.cut(conn_pocket)
 
-    # ------------------------------------------------------------------
-    # FLOATING MOLEX 0530470210 CRADLE + BACK-OF-BULKHEAD DROP-IN T-LOCK
-    #   - 0.0 mm plastic in front of X = 36.0 mm -> black end-cap mates 100% flush (4.0 mm mated depth!)
-    #   - Centered on Y = 4.30 mm (exact 5.0 mm black end-cap axis!) with +-0.35 mm radial float
-    #   - Bulkhead (X = 40.3 .. 41.7 mm) takes +X plug-in force on its front face AND -X pull-out force
-    #     on its back face via the 90-deg outward-folded Molex pins (or tiny 5 mm wire/FR4 T-bar) sitting
-    #     in the X = 41.7 .. 44.3 mm rear bay — ALL open to Y_split (+Y) for drop-in removal with Part B!
-    # ------------------------------------------------------------------
-    conn_pocket = Part.makeBox(x_conn_1 - x_conn_0 + 0.1, y_split - y_conn_0 + 0.5, cw)
-    conn_pocket.translate(App.Vector(x_conn_0 - 0.05, y_conn_0, -cw / 2.0))
-    part_a = part_a.cut(conn_pocket)
+    pin_slot = Part.makeBox(p["ConnBulkheadX"] + 0.4, (y_split - y_bat_0) + 2.0, ps_z)
+    pin_slot.translate(App.Vector(x_conn_1 - 0.2, y_bat_0 - 1.0, -ps_z / 2.0))
+    part_a_body = part_a_body.cut(pin_slot)
 
-    # Bulkhead pin-passthrough slot (2.8 mm wide, open to Y_split)
-    ps_z = p["ConnPinSlotZ"]
-    pin_slot = Part.makeBox(p["ConnBulkheadX"] + 0.4, y_split - (y_conn_mid - 1.2) + 0.5, ps_z)
-    pin_slot.translate(App.Vector(x_conn_1 - 0.2, y_conn_mid - 1.2, -ps_z / 2.0))
-    part_a = part_a.cut(pin_slot)
+    pin_bay = Part.makeBox(p["ConnPinBayX"], (y_split - y_bat_0) + 2.0, pin_bay_z)
+    pin_bay.translate(App.Vector(x_bhd_1, y_bat_0 - 1.0, -pin_bay_z / 2.0))
+    part_a_body = part_a_body.cut(pin_bay)
 
-    # Rear pin-fold / T-bar retention bay (X = x_bhd_1 .. x_pin_1, open to Y_split, closed nose ahead!)
-    pin_bay_z = 5.4
-    pin_bay = Part.makeBox(p["ConnPinBayX"], y_split - y_conn_0 + 0.5, pin_bay_z)
-    pin_bay.translate(App.Vector(x_bhd_1, y_conn_0, -pin_bay_z / 2.0))
-    part_a = part_a.cut(pin_bay)
-
-    # Open central wire-pass & service window in Part A's outboard deck (Y: y_bat_1 .. y_split)
-    win_z = slot_z_pouch - 3.4                      # 9.6 mm (keeps 1.7 mm battery rails top/bot)
+    # 5) Open central wire-pass window & wire channel in PartA_Body's outboard deck (Y: y_bat_1 .. y_split)
+    win_z = slot_z_pouch - 3.4
     win_diamond = make_rotated_box_y(
         x_cube, 0.0, y_bat_1 - 0.3, p["WallOutboard"] + 0.6, lip_inner - 1.0, angle_deg=45.0
     )
     win_band = Part.makeBox(40.0, p["WallOutboard"] + 1.0, win_z)
     win_band.translate(App.Vector(x_cube - 20.0, y_bat_1 - 0.5, -win_z / 2.0))
-    part_a = part_a.cut(win_diamond.common(win_band))
+    part_a_body = part_a_body.cut(win_diamond.common(win_band))
 
-    # Recessed wire-routing channel on top of Part A's stepped cap-roof (Y = y_cap_1 + 0.9 .. y_split)
-    # leading from the rear Molex pin-bay straight back into the open cube window!
     wire_ch = Part.makeBox(x_conn_0 - x_cube + 0.5, (y_split - (y_cap_1 + 0.9)) + 0.4, 3.6)
     wire_ch.translate(App.Vector(x_cube, y_cap_1 + 0.9, -1.8))
-    part_a = part_a.cut(wire_ch)
+    part_a_body = part_a_body.cut(wire_ch)
 
-    # Weight-relief window in flat inboard wingtip wall (kept strictly inside X = 8..27 mm so it
-    # stays cleanly behind the X = 29..36 mm polarity keyway grooves!)
-    inb_win_z = 7.6
-    inb_window = Part.makeBox(19.0, p["WallInboard"] + 0.6, inb_win_z)
-    inb_window.translate(App.Vector(8.0, -0.3, -inb_win_z / 2.0))
-    part_a = part_a.cut(inb_window)
-
-    # Raised rear inboard step (X = 0 .. RearBandReliefX, Y = 0 .. RearBandReliefY) — 100% solid floor!
-    ry = p["RearBandReliefY"]
-    rx = p["RearBandReliefX"]
-    if ry > 0.1 and rx > 0.5:
-        band_pts = [
-            App.Vector(-0.5, -0.5, -body_half_z - 1.0),
-            App.Vector(rx + ry, -0.5, -body_half_z - 1.0),
-            App.Vector(rx, ry, -body_half_z - 1.0),
-            App.Vector(-0.5, ry, -body_half_z - 1.0),
-            App.Vector(-0.5, -0.5, -body_half_z - 1.0),
-        ]
-        band_relief = Part.Face(Part.makePolygon(band_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 2.0))
-        part_a = part_a.cut(band_relief)
-
-    # Open rear dental-band friction clamp saddle (X = 0 .. BandZoneX = 2.2 mm, 1.5 mm above battery floor)
+    # 6) Wide, crisp, open-top rear dental-band friction clamp saddle (X = 0 .. BandZoneX = 3.2 mm)
     bz = p["BandZoneX"]
-    y_saddle = y_bat_0 + p["BandSaddleAboveFloorY"] # 3.3 mm (vs 7.8 mm exposed pouch face!)
+    y_saddle = y_bat_0 + p["BandSaddleAboveFloorY"] # 3.3 mm (1.5 mm above battery floor -> clamps 6 mm pouch!)
     rear_center_cut = Part.makeBox(bz + 0.5, y_split - y_saddle + 2.0, slot_z_pouch)
     rear_center_cut.translate(App.Vector(-0.5, y_saddle, -slot_z_pouch / 2.0))
-    part_a = part_a.cut(rear_center_cut)
+    part_a_body = part_a_body.cut(rear_center_cut)
 
+    # 45-deg self-supporting side ramps down to y_saddle (prints 0-support when Y_split is on the bed!)
     side_ramp_pts = [
         App.Vector(-0.5, y_saddle, -body_half_z - 1.0),
         App.Vector(bz, y_saddle + bz, -body_half_z - 1.0),
@@ -396,39 +333,97 @@ def build_two_piece_mount(p):
         App.Vector(-0.5, y_saddle, -body_half_z - 1.0),
     ]
     side_ramp_cut = Part.Face(Part.makePolygon(side_ramp_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 2.0))
-    part_a = part_a.cut(side_ramp_cut)
+    part_a_body = part_a_body.cut(side_ramp_cut)
 
+    # Generous 2.2 x 1.1 mm open-top dental-band Z-notches (at top of PartA_Body print -> zero fill-in!)
     nw, nd = p["BandNotchW"], p["BandNotchD"]
-    nx0 = bz - nw                                   # 0.6 mm
+    nx0 = bz - nw                                   # 1.0 mm (leaves sturdy 1.0 mm rear stop ear!)
     for sz in (-1.0, 1.0):
         notch = Part.makeBox(nw, y_split + 1.0, nd + 0.5)
         z0 = (body_half_z - nd) if sz > 0 else (-body_half_z - 0.5)
         notch.translate(App.Vector(nx0, -0.5, z0))
-        part_a = part_a.cut(notch)
+        part_a_body = part_a_body.cut(notch)
 
-    # 4x symmetric vertical M1.5 self-tapping pilot holes (2 front + 2 rear)
+    # 7) 4x straight-through vertical M1.5 pilot holes (ZERO blind-hole bridge!)
     r_pilot = p["ScrewPilotDia"] / 2.0
-    screw_coords = [
-        (x_fscrew,  p["FrontScrewZ"]),
-        (x_fscrew, -p["FrontScrewZ"]),
-        (x_rscrew,  z_rscrew),
-        (x_rscrew, -z_rscrew),
-    ]
     for sx, sz in screw_coords:
         hole = Part.makeCylinder(
-            r_pilot, p["ScrewDepthY"] + 0.4,
-            App.Vector(sx, y_split - p["ScrewDepthY"], sz),
+            r_pilot, (y_split - y_bat_0) + 1.0,
+            App.Vector(sx, y_bat_0 - 0.5, sz),
             App.Vector(0, 1, 0)
         )
-        part_a = part_a.cut(hole)
+        part_a_body = part_a_body.cut(hole)
 
-    part_a = part_a.removeSplitter()
+    part_a_body = part_a_body.removeSplitter()
+
+    # ==================================================================
+    # PART A_BACK: FLAT INBOARD WINGTIP BACKPLATE (Y = 0 .. 1.8 mm + 0.55 mm Molex floor key)
+    #              Prints FLAT ON WINGTIP FACE Y = 0 -> polarity grooves print FACE-UP! ZERO bridges!
+    # ==================================================================
+    # Starts at X = RearBandGapX (3.6 mm) -> leaves full 1.8 mm open rear inboard gap for dental band!
+    back_slab = Part.makeBox(x_nose - p["RearBandGapX"] + 2.0, y_bat_0, 40.0)
+    back_slab.translate(App.Vector(p["RearBandGapX"], 0.0, -20.0))
+    part_a_back = part_a_full.common(back_slab)
+
+    # Raised 0.55 mm Molex floor + bulkhead/pin-bay alignment key (Y = 1.80 .. 2.35 mm):
+    #   Drops right into PartA_Body's open Molex/pin pocket to self-center PartA_Back when CA-gluing,
+    #   AND sets the exact Y = 2.35 mm floor under the Molex (centered on Y = 4.30 mm end-cap axis!)
+    kc = p["BackKeyClear"]                          # 0.15 mm/side glue fit
+    key_h = y_conn_0 - y_bat_0                      # 0.55 mm
+    key_conn = Part.makeBox((x_conn_1 - x_conn_0) - 2.0 * kc, key_h, cw - 2.0 * kc)
+    key_conn.translate(App.Vector(x_conn_0 + kc, y_bat_0, -(cw - 2.0 * kc) / 2.0))
+    key_slot = Part.makeBox(p["ConnBulkheadX"] + 2.0 * kc + 0.2, key_h, ps_z - 2.0 * kc)
+    key_slot.translate(App.Vector(x_conn_1 - kc - 0.1, y_bat_0, -(ps_z - 2.0 * kc) / 2.0))
+    key_pin = Part.makeBox(p["ConnPinBayX"] - 2.0 * kc, key_h, pin_bay_z - 2.0 * kc)
+    key_pin.translate(App.Vector(x_bhd_1 + kc, y_bat_0, -(pin_bay_z - 2.0 * kc) / 2.0))
+    part_a_back = part_a_back.fuse(key_conn).fuse(key_slot).fuse(key_pin)
+
+    # Twin polarity keyway grooves cut FACE-UP into top of PartA_Back (X = 29.0 .. 36.0 mm, Z = +-4.375 mm)
+    # with flared lead-in mouths (2.0 -> 1.2 mm) — prints FACE-UP with zero bridging!
+    for sz in (-1.0, 1.0):
+        zc = sz * groove_cz
+        g_straight = Part.makeBox((x_conn_0 - (x_funnel_0 + 1.5)) + 0.4, groove_d + 0.2, groove_w)
+        g_straight.translate(App.Vector(x_funnel_0 + 1.5, y_bat_0 - groove_d, zc - groove_w / 2.0))
+        part_a_back = part_a_back.cut(g_straight)
+
+        def g_wire(xv, y_bot, hw):
+            pts = [
+                App.Vector(xv, y_bot, zc - hw),
+                App.Vector(xv, y_bat_0 + 0.2, zc - hw),
+                App.Vector(xv, y_bat_0 + 0.2, zc + hw),
+                App.Vector(xv, y_bot, zc + hw),
+                App.Vector(xv, y_bot, zc - hw),
+            ]
+            return Part.makePolygon(pts)
+
+        g_lead = Part.makeLoft([
+            g_wire(x_funnel_0, y_bat_0 - 0.15, groove_w * 0.85),
+            g_wire(x_funnel_0 + 1.55, y_bat_0 - groove_d, groove_w / 2.0),
+        ], True, True)
+        part_a_back = part_a_back.cut(g_lead)
+
+    # Weight-relief window in flat backplate (X = 9..27 mm, clear of rear ears & front grooves)
+    inb_win_z = 7.6
+    inb_window = Part.makeBox(18.0, y_bat_0 + 0.6, inb_win_z)
+    inb_window.translate(App.Vector(9.0, -0.3, -inb_win_z / 2.0))
+    part_a_back = part_a_back.cut(inb_window)
+
+    # 4x M1.5 pilot holes through PartA_Back too -> slip screws in as alignment pins during CA glue-up!
+    for sx, sz in screw_coords:
+        hole = Part.makeCylinder(
+            r_pilot, y_bat_0 + 1.0,
+            App.Vector(sx, -0.5, sz),
+            App.Vector(0, 1, 0)
+        )
+        part_a_back = part_a_back.cut(hole)
+
+    part_a_back = part_a_back.removeSplitter()
 
     # ==================================================================
     # PART B: REMOVABLE BEACON CARRIER (Y: y_split .. y_split + CarrierPlateT + CubeLipHeight)
     # ==================================================================
     y_b0 = y_split
-    y_b1 = y_b0 + p["CarrierPlateT"]                # 11.0 mm
+    y_b1 = y_b0 + p["CarrierPlateT"]                # 11.3 mm
 
     plate_b = make_diamond_prism_y(x_cube, y_b0, y_b1, diamond_outer_hd)
 
@@ -448,7 +443,7 @@ def build_two_piece_mount(p):
     front_bridge = bridge_rect.fuse(bridge_bevel)
 
     # Rear mounting bridge + 2 symmetric M1.5 screw ears at (x_rscrew, +-z_rscrew)
-    rear_x0 = x_rscrew - ear_r                      # 2.5 mm (clear ahead of BandZoneX = 2.2 mm!)
+    rear_x0 = x_rscrew - ear_r                      # 3.3 mm (clear ahead of BandZoneX = 3.2 mm!)
     rear_x1 = x_cube - 8.5                          # 11.5 mm
     rear_bridge = Part.makeBox(rear_x1 - rear_x0, p["CarrierPlateT"], 2.0 * body_half_z)
     rear_bridge.translate(App.Vector(rear_x0, y_b0, -body_half_z))
@@ -497,7 +492,7 @@ def build_two_piece_mount(p):
 
     part_b = part_b.removeSplitter()
 
-    return part_a, part_b, {
+    return part_a_body, part_a_back, part_b, {
         "x_nose": x_nose,
         "x_pin_1": x_pin_1,
         "x_cube": x_cube,
@@ -526,18 +521,20 @@ def main():
         vs.addProperty("App::PropertyLength", name, "Mount", f"{name} (mm)")
         setattr(vs, name, val)
 
-    shape_a, shape_b, info = build_two_piece_mount(DEFAULTS)
+    shape_body, shape_back, shape_b, info = build_three_piece_mount(DEFAULTS)
 
-    feat_a = doc.addObject("Part::Feature", "BeaconBase_PartA")
-    feat_a.Shape = shape_a
+    feat_body = doc.addObject("Part::Feature", "BeaconBase_PartA_Body")
+    feat_body.Shape = shape_body
+
+    feat_back = doc.addObject("Part::Feature", "BeaconBase_PartA_Back")
+    feat_back.Shape = shape_back
 
     feat_b = doc.addObject("Part::Feature", "BeaconCarrier_PartB")
     feat_b.Shape = shape_b
 
-    # Ghost reference solids matching the EXACT measured SPMX1501S50 + Molex 0530470210!
+    # Ghost reference solids (toggleable via Spacebar in Model Tree)
     ref_grp = doc.addObject("App::DocumentObjectGroup", "FitCheckRefs")
 
-    # 1) Exact SPMX1501S50: 29x12x6 mm pouch + 7x12x5 mm black cap + 2x (0.75x0.5 mm) ridges + centered plug
     pouch = Part.makeBox(DEFAULTS["BatPouchLenX"], DEFAULTS["BatPouchThickY"], DEFAULTS["BatWidthZ"])
     pouch.translate(App.Vector(0.0, info["y_bat_0"] + 0.15, -DEFAULTS["BatWidthZ"] / 2.0))
     cap = Part.makeBox(DEFAULTS["BatCapLenX"], DEFAULTS["BatCapThickY"], DEFAULTS["BatWidthZ"])
@@ -558,7 +555,6 @@ def main():
     f_bat.Shape = bat_ref
     ref_grp.addObject(f_bat)
 
-    # 2) 5-LED cube shell seated on Part B
     c_out = make_rotated_box_y(info["x_cube"], 0.0, info["y_b1"], info["cube_outer"], info["cube_outer"], angle_deg=45.0)
     c_in = make_rotated_box_y(
         info["x_cube"], 0.0, info["y_b1"] - 0.1, info["cube_inner"] + 0.1, info["cube_inner"], angle_deg=45.0
@@ -567,12 +563,10 @@ def main():
     f_cube.Shape = c_out.cut(c_in)
     ref_grp.addObject(f_cube)
 
-    # 3) Molex 0530470210 + 90-deg outward-folded rear pins behind the bulkhead!
     conn_body = Part.makeBox(DEFAULTS["ConnMatedX"], DEFAULTS["ConnDepthY"], DEFAULTS["ConnWidthZ"])
     conn_body.translate(App.Vector(
         info["x_conn_0"] + 0.15, info["y_conn_mid"] - DEFAULTS["ConnDepthY"] / 2.0, -DEFAULTS["ConnWidthZ"] / 2.0
     ))
-    # Two pins passing through the 1.4 mm bulkhead and bending 90 deg outward (+-Z) behind it!
     pins = Part.makeBox(DEFAULTS["ConnBulkheadX"] + 1.0, 0.6, 1.8)
     pins.translate(App.Vector(info["x_conn_1"] - 0.15, info["y_conn_mid"] - 0.3, -0.9))
     tbar = Part.makeBox(0.8, 0.6, 4.4)
@@ -582,16 +576,14 @@ def main():
     f_conn.Shape = conn_ref
     ref_grp.addObject(f_conn)
 
-    # 4) Stacked PCB bundle (16 x 13 x 7 mm)
     pcb_ref = make_rotated_box_y(info["x_cube"], 0.0, info["y_b1"] + 2.2, 7.0, 16.0, 13.0, angle_deg=45.0)
     f_pcb = doc.addObject("Part::Feature", "Ref_PCB_Stack_16x13x7")
     f_pcb.Shape = pcb_ref
     ref_grp.addObject(f_pcb)
 
-    # 5) 4x M1.5 screws
     screws = []
     for sx, sz in info["screw_coords"]:
-        sh = Part.makeCylinder(0.75, 8.0, App.Vector(sx, info["y_b1"] - 8.0, sz), App.Vector(0, 1, 0))
+        sh = Part.makeCylinder(0.75, 10.0, App.Vector(sx, info["y_b1"] - 10.0, sz), App.Vector(0, 1, 0))
         hd = Part.makeCylinder(1.4, 1.2, App.Vector(sx, info["y_b1"], sz), App.Vector(0, 1, 0))
         screws.append(sh.fuse(hd))
     f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5")
@@ -600,41 +592,44 @@ def main():
 
     doc.recompute()
 
-    # Automated B-rep validity, exact Z <-> -Z symmetry, and zero-collision checks
-    for label, shp in (("PartA", shape_a), ("PartB", shape_b)):
+    # Automated B-rep validity, exact Z <-> -Z symmetry, zero-collision & reverse-polarity lockout checks
+    parts = (("PartA_Body", shape_body), ("PartA_Back", shape_back), ("PartB", shape_b))
+    for label, shp in parts:
         assert shp.isValid(), f"{label} solid is invalid!"
         mir = shp.mirror(App.Vector(0, 0, 0), App.Vector(0, 0, 1))
         sym_err = shp.cut(mir).Volume + mir.cut(shp).Volume
         assert sym_err < 1e-3, f"{label} is NOT Z-symmetric (err={sym_err} mm^3)!"
 
-    ab_inter = shape_a.common(shape_b).Volume
-    bat_inter = shape_a.common(bat_ref).Volume + shape_b.common(bat_ref).Volume
-    conn_inter = shape_a.common(conn_ref).Volume + shape_b.common(conn_ref).Volume
-    pcb_inter = shape_a.common(pcb_ref).Volume + shape_b.common(pcb_ref).Volume
-    cube_inter = shape_a.common(f_cube.Shape).Volume + shape_b.common(f_cube.Shape).Volume
+    # Pairwise zero-interference between the 3 printed pieces
+    assert shape_body.common(shape_back).Volume < 1e-3, "PartA_Body & PartA_Back interfere!"
+    assert shape_body.common(shape_b).Volume < 1e-3, "PartA_Body & PartB interfere!"
+    assert shape_back.common(shape_b).Volume < 1e-3, "PartA_Back & PartB interfere!"
 
-    assert ab_inter < 1e-3, f"Part A and Part B interfere ({ab_inter} mm^3)!"
-    assert bat_inter < 1e-3, f"Battery interferes ({bat_inter} mm^3)!"
-    assert conn_inter < 1e-3, f"Molex interferes ({conn_inter} mm^3)!"
-    assert pcb_inter < 1e-3, f"PCB stack interferes ({pcb_inter} mm^3)!"
-    assert cube_inter < 1e-3, f"5-LED cube interferes ({cube_inter} mm^3)!"
+    # Zero interference against all 4 hardware items
+    for hw_name, hw in (("battery", bat_ref), ("molex", conn_ref), ("pcb", pcb_ref), ("cube", f_cube.Shape)):
+        inter = sum(shp.common(hw).Volume for _, shp in parts)
+        assert inter < 1e-3, f"{hw_name} interferes with mount ({inter:.4f} mm^3)!"
 
-    # Also prove REVERSE-POLARITY insertion is physically blocked! (Flip battery 180 deg about X -> ridges hit stepped roof!)
+    # Prove reverse-polarity insertion is physically blocked!
     bat_rev = bat_ref.copy()
     bat_rev.rotate(App.Vector(0.0, info["y_bat_0"] + 3.0, 0.0), App.Vector(1, 0, 0), 180.0)
-    rev_inter = shape_a.common(bat_rev).Volume
+    rev_inter = shape_body.common(bat_rev).Volume + shape_back.common(bat_rev).Volume
     assert rev_inter > 5.0, f"Reverse-polarity battery was NOT blocked (inter={rev_inter:.2f} mm^3)!"
 
     if App.GuiUp:
         import FreeCADGui as Gui
         Gui.ActiveDocument = Gui.getDocument(doc.Name)
 
-        feat_a.ViewObject.Visibility = True
-        feat_a.ViewObject.ShapeColor = (0.22, 0.56, 0.86)
-        feat_a.ViewObject.Transparency = 0
+        feat_body.ViewObject.Visibility = True
+        feat_body.ViewObject.ShapeColor = (0.22, 0.56, 0.86)  # Steel blue = PartA_Body (open trough)
+        feat_body.ViewObject.Transparency = 0
+
+        feat_back.ViewObject.Visibility = True
+        feat_back.ViewObject.ShapeColor = (0.16, 0.72, 0.68)  # Teal = PartA_Back (flat glued backplate)
+        feat_back.ViewObject.Transparency = 0
 
         feat_b.ViewObject.Visibility = True
-        feat_b.ViewObject.ShapeColor = (0.92, 0.48, 0.16)
+        feat_b.ViewObject.ShapeColor = (0.92, 0.48, 0.16)     # Safety orange = PartB (removable carrier)
         feat_b.ViewObject.Transparency = 0
 
         for obj, col, tr in (
@@ -663,15 +658,21 @@ def main():
         stl_p = os.path.join(SCRIPT_DIR, f"{stem}.stl")
         shp.exportStep(step_p)
         bed = shp.copy()
-        if mode == "partA_mating_down":
+        if mode == "mating_down_A":
+            # Y = y_split on print bed (Z_bed = 0), open trough facing straight UP!
             bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), -90.0)
-        elif mode == "partB_mating_down":
+        elif mode == "wingtip_down_back":
+            # Y = 0 wingtip glue face on print bed (Z_bed = 0), grooves & Molex alignment key FACE-UP!
+            bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)
+        elif mode == "mating_down_B":
+            # Y = y_split on print bed (Z_bed = 0), cube lip facing straight UP!
             bed.rotate(App.Vector(0, 0, 0), App.Vector(1, 0, 0), 90.0)
         bed.translate(App.Vector(-bed.BoundBox.XMin, -bed.BoundBox.YMin, -bed.BoundBox.ZMin))
         Mesh.Mesh(bed.tessellate(0.05)).write(stl_p)
 
-    export_part(shape_a, "beacon_base_partA", "partA_mating_down")
-    export_part(shape_b, "beacon_carrier_partB", "partB_mating_down")
+    export_part(shape_body, "beacon_base_partA_body", "mating_down_A")
+    export_part(shape_back, "beacon_base_partA_back", "wingtip_down_back")
+    export_part(shape_b, "beacon_carrier_partB", "mating_down_B")
 
 
 if __name__ in ("__main__", "beacon_mount"):
