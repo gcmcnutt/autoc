@@ -95,14 +95,15 @@ DEFAULTS = {
     "WallOutboard": 1.2,      # PartA_Body outboard deck thickness (up to Y_split)
     "WallSideZ": 1.4,         # PartA_Body top/bottom (+/-Z) battery tunnel wall thickness
     "RearBandGapX": 3.7,      # PartA_Back starts at X = RearBandGapX -> full 1.8 mm open rear band gap!
-    "BandSaddleAboveFloorY": 1.8,  # open band saddle height above Y=1.8 floor (Y = 3.6 mm -> clamps 6 mm pouch!)
-    "BandZoneX": 3.6,         # rear open-top band saddle length (X = 0 .. 3.6 mm)
-    "HornThickX": 1.6,        # heavy-duty rear dental-band retaining horn thickness (X = 0 .. 1.6 mm)
+    "BandZoneX": 3.6,         # rear open-roof battery exposure length (X = 0 .. 3.6 mm)
+    "HornThickX": 1.6,        # heavy-duty rear dental-band horn thickness (X = 0 .. 1.6 mm)
     "HornProudZ": 2.6,        # heavy-duty horn protrusion outward past housing wall (+-Z)
-    "HornHeightY": 3.0,       # heavy-duty horn solid thickness in Y (Y = 1.8 .. 4.8 mm, 45-deg ramp below!)
+    "HornHeightY": 3.0,       # horn thickness on Y_split (PartB/bed) face -> FLAT ON BED, 0 supports!
     "CarrierPlateT": 1.5,     # Part B flat diamond plate + screw ears thickness
     "ScrewPilotDia": 1.25,    # PartA_Body M1.5 self-tapping pilot hole diameter (vertical print!)
     "ScrewClearDia": 1.75,    # Part B M1.5 clearance hole diameter (vertical print!)
+    "ScrewPilotDepthY": 4.5,  # blind pilot depth from Y_split (ideal for M1.5 x 5 mm: 3.5 mm bite + 1 mm clr)
+    "RearBossHeightY": 5.2,   # rear M1.5 boss height on Y_split (PartB/bed) face -> FLAT ON BED, clear of Back!
     "FrontScrewZ": 5.4,       # front symmetric +/-Z screw location (flanks Molex cradle)
     "RearScrewX": 5.8,        # rear screw X (boss starts at X=3.7 mm -> crisp 2.1 mm band channel behind it!)
     "RearScrewZ": 8.8,        # rear symmetric +/-Z screw location (clear of +-6.5 mm pouch tunnel!)
@@ -251,42 +252,37 @@ def build_three_piece_mount(p):
     body_slab.translate(App.Vector(-2.0, y_bat_0, -20.0))
     part_a_body = part_a_base_env.common(body_slab).fuse(flange_a).fuse(gusset)
 
-    # Rear symmetric M1.5 screw bosses on PartA_Body ONLY (Y = y_bat_0 .. y_split, 8.0 mm deep!)
+    # Rear symmetric M1.5 screw bosses on PartA_Body's Y_split (PartB / PRINT-BED!) face ONLY!
+    #   Spans Y = y_split - RearBossHeightY .. y_split (4.6 .. 9.8 mm, 5.2 mm tall right off print bed!)
+    #   -> 100% flat on bed (0 supports!), stops cleanly 2.8 mm clear of PartA_Back (Y = 1.8 mm)!
+    rb_h = p["RearBossHeightY"]                     # 5.2 mm
+    y_rb_0 = y_split - rb_h                         # 4.6 mm
     for sz in (-1.0, 1.0):
         boss_cyl = Part.makeCylinder(
-            ear_r, y_split - y_bat_0,
-            App.Vector(x_rscrew, y_bat_0, sz * z_rscrew),
+            ear_r, rb_h,
+            App.Vector(x_rscrew, y_rb_0, sz * z_rscrew),
             App.Vector(0, 1, 0)
         )
         z_lo = min(sz * body_half_z, sz * z_rscrew)
         z_hi = max(sz * body_half_z, sz * z_rscrew)
-        ear_web = Part.makeBox(2.0 * ear_r, y_split - y_bat_0, (z_hi - z_lo) + 1.0)
-        ear_web.translate(App.Vector(x_rscrew - ear_r, y_bat_0, z_lo - 0.5))
+        ear_web = Part.makeBox(2.0 * ear_r, rb_h, (z_hi - z_lo) + 1.0)
+        ear_web.translate(App.Vector(x_rscrew - ear_r, y_rb_0, z_lo - 0.5))
         part_a_body = part_a_body.fuse(boss_cyl).fuse(ear_web)
 
-    # Heavy-duty protruding rear dental-band retaining horns on +-Z edges (X = 0 .. HornThickX = 1.6 mm)!
-    #   - Protrudes HornProudZ (2.6 mm) past body_half_z (7.9 -> 10.5 mm) at Y = 1.8 .. 4.8 mm (3.0 mm tall!)
-    #   - Supported underneath (in Y_split-down print pose) by an exact 45-deg ramp from Y = 7.4 -> 4.8 mm
-    #     so it prints with ZERO supports!
-    #   - Forms a crisp 2.1 mm wide x 2.6 mm deep band channel between the horn (X=0..1.6) and the rear
-    #     M1.5 screw boss (X=3.7..7.9) — impossible for an orthodontic rubber band to slip off!
+    # Heavy-duty protruding rear dental-band retaining horns on PartA_Body's Y_split (PartB / PRINT-BED!) face!
+    #   - Sits DEAD FLAT on the Y_split print bed (Y = y_split - HornHeightY .. y_split = 6.8 .. 9.8 mm)!
+    #   - 100% ZERO SUPPORTS in Cura (no overhang at all!)
+    #   - Protrudes HornProudZ (2.6 mm) past body_half_z (7.9 -> 10.5 mm), creating a crisp 2.1 mm wide x
+    #     2.6 mm deep band channel ahead of each horn (bounded forward by the rear M1.5 screw bosses)!
     hx = p["HornThickX"]                            # 1.6 mm
     hz_p = p["HornProudZ"]                          # 2.6 mm
     hy = p["HornHeightY"]                           # 3.0 mm
-    y_horn_top = y_bat_0 + hy                       # 4.8 mm
-    y_ramp_base = min(y_split, y_horn_top + hz_p)   # 7.4 mm (45-deg self-supporting slope!)
+    y_horn_0 = y_split - hy                         # 6.8 mm (6.8 .. 9.8 mm = Print Z 0.0 .. 3.0 mm!)
     for sz in (-1.0, 1.0):
-        z_wall = sz * body_half_z
-        z_tip = sz * (body_half_z + hz_p)
-        # Profile in Y-Z plane, extruded along X = 0 .. hx
-        h_pts = [
-            App.Vector(0.0, y_bat_0, z_wall - sz * 0.4),
-            App.Vector(0.0, y_bat_0, z_tip),
-            App.Vector(0.0, y_horn_top, z_tip),
-            App.Vector(0.0, y_ramp_base, z_wall - sz * 0.4),
-            App.Vector(0.0, y_bat_0, z_wall - sz * 0.4),
-        ]
-        horn = Part.Face(Part.makePolygon(h_pts)).extrude(App.Vector(hx, 0, 0))
+        z_lo = (body_half_z - 0.4) if sz > 0 else -(body_half_z + hz_p)
+        z_hi = (body_half_z + hz_p) if sz > 0 else -(body_half_z - 0.4)
+        horn = Part.makeBox(hx, hy, z_hi - z_lo)
+        horn.translate(App.Vector(0.0, y_horn_0, z_lo))
         part_a_body = part_a_body.fuse(horn)
 
     # 1) Generous 13.0 x 6.8 mm pouch trough (OPEN through Y = y_bat_0 -> ZERO bridges!)
@@ -353,35 +349,24 @@ def build_three_piece_mount(p):
     wire_ch.translate(App.Vector(x_cube, y_cap_1 + 0.9, -1.8))
     part_a_body = part_a_body.cut(wire_ch)
 
-    # 6) Open-top rear dental-band friction clamp saddle (X = 0 .. BandZoneX = 3.6 mm)
-    #    Battery tunnel outboard roof is open over X = 0..3.6 mm and side walls between the horns and
-    #    rear screw bosses drop to y_saddle = 3.6 mm (vs 7.8 mm exposed pouch face -> strong clamping!)
+    # 6) Open outboard rear battery exposure (X = 0 .. BandZoneX = 3.6 mm, center +-6.5 mm ONLY)
+    #    Keeps BOTH outer side walls (Z = +-6.5 .. +-7.9 mm) 100% solid & flat on the print bed from X=0
+    #    to X=3.7 mm (connecting horns solidly to rear screw bosses with 0 overhangs / 0 bridges!),
+    #    while exposing the rear 3.6 mm of the battery outboard face for direct dental-band friction!
     bz = p["BandZoneX"]                             # 3.6 mm
-    y_saddle = y_bat_0 + p["BandSaddleAboveFloorY"] # 3.6 mm
-    rear_center_cut = Part.makeBox(bz + 0.5, y_split - y_saddle + 2.0, slot_z_pouch)
-    rear_center_cut.translate(App.Vector(-0.5, y_saddle, -slot_z_pouch / 2.0))
+    rear_center_cut = Part.makeBox(bz + 0.5, p["WallOutboard"] + 1.5, slot_z_pouch)
+    rear_center_cut.translate(App.Vector(-0.5, y_bat_1 - 0.5, -slot_z_pouch / 2.0))
     part_a_body = part_a_body.cut(rear_center_cut)
 
-    # Step down the outer side walls ONLY in the band channel (X = hx .. bz = 1.6 .. 3.6 mm) so the
-    # heavy-duty horns at X = 0..1.6 mm stay full-height and sturdy!
-    chan_cut = Part.makeBox(bz - hx, y_split - y_saddle + 1.0, 2.0 * body_half_z + 2.0)
-    chan_cut.translate(App.Vector(hx, y_saddle, -body_half_z - 1.0))
-    # Leave a 45-deg self-supporting lead-in at X = bz (3.6 mm) for zero-support printing!
-    chan_pts = [
-        App.Vector(hx, y_saddle, -body_half_z - 1.0),
-        App.Vector(bz, y_saddle, -body_half_z - 1.0),
-        App.Vector(bz, y_split + 1.0, -body_half_z - 1.0),
-        App.Vector(hx, y_split + 1.0, -body_half_z - 1.0),
-        App.Vector(hx, y_saddle, -body_half_z - 1.0),
-    ]
-    part_a_body = part_a_body.cut(Part.Face(Part.makePolygon(chan_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 2.0)))
-
-    # 7) 4x straight-through vertical M1.5 pilot holes on PartA_Body (8.0 mm deep for PartB screws!)
+    # 7) 4x BLIND vertical M1.5 pilot holes entering ONLY from the Y_split (PartB cube-mount) face!
+    #    Depth = 4.5 mm (M1.5 x 5 mm screw through 1.5 mm PartB -> 3.5 mm bite + 1.0 mm tip clearance),
+    #    stopping cleanly short of the Y = 1.8 mm PartA_Back glue face!
     r_pilot = p["ScrewPilotDia"] / 2.0
+    p_depth = p["ScrewPilotDepthY"]                 # 4.5 mm blind depth
     for sx, sz in screw_coords:
         hole = Part.makeCylinder(
-            r_pilot, (y_split - y_bat_0) + 1.0,
-            App.Vector(sx, y_bat_0 - 0.5, sz),
+            r_pilot, p_depth + 0.3,
+            App.Vector(sx, y_split - p_depth, sz),
             App.Vector(0, 1, 0)
         )
         part_a_body = part_a_body.cut(hole)
@@ -606,10 +591,10 @@ def main():
 
     screws = []
     for sx, sz in info["screw_coords"]:
-        sh = Part.makeCylinder(0.75, 8.0, App.Vector(sx, info["y_b1"] - 8.0, sz), App.Vector(0, 1, 0))
+        sh = Part.makeCylinder(0.75, 5.0, App.Vector(sx, info["y_b1"] - 5.0, sz), App.Vector(0, 1, 0))
         hd = Part.makeCylinder(1.4, 1.2, App.Vector(sx, info["y_b1"], sz), App.Vector(0, 1, 0))
         screws.append(sh.fuse(hd))
-    f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5")
+    f_scr = doc.addObject("Part::Feature", "Ref_Screws_4x_M1p5x5")
     f_scr.Shape = Part.makeCompound(screws)
     ref_grp.addObject(f_scr)
 
