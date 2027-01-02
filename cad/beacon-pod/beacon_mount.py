@@ -269,20 +269,19 @@ def build_three_piece_mount(p):
         ear_web.translate(App.Vector(x_rscrew - ear_r, y_rb_0, z_lo - 0.5))
         part_a_body = part_a_body.fuse(boss_cyl).fuse(ear_web)
 
-    # Heavy-duty protruding rear dental-band retaining horns on PartA_Body's Y_split (PartB / PRINT-BED!) face!
-    #   - Sits DEAD FLAT on the Y_split print bed (Y = y_split - HornHeightY .. y_split = 6.8 .. 9.8 mm)!
-    #   - 100% ZERO SUPPORTS in Cura (no overhang at all!)
-    #   - Protrudes HornProudZ (2.6 mm) past body_half_z (7.9 -> 10.5 mm), creating a crisp 2.1 mm wide x
-    #     2.6 mm deep band channel ahead of each horn (bounded forward by the rear M1.5 screw bosses)!
+    # Heavy-duty protruding rear dental-band retaining horns on +-Z edges (X = 0 .. HornThickX = 1.6 mm):
+    #   - Full height Y = y_bat_0 .. y_split (1.8 .. 9.8 mm) -> sits DEAD FLAT ON PRINT BED (0 supports!)
+    #     AND catches the dental rubber band at every Y height (impossible to slip off the rear!)
+    #   - Combined with the 45-deg self-supporting recessed saddle cut in X = 1.6 .. 3.6 mm (down to
+    #     Y = 5.3 mm, which is 2.5 mm BELOW the battery's Y = 7.8 mm outboard face!), the dental band
+    #     clamps firmly against the battery with zero supports and zero bridges!
     hx = p["HornThickX"]                            # 1.6 mm
     hz_p = p["HornProudZ"]                          # 2.6 mm
-    hy = p["HornHeightY"]                           # 3.0 mm
-    y_horn_0 = y_split - hy                         # 6.8 mm (6.8 .. 9.8 mm = Print Z 0.0 .. 3.0 mm!)
     for sz in (-1.0, 1.0):
         z_lo = (body_half_z - 0.4) if sz > 0 else -(body_half_z + hz_p)
         z_hi = (body_half_z + hz_p) if sz > 0 else -(body_half_z - 0.4)
-        horn = Part.makeBox(hx, hy, z_hi - z_lo)
-        horn.translate(App.Vector(0.0, y_horn_0, z_lo))
+        horn = Part.makeBox(hx, y_split - y_bat_0, z_hi - z_lo)
+        horn.translate(App.Vector(0.0, y_bat_0, z_lo))
         part_a_body = part_a_body.fuse(horn)
 
     # 1) Generous 13.0 x 6.8 mm pouch trough (OPEN through Y = y_bat_0 -> ZERO bridges!)
@@ -349,14 +348,35 @@ def build_three_piece_mount(p):
     wire_ch.translate(App.Vector(x_cube, y_cap_1 + 0.9, -1.8))
     part_a_body = part_a_body.cut(wire_ch)
 
-    # 6) Open outboard rear battery exposure (X = 0 .. BandZoneX = 3.6 mm, center +-6.5 mm ONLY)
-    #    Keeps BOTH outer side walls (Z = +-6.5 .. +-7.9 mm) 100% solid & flat on the print bed from X=0
-    #    to X=3.7 mm (connecting horns solidly to rear screw bosses with 0 overhangs / 0 bridges!),
-    #    while exposing the rear 3.6 mm of the battery outboard face for direct dental-band friction!
+    # 6) Open outboard rear battery exposure + recessed 45-deg self-supporting band saddle!
+    #    - Over X = 0 .. BandZoneX (3.6 mm), center +-6.5 mm roof is open so battery face (Y = 7.8 mm) is exposed.
+    #    - In the 2.0 mm band channel between the full-height horns (X = 0..1.6) and rear screw bosses (X = 3.7),
+    #      recess BOTH side walls (Z = +-6.5 .. +-7.9 mm) from Y = 9.8 mm down to Y = 5.3 mm (2.5 mm BELOW
+    #      the battery's Y = 7.8 mm face!) with a peaked 45-deg arch roof -> ZERO supports, ZERO bridges,
+    #      and strong downward band tension straight onto the battery!
     bz = p["BandZoneX"]                             # 3.6 mm
     rear_center_cut = Part.makeBox(bz + 0.5, p["WallOutboard"] + 1.5, slot_z_pouch)
     rear_center_cut.translate(App.Vector(-0.5, y_bat_1 - 0.5, -slot_z_pouch / 2.0))
     part_a_body = part_a_body.cut(rear_center_cut)
+
+    # Peaked 45-deg arched saddle cutout across the side walls in X = hx .. bz (1.6 .. 3.6 mm):
+    #   At Y_split (bed): open from X = 1.6 .. 3.6 mm (2.0 mm wide).
+    #   Rises vertically in Print Z up to Y = 5.5 mm, then tapers at exact 45 deg to apex at (X = 2.6, Y = 4.5 mm)!
+    #   -> Leaves 2.7 mm solid side wall bar at Y = 1.8 .. 4.5 mm, 0 supports, and band crosses 2.5+ mm BELOW battery!
+    x_mid_ch = 0.5 * (hx + bz)                      # 2.6 mm
+    half_ch = 0.5 * (bz - hx)                       # 1.0 mm
+    y_saddle_shoulder = 5.5                         # 2.3 mm below battery outboard face (Y = 7.8 mm)
+    y_saddle_apex = y_saddle_shoulder - half_ch     # 4.5 mm (exact 45-deg self-supporting peak!)
+    arch_pts = [
+        App.Vector(hx, y_split + 1.0, -body_half_z - 0.5),
+        App.Vector(bz, y_split + 1.0, -body_half_z - 0.5),
+        App.Vector(bz, y_saddle_shoulder, -body_half_z - 0.5),
+        App.Vector(x_mid_ch, y_saddle_apex, -body_half_z - 0.5),
+        App.Vector(hx, y_saddle_shoulder, -body_half_z - 0.5),
+        App.Vector(hx, y_split + 1.0, -body_half_z - 0.5),
+    ]
+    arch_cut = Part.Face(Part.makePolygon(arch_pts)).extrude(App.Vector(0, 0, 2.0 * body_half_z + 1.0))
+    part_a_body = part_a_body.cut(arch_cut)
 
     # 7) 4x BLIND vertical M1.5 pilot holes entering ONLY from the Y_split (PartB cube-mount) face!
     #    Depth = 4.5 mm (M1.5 x 5 mm screw through 1.5 mm PartB -> 3.5 mm bite + 1.0 mm tip clearance),
